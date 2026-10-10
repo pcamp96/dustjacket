@@ -3,40 +3,174 @@ import Foundation
 // MARK: - Protocol
 
 protocol HardcoverServiceProtocol: Sendable {
+    // Account
     func validateToken() async throws -> HardcoverUser
+
+    // Search and books
     func searchBooks(query: String, page: Int, perPage: Int) async throws -> [HardcoverSearchResult]
     func getBookDetails(bookId: Int) async throws -> Book
     func getEditionByISBN(_ isbn: String) async throws -> [HardcoverEdition]
     func upsertBookByISBN(_ isbn: String) async throws -> ISBNImportSubmissionResult
-    func getUserLists() async throws -> [HardcoverList]
-    func getUserBooks(statusId: Int?, limit: Int, offset: Int) async throws -> [HardcoverUserBook]
-    func createList(name: String) async throws -> HardcoverList
-    func addBookToList(bookId: Int, listId: Int) async throws
-    func removeBookFromList(listBookId: Int) async throws
-    func deleteList(id: Int) async throws
+    func getEditionsByBookId(_ bookId: Int) async throws -> [HardcoverEdition]
     func getTrendingBooks(from: String, to: String, limit: Int, offset: Int) async throws -> [HardcoverTrendingBook]
+
+    // Library (user_books)
+    func getUserBooks(statusId: Int?, limit: Int, offset: Int) async throws -> [HardcoverUserBook]
+    func fetchAllUserBooks(pageSize: Int) async throws -> [HardcoverUserBook]
+    func fetchUserBookDetail(bookId: Int) async throws -> HardcoverUserBook?
     func insertUserBook(bookId: Int, statusId: Int, editionId: Int?) async throws -> HardcoverUserBook
     func updateUserBook(id: Int, statusId: Int?, rating: Double?, editionId: Int?) async throws -> HardcoverUserBook
+    func updateUserBookPrivacy(id: Int, privacySettingId: Int?, privateNotes: String?) async throws
     func deleteUserBook(id: Int) async throws
+
+    // Reading lifecycle (user_book_reads)
+    func insertUserBookRead(userBookId: Int, read: HardcoverReadInput) async throws -> Int
+    func updateUserBookRead(id: Int, read: HardcoverReadInput) async throws
+    func deleteUserBookRead(id: Int) async throws
+
+    // Reviews and journal
+    func updateUserBookReview(id: Int, reviewText: String, hasSpoilers: Bool) async throws
+    func insertReadingJournal(bookId: Int, event: String, entry: String?, privacySettingId: Int) async throws -> Int
+
+    // Ownership and wishlist
+    func fetchOwnedListEntries() async throws -> [HardcoverListBook]
+    func markEditionOwned(editionId: Int) async throws -> Int
+    func removeBookFromList(listBookId: Int) async throws
+    func findOrCreateWishlistListId() async throws -> Int
+    func addEditionToList(bookId: Int, editionId: Int?, listId: Int) async throws -> Int
+    func addBookToList(bookId: Int, listId: Int) async throws
+
+    // Lists
+    func getUserLists() async throws -> [HardcoverList]
+    func createList(name: String) async throws -> HardcoverList
+    func deleteList(id: Int) async throws
+    func getPublicLists(featuredOnly: Bool, limit: Int, offset: Int) async throws -> [HardcoverPublicList]
+    func getPublicListDetail(listId: Int, limit: Int, offset: Int) async throws -> HardcoverPublicList?
+
+    // Goals
     func getUserGoals() async throws -> [HardcoverGoal]
     func insertGoal(metric: String, goal: Int, startDate: String, endDate: String, description: String) async throws -> Int
     func deleteGoal(id: Int) async throws
-    func insertUserBookRead(userBookId: Int, progressPages: Int?, progressPercent: Double?, progressSeconds: Int?) async throws -> Int
-    func updateUserBookReview(id: Int, reviewText: String, hasSpoilers: Bool) async throws
-    func insertReadingJournal(bookId: Int, event: String, entry: String?, privacySettingId: Int) async throws -> Int
-    func getEditionsByBookId(_ bookId: Int) async throws -> [HardcoverEdition]
+}
+
+// MARK: - Shared selections
+
+/// Field selections reused across queries, so every query asks for the same shape.
+enum HardcoverSelections {
+    static let book = """
+    id
+    title
+    slug
+    pages
+    image { url }
+    cached_contributors
+    contributions { author { id name } }
+    book_series { series { id name } position }
+    """
+
+    static let edition = """
+    id
+    title
+    isbn_13
+    isbn_10
+    edition_format
+    physical_format
+    pages
+    audio_seconds
+    users_count
+    release_year
+    release_date
+    reading_format_id
+    reading_format { id format }
+    publisher { name }
+    image { url }
+    """
+
+    /// Fields for a library row, with the latest read for progress display.
+    static let libraryUserBook = """
+    id
+    status_id
+    rating
+    created_at
+    date_added
+    edition_id
+    edition { \(edition) }
+    owned
+    owned_copies
+    privacy_setting_id
+    read_count
+    first_started_reading_date
+    last_read_date
+    user_book_reads(order_by: { id: desc }, limit: 1) {
+        id
+        edition_id
+        progress
+        progress_pages
+        progress_seconds
+        started_at
+        finished_at
+    }
+    book { \(book) }
+    """
+
+    /// Fields for the book detail screen: review, journal, notes, ownership and every read.
+    static let userBookDetail = """
+    id
+    status_id
+    rating
+    created_at
+    date_added
+    edition_id
+    edition { \(edition) }
+    owned
+    owned_copies
+    privacy_setting_id
+    private_notes
+    review_raw
+    review_has_spoilers
+    reviewed_at
+    review_slate
+    reading_format_id
+    read_count
+    first_started_reading_date
+    last_read_date
+    user_book_reads(order_by: { id: desc }) {
+        id
+        edition_id
+        started_at
+        finished_at
+        progress
+        progress_pages
+        progress_seconds
+    }
+    reading_journals(order_by: { created_at: desc }) {
+        id
+        event
+        entry
+        created_at
+        privacy_setting_id
+        edition_id
+    }
+    book { \(book) }
+    """
 }
 
 // MARK: - Implementation
 
 final class HardcoverService: HardcoverServiceProtocol, @unchecked Sendable {
-    private let client: GraphQLClientProtocol
+    /// Name of the private list that holds specific editions the user wants but does not own.
+    static let wishlistName = "Dustjacket Wishlist"
+    static let wishlistPrivacySettingId = 3
+
+    let client: GraphQLClientProtocol
+    private let wishlistLock = NSLock()
+    private var cachedWishlistListId: Int?
 
     init(client: GraphQLClientProtocol) {
         self.client = client
     }
 
-    // MARK: - Auth
+    // MARK: - Account
 
     func validateToken() async throws -> HardcoverUser {
         let query = """
@@ -68,32 +202,33 @@ final class HardcoverService: HardcoverServiceProtocol, @unchecked Sendable {
     // MARK: - Search
 
     func searchBooks(query searchQuery: String, page: Int = 1, perPage: Int = 10) async throws -> [HardcoverSearchResult] {
-        // Inline the search params to avoid variable type mismatch issues
-        let escapedQuery = GraphQLStringEscaper.escape(searchQuery)
         let query = """
-        {
-            search(query: "\(escapedQuery)", query_type: "books", per_page: \(perPage), page: \(page)) {
+        query SearchBooks($query: String!, $page: Int, $perPage: Int) {
+            search(query: $query, query_type: "books", per_page: $perPage, page: $page) {
                 results
             }
         }
         """
         let response: HardcoverSearchResponse = try await client.execute(
             query: query,
-            variables: nil,
+            variables: [
+                "query": searchQuery,
+                "page": page,
+                "perPage": perPage
+            ],
             responseKeyPath: "search",
             responseType: HardcoverSearchResponse.self
         )
         return response.results.hits?.map { HardcoverSearchResult(from: $0.document) } ?? []
     }
 
-    // MARK: - Editions
+    // MARK: - Books and editions
 
     func getBookDetails(bookId: Int) async throws -> Book {
         async let fullBookTask = getBookById(bookId)
-        async let existingUserBookTask = getUserBook(for: bookId)
+        async let existingUserBookTask = fetchUserBookDetail(bookId: bookId)
 
-        let existingUserBook = try await existingUserBookTask
-        if let existingUserBook {
+        if let existingUserBook = try await existingUserBookTask {
             return Book(from: existingUserBook)
         }
 
@@ -105,37 +240,8 @@ final class HardcoverService: HardcoverServiceProtocol, @unchecked Sendable {
         let query = """
         query EditionByISBN($isbn: String!) {
             editions(where: { _or: [{ isbn_13: { _eq: $isbn } }, { isbn_10: { _eq: $isbn } }] }) {
-                id
-                title
-                isbn_13
-                isbn_10
-                edition_format
-                pages
-                release_date
-                image {
-                    url
-                }
-                book {
-                    id
-                    title
-                    slug
-                    image {
-                        url
-                    }
-                    contributions {
-                        author {
-                            id
-                            name
-                        }
-                    }
-                    book_series {
-                        series {
-                            id
-                            name
-                        }
-                        position
-                    }
-                }
+                \(HardcoverSelections.edition)
+                book { \(HardcoverSelections.book) }
             }
         }
         """
@@ -237,194 +343,22 @@ final class HardcoverService: HardcoverServiceProtocol, @unchecked Sendable {
         )
     }
 
-    // MARK: - User Books
-
-    func getUserBooks(statusId: Int? = nil, limit: Int = 50, offset: Int = 0) async throws -> [HardcoverUserBook] {
-        let whereClause: String
-        if let statusId {
-            whereClause = "where: { status_id: { _eq: \(statusId) } },"
-        } else {
-            whereClause = ""
-        }
-
+    func getEditionsByBookId(_ bookId: Int) async throws -> [HardcoverEdition] {
         let query = """
-        {
-            me {
-                user_books(\(whereClause) limit: \(limit), offset: \(offset), order_by: { created_at: desc }) {
-                    id
-                    status_id
-                    rating
-                    edition_id
-                    edition {
-                        id
-                        title
-                        pages
-                        edition_format
-                        image {
-                            url
-                        }
-                    }
-                    created_at
-                    user_book_reads(order_by: { id: desc }, limit: 1) {
-                        id
-                        progress
-                        progress_pages
-                        progress_seconds
-                        started_at
-                        finished_at
-                    }
-                    book {
-                        id
-                        title
-                        slug
-                        pages
-                        image {
-                            url
-                        }
-                        cached_contributors
-                        book_series {
-                            series {
-                                id
-                                name
-                            }
-                            position
-                        }
-                    }
-                }
+        query EditionsByBook($bookId: Int!) {
+            editions(where: { book_id: { _eq: $bookId } }, order_by: { users_count: desc_nulls_last }) {
+                \(HardcoverSelections.edition)
+                book { \(HardcoverSelections.book) }
             }
         }
         """
-
-        let meArray: [HardcoverMeUserBooks] = try await client.execute(
+        return try await client.execute(
             query: query,
-            variables: nil,
-            responseKeyPath: "me",
-            responseType: [HardcoverMeUserBooks].self
-        )
-        return meArray.first?.user_books ?? []
-    }
-
-    // MARK: - Lists
-
-    func getUserLists() async throws -> [HardcoverList] {
-        let query = """
-        {
-            me {
-                lists(order_by: { created_at: asc }) {
-                    id
-                    name
-                    slug
-                    description
-                    books_count
-                    list_books {
-                        id
-                        book_id
-                        book {
-                            id
-                            title
-                            slug
-                            pages
-                            image { url }
-                            cached_contributors
-                            book_series {
-                                series { id name }
-                                position
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        """
-        let meArray: [HardcoverMeLists] = try await client.execute(
-            query: query,
-            variables: nil,
-            responseKeyPath: "me",
-            responseType: [HardcoverMeLists].self
-        )
-        return meArray.first?.lists ?? []
-    }
-
-    func createList(name: String) async throws -> HardcoverList {
-        let query = """
-        mutation CreateList($name: String!) {
-            insert_list(object: { name: $name, privacy_setting_id: 1 }) {
-                id
-                errors
-                list {
-                    id
-                    name
-                    slug
-                    description
-                    books_count
-                }
-            }
-        }
-        """
-        let response: HardcoverInsertListResponse = try await client.execute(
-            query: query,
-            variables: ["name": name],
-            responseKeyPath: "insert_list",
-            responseType: HardcoverInsertListResponse.self
-        )
-        if let errors = response.errors, !errors.isEmpty {
-            throw GraphQLClientError.graphQLErrors(errors)
-        }
-        guard let list = response.list else {
-            throw GraphQLClientError.noData
-        }
-        return list
-    }
-
-    func addBookToList(bookId: Int, listId: Int) async throws {
-        let query = """
-        mutation AddToList($bookId: Int!, $listId: Int!) {
-            insert_list_book(object: { book_id: $bookId, list_id: $listId }) {
-                id
-            }
-        }
-        """
-        let _: HardcoverIDResponse = try await client.execute(
-            query: query,
-            variables: ["bookId": bookId, "listId": listId],
-            responseKeyPath: "insert_list_book",
-            responseType: HardcoverIDResponse.self
+            variables: ["bookId": bookId],
+            responseKeyPath: "editions",
+            responseType: [HardcoverEdition].self
         )
     }
-
-    func removeBookFromList(listBookId: Int) async throws {
-        let query = """
-        mutation RemoveFromList($id: Int!) {
-            delete_list_book(id: $id) {
-                id
-            }
-        }
-        """
-        let _: HardcoverIDResponse = try await client.execute(
-            query: query,
-            variables: ["id": listBookId],
-            responseKeyPath: "delete_list_book",
-            responseType: HardcoverIDResponse.self
-        )
-    }
-
-    func deleteList(id: Int) async throws {
-        let query = """
-        mutation DeleteList($id: Int!) {
-            delete_list(id: $id) {
-                id
-            }
-        }
-        """
-        let _: HardcoverIDResponse = try await client.execute(
-            query: query,
-            variables: ["id": id],
-            responseKeyPath: "delete_list",
-            responseType: HardcoverIDResponse.self
-        )
-    }
-
-    // MARK: - Trending
 
     func getTrendingBooks(from: String, to: String, limit: Int = 20, offset: Int = 0) async throws -> [HardcoverTrendingBook] {
         let query = """
@@ -459,125 +393,6 @@ final class HardcoverService: HardcoverServiceProtocol, @unchecked Sendable {
         )
     }
 
-    // MARK: - User Book Mutations
-
-    func insertUserBook(bookId: Int, statusId: Int, editionId: Int? = nil) async throws -> HardcoverUserBook {
-        let query = """
-        mutation InsertUserBook($bookId: Int!, $statusId: Int!, $editionId: Int) {
-            insert_user_book(object: { book_id: $bookId, status_id: $statusId, edition_id: $editionId }) {
-                id
-                error
-                user_book {
-                    id
-                    status_id
-                    rating
-                    created_at
-                    edition_id
-                    edition {
-                        id
-                        title
-                        pages
-                        edition_format
-                        image { url }
-                    }
-                    book {
-                        id
-                        title
-                        slug
-                        pages
-                        image { url }
-                        cached_contributors
-                        book_series {
-                            series { id name }
-                            position
-                        }
-                    }
-                }
-            }
-        }
-        """
-        let response: HardcoverUserBookMutationResponse = try await client.execute(
-            query: query,
-            variables: ["bookId": bookId, "statusId": statusId, "editionId": editionId ?? NSNull()],
-            responseKeyPath: "insert_user_book",
-            responseType: HardcoverUserBookMutationResponse.self
-        )
-        if let error = response.error, !error.isEmpty {
-            throw GraphQLClientError.graphQLErrors([error])
-        }
-        guard let userBook = response.user_book else {
-            throw GraphQLClientError.noData
-        }
-        return userBook
-    }
-
-    func updateUserBook(id: Int, statusId: Int? = nil, rating: Double? = nil, editionId: Int? = nil) async throws -> HardcoverUserBook {
-        // Build object fields inline — Hardcover custom mutations accept inlined scalars
-        var fields: [String] = []
-        if let statusId { fields.append("status_id: \(statusId)") }
-        if let rating { fields.append("rating: \(rating)") }
-        if let editionId { fields.append("edition_id: \(editionId)") }
-        guard !fields.isEmpty else { throw GraphQLClientError.noData }
-        let objectStr = fields.joined(separator: ", ")
-
-        // Fully inline the query — no $variables for the object fields
-        let query = """
-        {
-            update_user_book(id: \(id), object: { \(objectStr) }) {
-                id
-                error
-                user_book {
-                    id
-                    status_id
-                    rating
-                    created_at
-                    book {
-                        id
-                        title
-                        slug
-                        pages
-                        image { url }
-                        cached_contributors
-                        book_series {
-                            series { id name }
-                            position
-                        }
-                    }
-                }
-            }
-        }
-        """
-        let response: HardcoverUserBookMutationResponse = try await client.execute(
-            query: query,
-            variables: nil,
-            responseKeyPath: "update_user_book",
-            responseType: HardcoverUserBookMutationResponse.self
-        )
-        if let error = response.error, !error.isEmpty {
-            throw GraphQLClientError.graphQLErrors([error])
-        }
-        guard let userBook = response.user_book else {
-            throw GraphQLClientError.noData
-        }
-        return userBook
-    }
-
-    func deleteUserBook(id: Int) async throws {
-        let query = """
-        mutation DeleteUserBook($id: Int!) {
-            delete_user_book(id: $id) {
-                id
-            }
-        }
-        """
-        let _: HardcoverIDResponse = try await client.execute(
-            query: query,
-            variables: ["id": id],
-            responseKeyPath: "delete_user_book",
-            responseType: HardcoverIDResponse.self
-        )
-    }
-
     // MARK: - Goals
 
     func getUserGoals() async throws -> [HardcoverGoal] {
@@ -608,26 +423,27 @@ final class HardcoverService: HardcoverServiceProtocol, @unchecked Sendable {
     }
 
     func insertGoal(metric: String, goal: Int, startDate: String, endDate: String, description: String) async throws -> Int {
-        let escapedDesc = GraphQLStringEscaper.escape(description)
-        let escapedMetric = GraphQLStringEscaper.escape(metric)
+        // GoalInput requires `conditions` (all of its fields are optional, so an empty object is valid).
         let query = """
-        mutation {
-            insert_goal(object: {
-                metric: "\(escapedMetric)",
-                goal: \(goal),
-                start_date: "\(startDate)",
-                end_date: "\(endDate)",
-                description: "\(escapedDesc)",
-                privacy_setting_id: 1
-            }) {
+        mutation InsertGoal($object: GoalInput!) {
+            insert_goal(object: $object) {
                 id
                 errors
             }
         }
         """
+        let object: [String: Any] = [
+            "metric": metric,
+            "goal": goal,
+            "start_date": startDate,
+            "end_date": endDate,
+            "description": description,
+            "privacy_setting_id": 1,
+            "conditions": [String: Any]()
+        ]
         let response: HardcoverMutationResponse = try await client.execute(
             query: query,
-            variables: nil,
+            variables: ["object": object],
             responseKeyPath: "insert_goal",
             responseType: HardcoverMutationResponse.self
         )
@@ -653,101 +469,30 @@ final class HardcoverService: HardcoverServiceProtocol, @unchecked Sendable {
         )
     }
 
-    // MARK: - Reading Progress
-
-    func insertUserBookRead(userBookId: Int, progressPages: Int? = nil, progressPercent: Double? = nil, progressSeconds: Int? = nil) async throws -> Int {
-        var fields: [String] = []
-        var variables: [String: Any] = ["userBookId": userBookId]
-
-        if let pages = progressPages {
-            fields.append("progress_pages: $pages")
-            variables["pages"] = pages
-        }
-        if let percent = progressPercent {
-            fields.append("progress: $percent")
-            variables["percent"] = percent
-        }
-        if let seconds = progressSeconds {
-            fields.append("progress_seconds: $seconds")
-            variables["seconds"] = seconds
-        }
-
-        guard !fields.isEmpty else { throw GraphQLClientError.noData }
-
-        // Build variable declarations for the mutation signature
-        var varDecls = ["$userBookId: Int!"]
-        if progressPages != nil { varDecls.append("$pages: Int!") }
-        if progressPercent != nil { varDecls.append("$percent: Float!") }
-        if progressSeconds != nil { varDecls.append("$seconds: Int!") }
-
-        let query = """
-        mutation InsertRead(\(varDecls.joined(separator: ", "))) {
-            insert_user_book_read(user_book_id: $userBookId, user_book_read: { \(fields.joined(separator: ", ")) }) {
-                id
-            }
-        }
-        """
-        let response: HardcoverIDResponse = try await client.execute(
-            query: query,
-            variables: variables,
-            responseKeyPath: "insert_user_book_read",
-            responseType: HardcoverIDResponse.self
-        )
-        return response.id
-    }
-
-    // MARK: - Reviews
-
-    func updateUserBookReview(id: Int, reviewText: String, hasSpoilers: Bool) async throws {
-        let escapedText = GraphQLStringEscaper.escape(reviewText)
-
-        let slateJson = "[{\\\"type\\\":\\\"paragraph\\\",\\\"children\\\":[{\\\"text\\\":\\\"\(escapedText)\\\"}]}]"
-
-        let query = """
-        {
-            update_user_book(id: \(id), object: {
-                review_slate: "\(slateJson)",
-                review_has_spoilers: \(hasSpoilers)
-            }) {
-                id
-                user_book { id }
-            }
-        }
-        """
-        let _: HardcoverUserBookMutationResponse = try await client.execute(
-            query: query,
-            variables: nil,
-            responseKeyPath: "update_user_book",
-            responseType: HardcoverUserBookMutationResponse.self
-        )
-    }
-
-    // MARK: - Reading Journal
+    // MARK: - Reading journal
 
     func insertReadingJournal(bookId: Int, event: String, entry: String?, privacySettingId: Int = 1) async throws -> Int {
-        var entryField = ""
-        if let entry, !entry.isEmpty {
-            let escaped = GraphQLStringEscaper.escape(entry)
-            entryField = ", entry: \"\(escaped)\""
-        }
-        let escapedEvent = GraphQLStringEscaper.escape(event)
-
         let query = """
-        mutation {
-            insert_reading_journal(object: {
-                book_id: \(bookId),
-                event: "\(escapedEvent)",
-                privacy_setting_id: \(privacySettingId)
-                \(entryField)
-            }) {
+        mutation InsertReadingJournal($object: ReadingJournalCreateType!) {
+            insert_reading_journal(object: $object) {
                 id
                 errors
             }
         }
         """
+        var object: [String: Any] = [
+            "book_id": bookId,
+            "event": event,
+            "privacy_setting_id": privacySettingId,
+            // `tags` is required by the schema; Dustjacket does not tag journal entries.
+            "tags": [Any]()
+        ]
+        if let entry, !entry.isEmpty {
+            object["entry"] = entry
+        }
         let response: HardcoverMutationResponse = try await client.execute(
             query: query,
-            variables: nil,
+            variables: ["object": object],
             responseKeyPath: "insert_reading_journal",
             responseType: HardcoverMutationResponse.self
         )
@@ -757,71 +502,83 @@ final class HardcoverService: HardcoverServiceProtocol, @unchecked Sendable {
         return response.id ?? 0
     }
 
-    // MARK: - Editions
+    // MARK: - Wishlist
 
-    func getEditionsByBookId(_ bookId: Int) async throws -> [HardcoverEdition] {
-        let query = """
-        query EditionsByBook($bookId: Int!) {
-            editions(where: { book_id: { _eq: $bookId } }, order_by: { users_count: desc_nulls_last }) {
-                id
-                title
-                isbn_13
-                isbn_10
-                edition_format
-                pages
-                release_date
-                image {
-                    url
-                }
-                book {
+    func findOrCreateWishlistListId() async throws -> Int {
+        if let cached = cachedWishlistId() {
+            return cached
+        }
+
+        let lookup = """
+        query WishlistLookup($name: String!) {
+            me {
+                lists(where: { name: { _eq: $name } }, order_by: { id: asc }, limit: 1) {
                     id
-                    title
-                    slug
-                    image { url }
-                    contributions {
-                        author { id name }
-                    }
-                    book_series {
-                        series { id name }
-                        position
-                    }
+                    name
                 }
             }
         }
         """
-        return try await client.execute(
-            query: query,
-            variables: ["bookId": bookId],
-            responseKeyPath: "editions",
-            responseType: [HardcoverEdition].self
+        let meArray: [HardcoverMeLists] = try await client.execute(
+            query: lookup,
+            variables: ["name": Self.wishlistName],
+            responseKeyPath: "me",
+            responseType: [HardcoverMeLists].self
         )
+        if let existing = meArray.first?.lists.first {
+            storeWishlistId(existing.id)
+            return existing.id
+        }
+
+        let create = """
+        mutation CreateWishlist($object: ListInput!) {
+            insert_list(object: $object) {
+                id
+                errors
+                list { id }
+            }
+        }
+        """
+        let object: [String: Any] = [
+            "name": Self.wishlistName,
+            "privacy_setting_id": Self.wishlistPrivacySettingId,
+            "description": "Editions you want to buy. Managed by Dustjacket."
+        ]
+        let response: HardcoverListIDMutationResponse = try await client.execute(
+            query: create,
+            variables: ["object": object],
+            responseKeyPath: "insert_list",
+            responseType: HardcoverListIDMutationResponse.self
+        )
+        if let errors = response.errors, !errors.isEmpty {
+            throw GraphQLClientError.graphQLErrors(errors)
+        }
+        guard let listId = response.id ?? response.list?.id else {
+            throw GraphQLClientError.noData
+        }
+        storeWishlistId(listId)
+        return listId
     }
+
+    private func cachedWishlistId() -> Int? {
+        wishlistLock.lock()
+        defer { wishlistLock.unlock() }
+        return cachedWishlistListId
+    }
+
+    private func storeWishlistId(_ id: Int) {
+        wishlistLock.lock()
+        defer { wishlistLock.unlock() }
+        cachedWishlistListId = id
+    }
+
+    // MARK: - Private helpers
 
     private func getBookById(_ bookId: Int) async throws -> HardcoverBook {
         let query = """
         query BookById($bookId: Int!) {
             books(where: { id: { _eq: $bookId } }, limit: 1) {
-                id
-                title
-                slug
-                pages
-                image {
-                    url
-                }
-                cached_contributors
-                contributions {
-                    author {
-                        id
-                        name
-                    }
-                }
-                book_series {
-                    series {
-                        id
-                        name
-                    }
-                    position
-                }
+                \(HardcoverSelections.book)
             }
         }
         """
@@ -838,71 +595,6 @@ final class HardcoverService: HardcoverServiceProtocol, @unchecked Sendable {
         }
 
         return book
-    }
-
-    private func getUserBook(for bookId: Int) async throws -> HardcoverUserBook? {
-        let query = """
-        query UserBookByBookId($bookId: Int!) {
-            me {
-                user_books(where: { book_id: { _eq: $bookId } }, limit: 1, order_by: { created_at: desc }) {
-                    id
-                    status_id
-                    rating
-                    edition_id
-                    edition {
-                        id
-                        title
-                        pages
-                        edition_format
-                        image {
-                            url
-                        }
-                    }
-                    created_at
-                    user_book_reads(order_by: { id: desc }, limit: 1) {
-                        id
-                        progress
-                        progress_pages
-                        progress_seconds
-                        started_at
-                        finished_at
-                    }
-                    book {
-                        id
-                        title
-                        slug
-                        pages
-                        image {
-                            url
-                        }
-                        cached_contributors
-                        contributions {
-                            author {
-                                id
-                                name
-                            }
-                        }
-                        book_series {
-                            series {
-                                id
-                                name
-                            }
-                            position
-                        }
-                    }
-                }
-            }
-        }
-        """
-
-        let meArray: [HardcoverMeUserBooks] = try await client.execute(
-            query: query,
-            variables: ["bookId": bookId],
-            responseKeyPath: "me",
-            responseType: [HardcoverMeUserBooks].self
-        )
-
-        return meArray.first?.user_books.first
     }
 
     private func getPlatforms() async throws -> [HardcoverPlatform] {

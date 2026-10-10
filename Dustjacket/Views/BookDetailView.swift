@@ -404,10 +404,13 @@ struct BookDetailView: View {
                 progressPages: pages
             )
         case .percent(let pct):
-            SyncManager.shared.enqueueInsertUserBookRead(
-                userBookId: userBookId,
-                progressPercent: pct
-            )
+            // Hardcover stores pages or seconds, not percentages. Without a page count nothing is queued.
+            if let totalPages = book.effectivePageCount {
+                SyncManager.shared.enqueueInsertUserBookRead(
+                    userBookId: userBookId,
+                    progressPages: ReadProgress.pages(forPercent: pct, totalPages: totalPages)
+                )
+            }
         case .seconds(let secs):
             SyncManager.shared.enqueueInsertUserBookRead(
                 userBookId: userBookId,

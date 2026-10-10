@@ -105,6 +105,22 @@ struct HardcoverEdition: Codable, Sendable {
     let release_date: String?
     let image: HardcoverImage?
     let book: HardcoverBook?
+    var audio_seconds: Int? = nil
+    var users_count: Int? = nil
+    var physical_format: String? = nil
+    var reading_format_id: Int? = nil
+    var reading_format: HardcoverReadingFormat? = nil
+    var publisher: HardcoverPublisher? = nil
+    var release_year: Int? = nil
+}
+
+struct HardcoverReadingFormat: Codable, Sendable {
+    let id: Int?
+    let format: String?
+}
+
+struct HardcoverPublisher: Codable, Sendable {
+    let name: String?
 }
 
 struct HardcoverPlatform: Codable, Sendable {
@@ -124,6 +140,20 @@ struct HardcoverUserBook: Codable, Sendable {
     let edition: HardcoverEdition?
     let user_book_reads: [HardcoverUserBookRead]?
     let book: HardcoverBook
+    var date_added: String? = nil
+    var owned: Bool? = nil
+    var owned_copies: Int? = nil
+    var privacy_setting_id: Int? = nil
+    var private_notes: String? = nil
+    var review_raw: String? = nil
+    var review_has_spoilers: Bool? = nil
+    var review_slate: HardcoverJSONValue? = nil
+    var reviewed_at: String? = nil
+    var reading_format_id: Int? = nil
+    var read_count: Int? = nil
+    var first_started_reading_date: String? = nil
+    var last_read_date: String? = nil
+    var reading_journals: [HardcoverReadingJournal]? = nil
 }
 
 struct HardcoverUserBookRead: Codable, Sendable {
@@ -133,6 +163,16 @@ struct HardcoverUserBookRead: Codable, Sendable {
     let progress_seconds: Int?
     let started_at: String?
     let finished_at: String?
+    var edition_id: Int? = nil
+}
+
+struct HardcoverReadingJournal: Codable, Sendable {
+    let id: Int
+    let event: String?
+    let entry: String?
+    let created_at: String?
+    let privacy_setting_id: Int?
+    let edition_id: Int?
 }
 
 struct HardcoverMeUserBooks: Codable, Sendable {
@@ -154,10 +194,33 @@ struct HardcoverListBook: Codable, Sendable {
     let id: Int?
     let book_id: Int
     let book: HardcoverBook?
+    var edition_id: Int? = nil
+    var edition: HardcoverEdition? = nil
+    var position: Int? = nil
+    var date_added: String? = nil
 }
 
 struct HardcoverMeLists: Codable, Sendable {
     let lists: [HardcoverList]
+}
+
+struct HardcoverListOwner: Codable, Sendable {
+    let id: Int
+    let username: String?
+}
+
+/// A public (or featured) list, as returned by the public `lists` query.
+struct HardcoverPublicList: Codable, Sendable, Identifiable {
+    let id: Int
+    let name: String
+    let slug: String?
+    let description: String?
+    let books_count: Int?
+    let followers_count: Int?
+    let likes_count: Int?
+    let featured: Bool?
+    let user: HardcoverListOwner?
+    let list_books: [HardcoverListBook]?
 }
 
 struct HardcoverInsertListResponse: Codable, Sendable {
@@ -259,3 +322,37 @@ struct HardcoverMutationResponse: Codable, Sendable {
     let id: Int?
     let errors: [String]?
 }
+
+// MARK: - Mutation Response Helpers
+
+/// `{ id }` selection on a nested object. Used where the schema marks a field nullable.
+struct HardcoverOptionalIDResponse: Codable, Sendable {
+    let id: Int?
+}
+
+/// `insert_user_book` / `update_user_book` (UserBookIdType).
+struct HardcoverUserBookIDMutationResponse: Codable, Sendable {
+    let id: Int?
+    let error: String?
+    let user_book: HardcoverOptionalIDResponse?
+}
+
+/// `insert_user_book_read` / `update_user_book_read` / `delete_user_book_read` (UserBookReadIdType).
+struct HardcoverUserBookReadMutationResponse: Codable, Sendable {
+    let id: Int?
+    let error: String?
+}
+
+/// `edition_owned` / `insert_list_book` (ListBookIdType).
+struct HardcoverListBookIDResponse: Codable, Sendable {
+    let id: Int?
+    let list_book: HardcoverOptionalIDResponse?
+}
+
+/// `insert_list` (ListIdType).
+struct HardcoverListIDMutationResponse: Codable, Sendable {
+    let id: Int?
+    let errors: [String]?
+    let list: HardcoverOptionalIDResponse?
+}
+

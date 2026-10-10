@@ -195,15 +195,25 @@ Stage 0 notes:
 - Deferred to Stage 2: `ScannerManager.init` discards the injected service and uses `EditionImportManager.shared`. This works in the app because `ContentView` configures the shared manager.
 
 ### Stage 1: API layer
-- [ ] Owned list fetch + `edition_owned` + un-own via `delete_list_book`
-- [ ] Wishlist list (private, lazy) with `edition_id`
-- [ ] Read lifecycle: insert, update, finish, delete with `DatesReadInput`; no `progress` field
-- [ ] All statuses 1–6
-- [ ] Fetch review text, journal entries, private notes, privacy, owned copies, `audio_seconds`
-- [ ] Review slate via variables / proper JSON
-- [ ] Full library pagination
-- [ ] Popular or featured public lists query, plus list detail query
-- [ ] Mock service and tests updated
+- [x] Owned list fetch + `edition_owned` + un-own via `delete_list_book`
+- [x] Wishlist list (private, lazy) with `edition_id`
+- [x] Read lifecycle: insert, update, finish, delete with `DatesReadInput`; no `progress` field
+- [x] All statuses 1–6
+- [x] Fetch review text, journal entries, private notes, privacy, owned copies, `audio_seconds`
+- [x] Review slate via variables / proper JSON
+- [x] Full library pagination
+- [x] Popular or featured public lists query, plus list detail query
+- [x] Mock service and tests updated
+
+Stage 1 notes:
+- `review_markdown` does not exist in `hardcover-schema.graphql` (`grep` finds no match). Review text is read from `review_raw`, then falls back to the text of `review_slate`.
+- Fixed request bugs found while converting to variables: `insert_goal` lacked the required `conditions` input, `insert_reading_journal` lacked the required `tags` input, and the review save decoded a partial `user_book` into the full model.
+- Percent progress no longer reaches the API. `BookDetailView` converts it to pages with `ReadProgress` before queueing. Audiobook percent progress (seconds) is not wired yet and is deferred to Stage 3.
+- `DatesReadInput.action` is not set. The schema does not document its values.
+- The wishlist list id is cached in memory per service instance only.
+- `insert_user_book_read` still inserts a new read on every progress update. Stage 2 must update the open read instead.
+- `edition_owned` may act as a toggle. Verify it live (see "Needs the user").
+- `getUserLists` is kept for the `[DJ]` migration and returns each row's `edition_id` and edition format.
 
 ### Stage 2: Managers, sync, migration
 - [ ] Ownership/wishlist state in LibraryManager (per edition)

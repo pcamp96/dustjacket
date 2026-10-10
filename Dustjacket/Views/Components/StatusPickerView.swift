@@ -54,7 +54,9 @@ struct StatusPickerView: View {
         case .wantToRead: return .blue
         case .currentlyReading: return .orange
         case .read: return .green
+        case .paused: return .yellow
         case .didNotFinish: return .red
+        case .ignored: return .gray
         }
     }
 }

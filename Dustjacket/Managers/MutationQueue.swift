@@ -161,12 +161,15 @@ final class MutationQueue: ObservableObject {
             guard let userBookId = payload.userBookId else {
                 throw MutationError.missingFields
             }
-            let _ = try await service.insertUserBookRead(
-                userBookId: userBookId,
+            // Percent progress is converted to pages or seconds before it is queued.
+            let read = HardcoverReadInput(
                 progressPages: payload.progressPages,
-                progressPercent: payload.progressPercent,
                 progressSeconds: payload.progressSeconds
             )
+            guard read.progressPages != nil || read.progressSeconds != nil else {
+                throw MutationError.missingFields
+            }
+            let _ = try await service.insertUserBookRead(userBookId: userBookId, read: read)
 
         case "update_user_book_review":
             guard let userBookId = payload.userBookId,
@@ -235,7 +238,6 @@ struct MutationPayload: Codable, Sendable {
     var editionId: Int?
     var listBookId: Int?
     var progressPages: Int?
-    var progressPercent: Double?
     var progressSeconds: Int?
     var reviewText: String?
     var hasSpoilers: Bool?

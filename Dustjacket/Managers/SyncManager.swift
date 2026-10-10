@@ -77,13 +77,11 @@ final class SyncManager: ObservableObject {
     func enqueueInsertUserBookRead(
         userBookId: Int,
         progressPages: Int? = nil,
-        progressPercent: Double? = nil,
         progressSeconds: Int? = nil
     ) {
         let payload = MutationPayload(
             userBookId: userBookId,
             progressPages: progressPages,
-            progressPercent: progressPercent,
             progressSeconds: progressSeconds
         )
         MutationQueue.shared.enqueue(mutationType: "insert_user_book_read", payload: payload)

@@ -41,6 +41,8 @@ final class TestHardcoverService: HardcoverServiceProtocol, @unchecked Sendable 
     var editionByISBNResult: [HardcoverEdition] = []
     var userListsResults: [[HardcoverList]] = []
     var userBooksResult: [HardcoverUserBook] = []
+    var allUserBooksResult: [HardcoverUserBook] = []
+    var userBookDetailResult: HardcoverUserBook?
     var createdLists: [HardcoverList] = []
     var trendingResult: [HardcoverTrendingBook] = []
     var insertUserBookResult = makeUserBook()
@@ -51,6 +53,12 @@ final class TestHardcoverService: HardcoverServiceProtocol, @unchecked Sendable 
     var editionsByBookResult: [HardcoverEdition] = []
     var bookDetailsResult: Book?
     var upsertBookByISBNResult = ISBNImportSubmissionResult(bookId: nil, editionId: nil, edition: nil, errors: [])
+    var ownedListEntriesResult: [HardcoverListBook] = []
+    var markEditionOwnedResult = 500
+    var wishlistListIdResult = 900
+    var addEditionToListResult = 700
+    var publicListsResult: [HardcoverPublicList] = []
+    var publicListDetailResult: HardcoverPublicList?
 
     var addBookToListError: Error?
     var removeBookFromListError: Error?
@@ -60,6 +68,7 @@ final class TestHardcoverService: HardcoverServiceProtocol, @unchecked Sendable 
     var insertReadError: Error?
     var updateReviewError: Error?
     var insertJournalError: Error?
+    var markEditionOwnedError: Error?
 
     var addBookToListCalls: [(bookId: Int, listId: Int)] = []
     var editionByISBNCalls: [String] = []
@@ -67,9 +76,13 @@ final class TestHardcoverService: HardcoverServiceProtocol, @unchecked Sendable 
     var insertUserBookCalls: [(bookId: Int, statusId: Int)] = []
     var updateUserBookCalls: [(id: Int, statusId: Int?, rating: Double?, editionId: Int?)] = []
     var deleteUserBookCalls: [Int] = []
-    var insertReadCalls: [(userBookId: Int, progressPages: Int?, progressPercent: Double?, progressSeconds: Int?)] = []
+    var insertReadCalls: [(userBookId: Int, read: HardcoverReadInput)] = []
+    var updateReadCalls: [(id: Int, read: HardcoverReadInput)] = []
+    var deleteReadCalls: [Int] = []
     var updateReviewCalls: [(id: Int, reviewText: String, hasSpoilers: Bool)] = []
     var insertJournalCalls: [(bookId: Int, event: String, entry: String?, privacySettingId: Int)] = []
+    var markEditionOwnedCalls: [Int] = []
+    var addEditionToListCalls: [(bookId: Int, editionId: Int?, listId: Int)] = []
 
     func validateToken() async throws -> HardcoverUser {
         validateTokenResult
@@ -95,6 +108,14 @@ final class TestHardcoverService: HardcoverServiceProtocol, @unchecked Sendable 
         userBooksResult
     }
 
+    func fetchAllUserBooks(pageSize: Int) async throws -> [HardcoverUserBook] {
+        allUserBooksResult
+    }
+
+    func fetchUserBookDetail(bookId: Int) async throws -> HardcoverUserBook? {
+        userBookDetailResult
+    }
+
     func createList(name: String) async throws -> HardcoverList {
         if !createdLists.isEmpty {
             return createdLists.removeFirst()
@@ -109,6 +130,14 @@ final class TestHardcoverService: HardcoverServiceProtocol, @unchecked Sendable 
         }
     }
 
+    func addEditionToList(bookId: Int, editionId: Int?, listId: Int) async throws -> Int {
+        addEditionToListCalls.append((bookId, editionId, listId))
+        if let addBookToListError {
+            throw addBookToListError
+        }
+        return addEditionToListResult
+    }
+
     func removeBookFromList(listBookId: Int) async throws {
         removeBookFromListCalls.append(listBookId)
         if let removeBookFromListError {
@@ -116,7 +145,31 @@ final class TestHardcoverService: HardcoverServiceProtocol, @unchecked Sendable 
         }
     }
 
+    func fetchOwnedListEntries() async throws -> [HardcoverListBook] {
+        ownedListEntriesResult
+    }
+
+    func markEditionOwned(editionId: Int) async throws -> Int {
+        markEditionOwnedCalls.append(editionId)
+        if let markEditionOwnedError {
+            throw markEditionOwnedError
+        }
+        return markEditionOwnedResult
+    }
+
+    func findOrCreateWishlistListId() async throws -> Int {
+        wishlistListIdResult
+    }
+
     func deleteList(id: Int) async throws {}
+
+    func getPublicLists(featuredOnly: Bool, limit: Int, offset: Int) async throws -> [HardcoverPublicList] {
+        publicListsResult
+    }
+
+    func getPublicListDetail(listId: Int, limit: Int, offset: Int) async throws -> HardcoverPublicList? {
+        publicListDetailResult
+    }
 
     func getTrendingBooks(from: String, to: String, limit: Int, offset: Int) async throws -> [HardcoverTrendingBook] {
         trendingResult
@@ -149,6 +202,8 @@ final class TestHardcoverService: HardcoverServiceProtocol, @unchecked Sendable 
         return updateUserBookResult
     }
 
+    func updateUserBookPrivacy(id: Int, privacySettingId: Int?, privateNotes: String?) async throws {}
+
     func deleteUserBook(id: Int) async throws {
         deleteUserBookCalls.append(id)
         if let deleteUserBookError {
@@ -166,12 +221,26 @@ final class TestHardcoverService: HardcoverServiceProtocol, @unchecked Sendable 
 
     func deleteGoal(id: Int) async throws {}
 
-    func insertUserBookRead(userBookId: Int, progressPages: Int?, progressPercent: Double?, progressSeconds: Int?) async throws -> Int {
-        insertReadCalls.append((userBookId, progressPages, progressPercent, progressSeconds))
+    func insertUserBookRead(userBookId: Int, read: HardcoverReadInput) async throws -> Int {
+        insertReadCalls.append((userBookId, read))
         if let insertReadError {
             throw insertReadError
         }
         return insertReadResult
+    }
+
+    func updateUserBookRead(id: Int, read: HardcoverReadInput) async throws {
+        updateReadCalls.append((id, read))
+        if let insertReadError {
+            throw insertReadError
+        }
+    }
+
+    func deleteUserBookRead(id: Int) async throws {
+        deleteReadCalls.append(id)
+        if let insertReadError {
+            throw insertReadError
+        }
     }
 
     func updateUserBookReview(id: Int, reviewText: String, hasSpoilers: Bool) async throws {

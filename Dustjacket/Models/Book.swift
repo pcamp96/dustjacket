@@ -38,7 +38,9 @@ struct Book: Identifiable, Codable, Hashable, Sendable {
         case 1: return "Want to Read"
         case 2: return "Currently Reading"
         case 3: return "Read"
+        case 4: return "Paused"
         case 5: return "Did Not Finish"
+        case 6: return "Ignored"
         default: return nil
         }
     }

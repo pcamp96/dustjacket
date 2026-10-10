@@ -2,21 +2,25 @@ import XCTest
 @testable import Dustjacket
 
 final class HardcoverServiceTests: XCTestCase {
-    func testSearchBooksEscapesSpecialCharacters() async throws {
+    // MARK: - Request building (variables, not string-escaped GraphQL)
+
+    func testSearchBooksSendsQueryAsVariable() async throws {
         let client = RecordingGraphQLClient(
             nextResult: HardcoverSearchResponse(
                 results: HardcoverTypesenseResults(hits: nil, found: 0)
             )
         )
         let service = HardcoverService(client: client)
+        let raw = "slash\\line\n\"quote\""
 
-        _ = try await service.searchBooks(query: "slash\\line\n\"quote\"", page: 1, perPage: 20)
+        _ = try await service.searchBooks(query: raw, page: 1, perPage: 20)
 
         XCTAssertEqual(client.lastResponseKeyPath, "search")
-        XCTAssertTrue(client.lastQuery?.contains("slash\\\\line\\n\\\"quote\\\"") == true)
+        XCTAssertEqual(client.lastVariables?["query"] as? String, raw)
+        XCTAssertFalse(client.lastQuery?.contains(raw) == true)
     }
 
-    func testInsertReadingJournalEscapesEventAndEntry() async throws {
+    func testInsertReadingJournalSendsObjectVariableWithRequiredTags() async throws {
         let client = RecordingGraphQLClient(
             nextResult: HardcoverMutationResponse(id: 1, errors: nil)
         )
@@ -30,7 +34,213 @@ final class HardcoverServiceTests: XCTestCase {
         )
 
         XCTAssertEqual(client.lastResponseKeyPath, "insert_reading_journal")
-        XCTAssertTrue(client.lastQuery?.contains("finished\\\"\\nentry") == true)
-        XCTAssertTrue(client.lastQuery?.contains("note\\\\line") == true)
+        let object = client.lastVariables?["object"] as? [String: Any]
+        XCTAssertEqual(object?["event"] as? String, "finished\"\nentry")
+        XCTAssertEqual(object?["entry"] as? String, "note\\line")
+        XCTAssertEqual(object?["book_id"] as? Int, 7)
+        XCTAssertEqual((object?["tags"] as? [Any])?.count, 0)
+    }
+
+    func testUpdateUserBookReviewSendsSlateVariable() async throws {
+        let client = RecordingGraphQLClient(
+            nextResult: HardcoverUserBookReadMutationResponse(id: 9, error: nil)
+        )
+        let service = HardcoverService(client: client)
+
+        try await service.updateUserBookReview(id: 9, reviewText: "Loved it\n\"quoted\"", hasSpoilers: true)
+
+        XCTAssertEqual(client.lastResponseKeyPath, "update_user_book")
+        XCTAssertFalse(client.lastQuery?.contains("paragraph") == true)
+        let object = client.lastVariables?["object"] as? [String: Any]
+        XCTAssertEqual(object?["review_has_spoilers"] as? Bool, true)
+        let slate = object?["review_slate"] as? [[String: Any]]
+        XCTAssertEqual(slate?.count, 2)
+        XCTAssertEqual(slate?.first?["type"] as? String, "paragraph")
+    }
+
+    func testGetUserBooksSendsEmptyWhereWhenUnfiltered() async throws {
+        let client = RecordingGraphQLClient(nextResult: [HardcoverMeUserBooks(user_books: [])])
+        let service = HardcoverService(client: client)
+
+        _ = try await service.getUserBooks(statusId: nil, limit: 100, offset: 200)
+
+        XCTAssertEqual((client.lastVariables?["where"] as? [String: Any])?.isEmpty, true)
+        XCTAssertEqual(client.lastVariables?["limit"] as? Int, 100)
+        XCTAssertEqual(client.lastVariables?["offset"] as? Int, 200)
+    }
+
+    func testGetUserBooksFiltersByStatusWhenRequested() async throws {
+        let client = RecordingGraphQLClient(nextResult: [HardcoverMeUserBooks(user_books: [])])
+        let service = HardcoverService(client: client)
+
+        _ = try await service.getUserBooks(statusId: 2, limit: 50, offset: 0)
+
+        let filter = client.lastVariables?["where"] as? [String: Any]
+        let statusFilter = filter?["status_id"] as? [String: Any]
+        XCTAssertEqual(statusFilter?["_eq"] as? Int, 2)
+    }
+
+    func testInsertUserBookReadSendsDatesReadInputWithoutPercentField() async throws {
+        let client = RecordingGraphQLClient(
+            nextResult: HardcoverUserBookReadMutationResponse(id: 42, error: nil)
+        )
+        let service = HardcoverService(client: client)
+        let read = HardcoverReadInput(
+            editionId: 70,
+            startedAt: "2026-10-01",
+            progressPages: 120,
+            readingFormatId: 1
+        )
+
+        let id = try await service.insertUserBookRead(userBookId: 5, read: read)
+
+        XCTAssertEqual(id, 42)
+        XCTAssertEqual(client.lastResponseKeyPath, "insert_user_book_read")
+        XCTAssertTrue(client.lastQuery?.contains("DatesReadInput") == true)
+        let sent = client.lastVariables?["read"] as? [String: Any]
+        XCTAssertEqual(sent?["edition_id"] as? Int, 70)
+        XCTAssertEqual(sent?["started_at"] as? String, "2026-10-01")
+        XCTAssertEqual(sent?["progress_pages"] as? Int, 120)
+        XCTAssertNil(sent?["progress"])
+        XCTAssertNil(sent?["finished_at"])
+    }
+
+    func testUpdateUserBookReadSendsExplicitNullForClearedFields() async throws {
+        let client = RecordingGraphQLClient(
+            nextResult: HardcoverUserBookReadMutationResponse(id: 3, error: nil)
+        )
+        let service = HardcoverService(client: client)
+
+        try await service.updateUserBookRead(
+            id: 3,
+            read: HardcoverReadInput(progressSeconds: 900, clearing: [.finishedAt])
+        )
+
+        XCTAssertEqual(client.lastResponseKeyPath, "update_user_book_read")
+        let sent = client.lastVariables?["read"] as? [String: Any]
+        XCTAssertEqual(sent?["progress_seconds"] as? Int, 900)
+        XCTAssertTrue(sent?["finished_at"] is NSNull)
+    }
+
+    func testMarkEditionOwnedPassesEditionIdAndReturnsListRowId() async throws {
+        let client = RecordingGraphQLClient(
+            nextResult: HardcoverListBookIDResponse(
+                id: nil,
+                list_book: HardcoverOptionalIDResponse(id: 77)
+            )
+        )
+        let service = HardcoverService(client: client)
+
+        let listBookId = try await service.markEditionOwned(editionId: 5)
+
+        XCTAssertEqual(listBookId, 77)
+        XCTAssertEqual(client.lastResponseKeyPath, "edition_owned")
+        XCTAssertEqual(client.lastVariables?["id"] as? Int, 5)
+    }
+
+    func testAddEditionToListSendsEditionIdInListBookInput() async throws {
+        let client = RecordingGraphQLClient(
+            nextResult: HardcoverListBookIDResponse(id: 88, list_book: nil)
+        )
+        let service = HardcoverService(client: client)
+
+        let listBookId = try await service.addEditionToList(bookId: 7, editionId: 70, listId: 3)
+
+        XCTAssertEqual(listBookId, 88)
+        let object = client.lastVariables?["object"] as? [String: Any]
+        XCTAssertEqual(object?["book_id"] as? Int, 7)
+        XCTAssertEqual(object?["edition_id"] as? Int, 70)
+        XCTAssertEqual(object?["list_id"] as? Int, 3)
+    }
+
+    func testInsertGoalSendsConditionsRequiredBySchema() async throws {
+        let client = RecordingGraphQLClient(
+            nextResult: HardcoverMutationResponse(id: 4, errors: nil)
+        )
+        let service = HardcoverService(client: client)
+
+        _ = try await service.insertGoal(
+            metric: "books",
+            goal: 12,
+            startDate: "2026-01-01",
+            endDate: "2026-12-31",
+            description: "Read \"more\""
+        )
+
+        let object = client.lastVariables?["object"] as? [String: Any]
+        XCTAssertNotNil(object?["conditions"] as? [String: Any])
+        XCTAssertEqual(object?["description"] as? String, "Read \"more\"")
+    }
+
+    // MARK: - Decoding
+
+    func testOwnedListResponseDecodesEditionDetails() throws {
+        let json = """
+        [{"lists":[{"id":5,"name":"Owned","slug":"owned","list_books":[{
+            "id":101,"book_id":7,"edition_id":70,"date_added":"2026-01-02T00:00:00Z",
+            "book":{"id":7,"title":"Dune","slug":"dune","pages":412,"image":{"url":"https://img/x.jpg"},
+                    "cached_contributors":null,"contributions":[{"author":{"id":3,"name":"Frank Herbert"}}],
+                    "book_series":[]},
+            "edition":{"id":70,"title":"Dune","isbn_13":null,"isbn_10":null,"edition_format":"Audiobook",
+                       "physical_format":null,"pages":null,"audio_seconds":77400,"users_count":12,
+                       "release_year":1965,"release_date":"1965-08-01","reading_format_id":2,
+                       "reading_format":{"id":2,"format":"audio"},"publisher":{"name":"Ace"},
+                       "image":{"url":"https://img/e.jpg"}}
+        }]}]}]
+        """.data(using: .utf8)!
+
+        let lists = try JSONDecoder().decode([HardcoverMeLists].self, from: json)
+        let row = try XCTUnwrap(lists.first?.lists.first?.list_books?.first)
+
+        XCTAssertEqual(row.id, 101)
+        XCTAssertEqual(row.edition_id, 70)
+        XCTAssertEqual(row.book?.title, "Dune")
+        XCTAssertEqual(row.edition?.audio_seconds, 77400)
+        XCTAssertEqual(row.edition?.reading_format?.format, "audio")
+        XCTAssertEqual(row.edition?.publisher?.name, "Ace")
+        XCTAssertEqual(row.edition?.release_year, 1965)
+        XCTAssertEqual(row.edition?.users_count, 12)
+    }
+
+    func testUserBookDetailDecodesReviewAndJournal() throws {
+        let json = """
+        [{"user_books":[{
+            "id":9,"status_id":2,"rating":4.5,"created_at":null,"date_added":"2026-01-01","edition_id":70,
+            "edition":null,"owned":true,"owned_copies":2,"privacy_setting_id":3,"private_notes":"keep",
+            "review_raw":"Great book","review_has_spoilers":false,"reviewed_at":null,
+            "review_slate":[{"type":"paragraph","children":[{"text":"Great book"}]}],
+            "user_book_reads":[{"id":1,"progress":null,"progress_pages":120,"progress_seconds":null,
+                                "started_at":"2026-01-02","finished_at":null,"edition_id":70}],
+            "reading_journals":[{"id":3,"event":"progress","entry":null,"created_at":"2026-01-03",
+                                 "privacy_setting_id":1,"edition_id":70}],
+            "book":{"id":7,"title":"Dune","slug":"dune","pages":412,"image":null,
+                    "cached_contributors":null,"contributions":null,"book_series":null}
+        }]}]
+        """.data(using: .utf8)!
+
+        let users = try JSONDecoder().decode([HardcoverMeUserBooks].self, from: json)
+        let userBook = try XCTUnwrap(users.first?.user_books.first)
+
+        XCTAssertEqual(userBook.owned, true)
+        XCTAssertEqual(userBook.owned_copies, 2)
+        XCTAssertEqual(userBook.privacy_setting_id, 3)
+        XCTAssertEqual(userBook.private_notes, "keep")
+        XCTAssertEqual(userBook.reading_journals?.first?.event, "progress")
+        XCTAssertEqual(userBook.user_book_reads?.first?.progress_pages, 120)
+        XCTAssertEqual(
+            ReviewSlate.reviewText(raw: userBook.review_raw, slate: userBook.review_slate),
+            "Great book"
+        )
+    }
+
+    func testUserBookIdResponseDecodesWhenEmbeddedUserBookIsPartial() throws {
+        let json = """
+        {"id":12,"error":null,"user_book":{"id":12}}
+        """.data(using: .utf8)!
+
+        let response = try JSONDecoder().decode(HardcoverUserBookIDMutationResponse.self, from: json)
+
+        XCTAssertEqual(response.id, 12)
+        XCTAssertEqual(response.user_book?.id, 12)
     }
 }

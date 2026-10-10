@@ -48,7 +48,7 @@ final class MutationQueueTests: XCTestCase {
         MutationQueue.shared.configure(service: service, context: context)
 
         let payload = try JSONEncoder().encode(
-            MutationPayload(userBookId: 44, progressPercent: 55.0)
+            MutationPayload(userBookId: 44, progressPages: 55)
         )
         context.insert(PendingMutation(mutationType: "insert_user_book_read", payload: payload))
         try context.save()
@@ -60,6 +60,6 @@ final class MutationQueueTests: XCTestCase {
         XCTAssertTrue(persisted.isEmpty)
         XCTAssertEqual(service.insertReadCalls.count, 1)
         XCTAssertEqual(service.insertReadCalls.first?.userBookId, 44)
-        XCTAssertEqual(service.insertReadCalls.first?.progressPercent, 55.0)
+        XCTAssertEqual(service.insertReadCalls.first?.read.progressPages, 55)
     }
 }
