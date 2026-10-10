@@ -269,7 +269,7 @@ func makeInMemoryModelContainer() throws -> ModelContainer {
     return try ModelContainer(
         for: CachedBook.self,
         CachedEdition.self,
-        ListMapping.self,
+        CachedListEdition.self,
         PendingMutation.self,
         PendingEditionImportRecord.self,
         configurations: configuration
@@ -281,6 +281,7 @@ func resetSharedState() {
     LibraryManager.shared.resetState(clearConfiguration: true)
     MutationQueue.shared.resetState(clearConfiguration: true)
     SyncManager.shared.resetState()
+    DJListMigrationManager.shared.reset()
     GoalManager.shared.resetState(clearConfiguration: true)
     ActivityManager.shared.resetState(clearConfiguration: true)
     ProfileManager.shared.resetState(clearConfiguration: true)
@@ -371,4 +372,44 @@ func makeEdition(
             book_series: nil
         )
     )
+}
+
+/// A row of the Owned list or the wishlist, with its edition.
+func makeListRow(
+    id: Int? = 1000,
+    bookId: Int,
+    editionId: Int?,
+    editionFormat: String? = "Hardcover",
+    title: String = "Book"
+) -> HardcoverListBook {
+    HardcoverListBook(
+        id: id,
+        book_id: bookId,
+        book: makeBookModel(id: bookId, title: title),
+        edition_id: editionId,
+        edition: editionId.map { editionId in
+            HardcoverEdition(
+                id: editionId,
+                title: nil,
+                isbn_13: nil,
+                isbn_10: nil,
+                edition_format: editionFormat,
+                pages: 300,
+                release_date: nil,
+                image: nil,
+                book: nil
+            )
+        }
+    )
+}
+
+/// Waits for a queue run that is still in flight (it sleeps between writes), so that no run
+/// outlives the container its context came from.
+@MainActor
+func waitForQueueToSettle() async {
+    var attempts = 0
+    while MutationQueue.shared.isProcessing && attempts < 500 {
+        attempts += 1
+        try? await Task.sleep(for: .milliseconds(20))
+    }
 }

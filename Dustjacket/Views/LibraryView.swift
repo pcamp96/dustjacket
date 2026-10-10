@@ -67,19 +67,10 @@ struct LibraryView: View {
                                 BookCardView(book: book)
                             }
                             .buttonStyle(.plain)
-                            .onAppear {
-                                Task {
-                                    await libraryManager.loadMoreIfNeeded(currentBook: book)
-                                }
-                            }
                         }
                     }
                     .padding()
 
-                    if libraryManager.isLoadingMore {
-                        ProgressView()
-                            .padding()
-                    }
                 }
             }
         }

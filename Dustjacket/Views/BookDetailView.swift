@@ -10,6 +10,7 @@ struct BookDetailView: View {
     @State private var showEditionPicker = false
     @State private var reviewText: String = ""
     @State private var journalEntries: [ReadingJournal] = []
+    @State private var progressErrorMessage: String?
 
     init(book: Book) {
         _book = State(initialValue: book)
@@ -247,6 +248,17 @@ struct BookDetailView: View {
         }
         .navigationTitle(book.title)
         .navigationBarTitleDisplayMode(.inline)
+        .alert(
+            "Cannot Save Progress",
+            isPresented: Binding(
+                get: { progressErrorMessage != nil },
+                set: { if !$0 { progressErrorMessage = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(progressErrorMessage ?? "")
+        }
         .task(id: book.id) {
             await hydrateBookDetailsIfNeeded()
         }
@@ -288,9 +300,9 @@ struct BookDetailView: View {
                 reviewText: reviewText,
                 onSave: { text, hasSpoilers in
                     reviewText = text
-                    if let userBookId = book.userBookId {
+                    if book.userBookId != nil {
                         SyncManager.shared.enqueueUpdateUserBookReview(
-                            userBookId: userBookId,
+                            bookId: book.id,
                             reviewText: text,
                             hasSpoilers: hasSpoilers
                         )
@@ -318,23 +330,23 @@ struct BookDetailView: View {
 
     // MARK: - Actions
 
+    /// Changes status. Start, finish and re-read go through the reading lifecycle. Other statuses are set directly.
     private func changeStatus(to statusId: Int) {
-        let updatedBook = book.with(statusId: statusId)
-
-        if let userBookId = book.userBookId {
-            SyncManager.shared.enqueueUpdateUserBook(userBookId: userBookId, statusId: statusId)
-            libraryManager.updateBookStatusOptimistically(bookId: book.id, statusId: statusId)
-        } else {
-            SyncManager.shared.enqueueInsertUserBook(bookId: book.id, statusId: statusId, editionId: book.editionId)
-            libraryManager.upsertBook(updatedBook)
+        switch statusId {
+        case ReadLifecyclePlanner.currentlyReadingStatusId:
+            ReadingProgressManager.shared.start(book: book)
+        case ReadLifecyclePlanner.readStatusId:
+            ReadingProgressManager.shared.finish(book: book)
+        default:
+            SyncManager.shared.enqueueSetStatus(bookId: book.id, statusId: statusId, editionId: book.editionId)
+            libraryManager.upsertBook(book.with(statusId: .some(statusId)))
         }
-
-        book = updatedBook
+        book = libraryManager.anyBook(withID: book.id) ?? book.with(statusId: .some(statusId))
     }
 
+    /// Removes the book from the library. An add that has not synced yet is cancelled instead.
     private func removeFromLibrary() {
-        guard let userBookId = book.userBookId else { return }
-        SyncManager.shared.enqueueDeleteUserBook(userBookId: userBookId)
+        SyncManager.shared.enqueueDeleteUserBook(bookId: book.id)
         libraryManager.removeBookOptimistically(id: book.id)
         book = book.with(
             statusId: .some(nil),
@@ -344,8 +356,8 @@ struct BookDetailView: View {
     }
 
     private func updateRating(_ rating: Double) {
-        guard let userBookId = book.userBookId else { return }
-        SyncManager.shared.enqueueUpdateUserBook(userBookId: userBookId, rating: rating)
+        guard book.userBookId != nil else { return }
+        SyncManager.shared.enqueueUpdateUserBook(bookId: book.id, rating: rating)
         libraryManager.updateBookRatingOptimistically(bookId: book.id, rating: rating)
         book = book.with(rating: rating)
     }
@@ -357,8 +369,8 @@ struct BookDetailView: View {
             editionPageCount: edition.pageCount,
             editionFormat: .some(edition.format?.rawValue)
         )
-        if let userBookId = book.userBookId {
-            SyncManager.shared.enqueueUpdateUserBook(userBookId: userBookId, editionId: edition.id)
+        if book.userBookId != nil {
+            SyncManager.shared.enqueueUpdateUserBook(bookId: book.id, editionId: edition.id)
         }
         libraryManager.updateBookEditionOptimistically(
             bookId: book.id,
@@ -369,53 +381,29 @@ struct BookDetailView: View {
         )
     }
 
+    /// Saves progress through the reading lifecycle. It updates the open read and never adds a second one.
     private func updateProgress(_ update: ProgressUpdate) {
-        // Update local state + library immediately
+        let progress: ReadProgressUpdate
         switch update {
-        case .pages(let pages):
-            book = book.with(
-                currentProgress: .some(pages),
-                progressPercent: .some(nil),
-                progressSeconds: .some(nil)
-            )
-            libraryManager.updateBookProgressOptimistically(bookId: book.id, currentProgress: pages)
-        case .percent(let pct):
-            book = book.with(
-                currentProgress: .some(nil),
-                progressPercent: .some(pct),
-                progressSeconds: .some(nil)
-            )
-            libraryManager.updateBookProgressOptimistically(bookId: book.id, progressPercent: pct)
-        case .seconds(let secs):
-            book = book.with(
-                currentProgress: .some(nil),
-                progressPercent: .some(nil),
-                progressSeconds: .some(secs)
-            )
-            libraryManager.updateBookProgressOptimistically(bookId: book.id, progressSeconds: secs)
+        case .pages(let pages): progress = .pages(pages)
+        case .percent(let percent): progress = .percent(percent)
+        case .seconds(let seconds): progress = .seconds(seconds)
         }
 
-        // Sync to server
-        guard let userBookId = book.userBookId else { return }
+        do {
+            try ReadingProgressManager.shared.updateProgress(book: book, update: progress)
+        } catch {
+            progressErrorMessage = "This book has no page count or audio length, so a percentage cannot be saved. Enter pages or time instead."
+            return
+        }
+
         switch update {
         case .pages(let pages):
-            SyncManager.shared.enqueueInsertUserBookRead(
-                userBookId: userBookId,
-                progressPages: pages
-            )
-        case .percent(let pct):
-            // Hardcover stores pages or seconds, not percentages. Without a page count nothing is queued.
-            if let totalPages = book.effectivePageCount {
-                SyncManager.shared.enqueueInsertUserBookRead(
-                    userBookId: userBookId,
-                    progressPages: ReadProgress.pages(forPercent: pct, totalPages: totalPages)
-                )
-            }
-        case .seconds(let secs):
-            SyncManager.shared.enqueueInsertUserBookRead(
-                userBookId: userBookId,
-                progressSeconds: secs
-            )
+            book = book.with(currentProgress: .some(pages), progressPercent: .some(nil), progressSeconds: .some(nil))
+        case .percent(let percent):
+            book = book.with(currentProgress: .some(nil), progressPercent: .some(percent), progressSeconds: .some(nil))
+        case .seconds(let seconds):
+            book = book.with(currentProgress: .some(nil), progressPercent: .some(nil), progressSeconds: .some(seconds))
         }
     }
 

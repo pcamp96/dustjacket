@@ -4,7 +4,6 @@ struct AvatarMenuView: View {
     let user: HardcoverUser?
     let hardcoverService: HardcoverServiceProtocol
     @AppStorage("isLoggedIn") private var isLoggedIn = false
-    @AppStorage("hasCompletedWizard") private var hasCompletedWizard = false
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -53,11 +52,6 @@ struct AvatarMenuView: View {
                             onSignOut: {
                                 KeychainManager.deleteToken()
                                 isLoggedIn = false
-                                hasCompletedWizard = false
-                                dismiss()
-                            },
-                            onRerunWizard: {
-                                hasCompletedWizard = false
                                 dismiss()
                             }
                         )

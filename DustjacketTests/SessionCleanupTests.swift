@@ -20,7 +20,7 @@ final class SessionCleanupTests: XCTestCase {
 
         context.insert(CachedBook(hardcoverID: 1, title: "Cached"))
         context.insert(CachedEdition(hardcoverID: 2, bookHardcoverID: 1))
-        context.insert(ListMapping(djListKey: OwnershipType.owned.listKey(for: .hardback), hardcoverListId: 3, hardcoverListName: "Owned"))
+        context.insert(CachedListEdition(kind: "owned", entry: EditionListEntry(bookId: 1, editionId: 2, listBookId: 3, format: .hardback)))
         context.insert(
             PendingMutation(
                 mutationType: "insert_list_book",
@@ -36,7 +36,7 @@ final class SessionCleanupTests: XCTestCase {
         XCTAssertTrue(LibraryManager.shared.books.isEmpty)
         XCTAssertEqual(try context.fetch(FetchDescriptor<CachedBook>()).count, 0)
         XCTAssertEqual(try context.fetch(FetchDescriptor<CachedEdition>()).count, 0)
-        XCTAssertEqual(try context.fetch(FetchDescriptor<ListMapping>()).count, 0)
+        XCTAssertEqual(try context.fetch(FetchDescriptor<CachedListEdition>()).count, 0)
         XCTAssertEqual(try context.fetch(FetchDescriptor<PendingMutation>()).count, 0)
     }
 }

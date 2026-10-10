@@ -74,6 +74,8 @@ struct SearchView: View {
                             editionId: nil,
                             editionPageCount: nil,
                             editionFormat: nil,
+                            editionAudioSeconds: nil,
+                            openReadId: nil,
                             lastReadAt: nil
                         ))
                     } label: {

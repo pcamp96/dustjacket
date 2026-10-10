@@ -3,22 +3,17 @@ import SwiftData
 
 @MainActor
 enum SessionCleanup {
-    static func clearListMappings(context: ModelContext) {
-        deleteAll(ListMapping.self, from: context)
-        try? context.save()
-        LibraryManager.shared.clearListMembershipState()
-    }
-
     static func signOut(context: ModelContext) {
         deleteAll(CachedBook.self, from: context)
         deleteAll(CachedEdition.self, from: context)
-        deleteAll(ListMapping.self, from: context)
+        deleteAll(CachedListEdition.self, from: context)
         deleteAll(PendingMutation.self, from: context)
         try? context.save()
 
         LibraryManager.shared.resetState(clearConfiguration: true)
         MutationQueue.shared.resetState(clearConfiguration: true)
         SyncManager.shared.resetState()
+        DJListMigrationManager.shared.reset()
         GoalManager.shared.resetState(clearConfiguration: true)
         ActivityManager.shared.resetState(clearConfiguration: true)
         ProfileManager.shared.resetState(clearConfiguration: true)

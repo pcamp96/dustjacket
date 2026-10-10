@@ -5,7 +5,6 @@ import SwiftUI
 
 struct RootView: View {
     @AppStorage("isLoggedIn") private var isLoggedIn = false
-    @AppStorage("hasCompletedWizard") private var hasCompletedWizard = false
     @State private var currentUser: HardcoverUser?
 
     let hardcoverService: HardcoverServiceProtocol
@@ -18,11 +17,6 @@ struct RootView: View {
                     currentUser = user
                     isLoggedIn = true
                 }
-            )
-        } else if !hasCompletedWizard {
-            ListSetupWizard(
-                hardcoverService: hardcoverService,
-                onComplete: { hasCompletedWizard = true }
             )
         } else {
             ContentView(hardcoverService: hardcoverService, currentUser: currentUser)
@@ -92,7 +86,7 @@ struct ContentView: View {
             ProfileManager.shared.configure(service: hardcoverService)
             EditionImportManager.shared.configure(service: hardcoverService, context: modelContext)
 
-            // Fetch library + list memberships in one flow
+            // Full library load: user books plus Owned and wishlist editions
             await libraryManager.fetchLibrary()
         }
         .onChange(of: scenePhase) { _, newPhase in

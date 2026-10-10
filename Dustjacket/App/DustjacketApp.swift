@@ -21,7 +21,7 @@ struct DustjacketApp: App {
         .modelContainer(for: [
             CachedBook.self,
             CachedEdition.self,
-            ListMapping.self,
+            CachedListEdition.self,
             PendingMutation.self,
             PendingEditionImportRecord.self
         ])

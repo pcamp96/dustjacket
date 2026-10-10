@@ -216,13 +216,28 @@ Stage 1 notes:
 - `getUserLists` is kept for the `[DJ]` migration and returns each row's `edition_id` and edition format.
 
 ### Stage 2: Managers, sync, migration
-- [ ] Ownership/wishlist state in LibraryManager (per edition)
-- [ ] Queue: id write-back, deferred id resolution, coalescing, cancel-on-undo, permanent vs transient errors
-- [ ] Failed-mutation surface (state for UI)
-- [ ] `[DJ]` list migration planner + executor + optional destructive cleanup
-- [ ] Wizard, `ListMapping`, `DJList` removed
-- [ ] Cache upserts, no duplicates; full library load
-- [ ] Tests
+- [x] Ownership/wishlist state in LibraryManager (per edition)
+- [x] Queue: id write-back, deferred id resolution, coalescing, cancel-on-undo, permanent vs transient errors
+- [x] Failed-mutation surface (state for UI)
+- [x] `[DJ]` list migration planner + executor + optional destructive cleanup
+- [x] Wizard, `ListMapping`, `DJList` removed
+- [x] Cache upserts, no duplicates; full library load
+- [x] Tests
+
+Stage 2 notes:
+- Ownership and wishlist are per edition. `LibraryManager` holds `EditionListEntry` rows from the native Owned list (`fetchOwnedListEntries`) and the private wishlist (found by name in `getUserLists`). Both are cached in `CachedListEdition`, keyed per kind, book and edition, so repeated loads upsert.
+- Queue (`MutationQueue`): dependent writes carry `bookId` and resolve `userBookId`, `openReadId` and `listBookId` when they run. Successful inserts write the server id back to `LibraryManager`. Consecutive `update_user_book_read` writes for one book merge. Removing an add that has not started cancels it and sends nothing. Permanent errors (GraphQL errors, 4xx, `noData`, decoding) fail once. Transient errors (network, 408/429/5xx) stop the queue and retry up to `MutationQueue.maxTransientAttempts`. Interrupted `processing` rows return to `pending` at launch.
+- Failed writes: `SyncManager.failedMutations`, `retryFailed(id:)`, `discardFailed(id:)`. Settings lists them with Retry and Discard. Stage 3 owns the final layout.
+- Reading lifecycle: `ReadLifecyclePlanner` (pure) and `ReadingProgressManager` (applies the plan through the queue). Start opens a read only if none is open. Progress updates the open read. Finish sets `finished_at` and status 3. Re-reading after finishing opens a new read. Percentages convert to pages, or to `audio_seconds` for audiobooks. A percentage with no total is rejected with an alert, not queued.
+- Migration: `DJListMigrationPlanner` (pure) and `DJListMigrationManager`. The preview reads the lists and editions and changes nothing. Running requires the preview and a confirmation. Each step runs on its own and failures are reported. Deleting `[DJ]` lists needs a finished migration in this session plus a destructive confirmation. Settings > Migrate [DJ] Lists hosts the flow for now. Stage 3 can rehome it.
+- `edition_owned` may act as a toggle. The code never calls it for an edition it already knows is owned, and the queue never runs it twice for a `listBookId` it knows. A retry after an ambiguous network failure could still toggle the server twice. Verify this with a live token (see "Needs the user").
+
+Stage 2 deferred:
+- The one-time prompt when `[DJ]` lists are detected is not shown yet. Settings shows the count only. Stage 3 adds the prompt.
+- `FormatCollectionView` can add a format only when the book's selected edition has it. Choosing other editions moves to the Stage 3 book detail UI.
+- The migration runs direct service calls. It is not queued, so its failures show on the migration screen, not in the failed-writes list.
+- Legacy queued writes (`insert_list_book` and listId-based `delete_list_book`) still execute, so older queues drain.
+- The wishlist is found by name on every full load, through `getUserLists`. Caching its list id across launches could be a later optimisation.
 
 ### Stage 3: UI
 - [ ] App shell: Tab API, 4 tabs, system appearance, Liquid Glass, sign-in with token help, sign-out cleanup

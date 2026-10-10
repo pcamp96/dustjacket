@@ -22,6 +22,8 @@ final class CachedBook {
     var progressSeconds: Int?
     var editionPageCount: Int?
     var editionFormat: String?
+    var editionAudioSeconds: Int?
+    var openReadId: Int?
     var lastSynced: Date
 
     init(
@@ -44,6 +46,8 @@ final class CachedBook {
         progressSeconds: Int? = nil,
         editionPageCount: Int? = nil,
         editionFormat: String? = nil,
+        editionAudioSeconds: Int? = nil,
+        openReadId: Int? = nil,
         lastSynced: Date = .now
     ) {
         self.hardcoverID = hardcoverID
@@ -65,6 +69,8 @@ final class CachedBook {
         self.progressSeconds = progressSeconds
         self.editionPageCount = editionPageCount
         self.editionFormat = editionFormat
+        self.editionAudioSeconds = editionAudioSeconds
+        self.openReadId = openReadId
         self.lastSynced = lastSynced
     }
 }

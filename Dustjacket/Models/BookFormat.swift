@@ -1,15 +1,12 @@
 import Foundation
 
-enum BookFormat: String, Codable, CaseIterable, Identifiable {
+enum BookFormat: String, Codable, CaseIterable, Identifiable, Sendable {
     case hardback = "Hardback"
     case paperback = "Paperback"
     case ebook = "eBook"
     case audiobook = "Audiobook"
 
     var id: String { rawValue }
-
-    var ownedListKey: String { "[DJ] Owned · \(rawValue)" }
-    var wantListKey: String { "[DJ] Want · \(rawValue)" }
 
     var icon: String {
         switch self {
@@ -20,20 +17,31 @@ enum BookFormat: String, Codable, CaseIterable, Identifiable {
         }
     }
 
-    /// Attempt to map a Hardcover edition_format string to a BookFormat
+    /// Maps a Hardcover format string (edition_format, physical_format or reading_format.format) to a BookFormat.
     static func from(editionFormat: String?) -> BookFormat? {
-        guard let format = editionFormat?.lowercased() else { return nil }
-        switch format {
-        case "hardcover", "hardback":
-            return .hardback
-        case "paperback", "mass_market_paperback", "mass market paperback":
-            return .paperback
-        case "ebook", "kindle", "digital":
+        guard let raw = editionFormat?.lowercased().trimmingCharacters(in: .whitespaces),
+              !raw.isEmpty else { return nil }
+        if raw.contains("audio") { return .audiobook }
+        if raw.contains("ebook") || raw.contains("e-book") || raw.contains("kindle") || raw == "digital" {
             return .ebook
-        case "audiobook", "audio", "audio cd":
-            return .audiobook
-        default:
-            return nil
         }
+        if raw.contains("hardcover") || raw.contains("hardback") { return .hardback }
+        if raw.contains("paperback") { return .paperback }
+        return nil
+    }
+
+    /// The first format that can be recognised across the three Hardcover format fields of an edition.
+    static func detect(editionFormat: String?, physicalFormat: String?, readingFormat: String?) -> BookFormat? {
+        from(editionFormat: editionFormat)
+            ?? from(editionFormat: physicalFormat)
+            ?? from(editionFormat: readingFormat)
+    }
+
+    static func detect(_ edition: HardcoverEdition) -> BookFormat? {
+        detect(
+            editionFormat: edition.edition_format,
+            physicalFormat: edition.physical_format,
+            readingFormat: edition.reading_format?.format
+        )
     }
 }

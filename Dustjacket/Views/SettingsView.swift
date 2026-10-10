@@ -4,10 +4,10 @@ import SwiftData
 struct SettingsView: View {
     let hardcoverService: HardcoverServiceProtocol
     var onSignOut: () -> Void
-    var onRerunWizard: () -> Void
 
     @Environment(\.modelContext) private var modelContext
     @ObservedObject private var syncManager = SyncManager.shared
+    @ObservedObject private var migration = DJListMigrationManager.shared
     @State private var showSignOutConfirmation = false
 
     var body: some View {
@@ -42,19 +42,45 @@ struct SettingsView: View {
                     Text("\(syncManager.failedCount)")
                         .foregroundStyle(syncManager.failedCount == 0 ? Color.secondary : .red)
                 }
+
+                ForEach(syncManager.failedMutations) { failed in
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(failed.summary)
+                            .font(.subheadline.bold())
+                        if let message = failed.lastError {
+                            Text(message)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        HStack {
+                            Button("Retry") {
+                                Task { await syncManager.retryFailed(id: failed.id) }
+                            }
+                            .buttonStyle(.bordered)
+                            Button("Discard", role: .destructive) {
+                                syncManager.discardFailed(id: failed.id)
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                        .font(.caption)
+                    }
+                }
             }
 
             Section("Library") {
-                Button {
-                    onRerunWizard()
-                } label: {
-                    Label("Re-run List Setup", systemImage: "arrow.clockwise")
-                }
-
                 NavigationLink {
-                    ListMappingsView()
+                    LegacyListMigrationView()
                 } label: {
-                    Label("List Mappings", systemImage: "arrow.triangle.swap")
+                    Label {
+                        Text("Migrate [DJ] Lists")
+                    } icon: {
+                        Image(systemName: "arrow.triangle.swap")
+                    }
+                }
+                if !migration.legacyLists.isEmpty {
+                    Text("\(migration.legacyLists.count) old lists found on your account.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             }
 
@@ -84,6 +110,9 @@ struct SettingsView: View {
             }
         }
         .navigationTitle("Settings")
+        .task {
+            await migration.detectLegacyLists()
+        }
         .confirmationDialog("Sign Out?", isPresented: $showSignOutConfirmation) {
             Button("Sign Out", role: .destructive) {
                 SessionCleanup.signOut(context: modelContext)
@@ -92,39 +121,6 @@ struct SettingsView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("This will remove your API token from this device.")
-        }
-    }
-}
-
-// MARK: - List Mappings
-
-private struct ListMappingsView: View {
-    @Environment(\.modelContext) private var modelContext
-    @State private var mappings: [ListMapping] = []
-
-    var body: some View {
-        List {
-            if mappings.isEmpty {
-                Text("No list mappings configured.")
-                    .foregroundStyle(.secondary)
-            } else {
-                ForEach(mappings, id: \.djListKey) { mapping in
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(mapping.djListKey)
-                            .font(.subheadline.bold())
-                        Text("→ \(mapping.hardcoverListName) (ID: \(mapping.hardcoverListId))")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-        }
-        .navigationTitle("List Mappings")
-        .task {
-            let descriptor = FetchDescriptor<ListMapping>(
-                sortBy: [SortDescriptor(\.djListKey)]
-            )
-            mappings = (try? modelContext.fetch(descriptor)) ?? []
         }
     }
 }

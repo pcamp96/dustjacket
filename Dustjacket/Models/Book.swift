@@ -20,6 +20,8 @@ struct Book: Identifiable, Codable, Hashable, Sendable {
     let editionId: Int?
     let editionPageCount: Int?     // pages from user's specific edition
     let editionFormat: String?     // e.g. "Unabridged Audiobook", "Hardback", etc.
+    let editionAudioSeconds: Int?  // total length of the selected edition, for audiobooks
+    let openReadId: Int?           // id of the open (unfinished) user_book_read, if any
     let lastReadAt: String?        // ISO date of latest reading progress update
 
     /// Whether the selected edition is an audiobook
@@ -100,7 +102,9 @@ struct Book: Identifiable, Codable, Hashable, Sendable {
         progressSeconds: Int?? = nil,
         editionId: Int?? = nil,
         editionPageCount: Int?? = nil,
-        editionFormat: String?? = nil
+        editionFormat: String?? = nil,
+        editionAudioSeconds: Int?? = nil,
+        openReadId: Int?? = nil
     ) -> Book {
         Book(
             id: id, title: title, authorNames: authorNames,
@@ -116,7 +120,9 @@ struct Book: Identifiable, Codable, Hashable, Sendable {
             editionId: editionId ?? self.editionId,
             editionPageCount: editionPageCount ?? self.editionPageCount,
             editionFormat: editionFormat ?? self.editionFormat,
-        lastReadAt: self.lastReadAt
+            editionAudioSeconds: editionAudioSeconds ?? self.editionAudioSeconds,
+            openReadId: openReadId ?? self.openReadId,
+            lastReadAt: self.lastReadAt
         )
     }
 
@@ -141,6 +147,8 @@ struct Book: Identifiable, Codable, Hashable, Sendable {
             editionId: other.editionId ?? editionId,
             editionPageCount: other.editionPageCount ?? editionPageCount,
             editionFormat: other.editionFormat ?? editionFormat,
+            editionAudioSeconds: other.editionAudioSeconds ?? editionAudioSeconds,
+            openReadId: other.openReadId ?? openReadId,
             lastReadAt: other.lastReadAt ?? lastReadAt
         )
     }
@@ -169,6 +177,8 @@ extension Book {
         self.editionId = edition.id != 0 ? edition.id : nil
         self.editionPageCount = edition.pageCount
         self.editionFormat = edition.format?.rawValue
+        self.editionAudioSeconds = nil
+        self.openReadId = nil
         self.lastReadAt = nil
     }
 
@@ -194,6 +204,9 @@ extension Book {
         self.editionId = userBook.edition_id
         self.editionPageCount = userBook.edition?.pages
         self.editionFormat = userBook.edition?.edition_format
+        self.editionAudioSeconds = userBook.edition?.audio_seconds
+        // The open read is the latest read that has no finish date.
+        self.openReadId = latestRead.flatMap { $0.finished_at == nil ? $0.id : nil }
         self.lastReadAt = latestRead?.started_at
     }
 
@@ -217,6 +230,8 @@ extension Book {
         self.editionId = nil
         self.editionPageCount = nil
         self.editionFormat = nil
+        self.editionAudioSeconds = nil
+        self.openReadId = nil
         self.lastReadAt = nil
     }
 
@@ -255,6 +270,8 @@ extension Book {
         self.editionId = cached.editionId
         self.editionPageCount = cached.editionPageCount
         self.editionFormat = cached.editionFormat
+        self.editionAudioSeconds = cached.editionAudioSeconds
+        self.openReadId = cached.openReadId
         self.lastReadAt = nil
     }
 }

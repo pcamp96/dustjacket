@@ -2,31 +2,37 @@ import Foundation
 import os
 import SwiftData
 
+/// Which native Hardcover list an edition lives in.
+enum EditionListKind: String, Sendable {
+    /// The user's "Owned" list (editions the user has).
+    case owned
+    /// The private "Dustjacket Wishlist" (specific editions the user wants).
+    case wish
+}
+
+/// Library state: the user's `user_books`, plus per-edition ownership and wishlist entries.
+/// Ownership is per edition, so a book can have a hardback and an ebook owned at once.
 @MainActor
 final class LibraryManager: ObservableObject {
     static let shared = LibraryManager()
 
-    @Published var books: [Book] = []
+    /// Library entries (user_books). Includes queued adds that have not synced yet.
+    @Published private(set) var books: [Book] = []
+    /// Books that appear only through an owned or wishlisted edition (no user_book).
+    @Published private(set) var listOnlyBooks: [Int: Book] = [:]
+    @Published private(set) var ownedEditionsByBook: [Int: [EditionListEntry]] = [:]
+    @Published private(set) var wishedEditionsByBook: [Int: [EditionListEntry]] = [:]
     @Published var isLoading = false
-    @Published var isLoadingMore = false
     @Published var errorMessage: String?
-    @Published var hasMorePages = true
-
-    /// Maps bookId → set of DJ list keys the book belongs to (e.g. "[DJ] Owned · Hardback")
-    @Published var bookListMembership: [Int: Set<String>] = [:]
-
-    /// Maps DJ list key → Hardcover list ID
-    private var listMappings: [String: Int] = [:]
-    /// Maps Hardcover list ID → DJ list key (reverse lookup)
-    private var reverseListMappings: [Int: String] = [:]
-    /// Maps "bookId-listId" → list_book record ID (needed for delete_list_book)
-    private var listBookIds: [String: Int] = [:]
 
     private(set) var hardcoverService: HardcoverServiceProtocol?
     private var modelContext: ModelContext?
-    private var currentOffset = 0
-    private let pageSize = 50
     private var lastRefreshTime: Date = .distantPast
+
+    /// Open reads that were started or finished locally and are not yet on the server.
+    /// They let the lifecycle plan the next step before the queue has run.
+    private var optimisticallyOpenedReads: Set<Int> = []
+    private var optimisticallyClosedReads: Set<Int> = []
 
     private init() {}
 
@@ -37,13 +43,14 @@ final class LibraryManager: ObservableObject {
 
     func resetState(clearConfiguration: Bool = false) {
         books = []
+        listOnlyBooks = [:]
+        ownedEditionsByBook = [:]
+        wishedEditionsByBook = [:]
         isLoading = false
-        isLoadingMore = false
         errorMessage = nil
-        hasMorePages = true
-        clearListMembershipState()
-        currentOffset = 0
         lastRefreshTime = .distantPast
+        optimisticallyOpenedReads = []
+        optimisticallyClosedReads = []
 
         if clearConfiguration {
             hardcoverService = nil
@@ -51,186 +58,150 @@ final class LibraryManager: ObservableObject {
         }
     }
 
-    func clearListMembershipState() {
-        bookListMembership = [:]
-        listMappings = [:]
-        reverseListMappings = [:]
-        listBookIds = [:]
-    }
+    // MARK: - Full load
 
-    // MARK: - Fetch
-
+    /// Loads the whole library and both edition lists. Debounced when `refresh` is true.
     func fetchLibrary(refresh: Bool = false) async {
-        guard let service = hardcoverService else { return }
-        guard !isLoading else { return }
-
-        // Debounce rapid refreshes (min 2 seconds between refreshes)
         if refresh && Date().timeIntervalSince(lastRefreshTime) < 2.0 {
             return
         }
-        if refresh { lastRefreshTime = .now }
+        await performFullLoad()
+    }
 
-        if refresh {
-            currentOffset = 0
-            hasMorePages = true
-        }
+    /// Full reload with no debounce. Used after a migration or a queue drain.
+    func refreshAll() async {
+        await performFullLoad()
+    }
 
-        isLoading = refresh || books.isEmpty
+    private func performFullLoad() async {
+        guard let service = hardcoverService, !isLoading else { return }
+        isLoading = true
         errorMessage = nil
+        lastRefreshTime = .now
+        defer { isLoading = false }
 
         do {
-            let userBooks = try await service.getUserBooks(statusId: nil, limit: pageSize, offset: 0)
-            let mapped = userBooks.map { Book(from: $0) }
-            books = mapped
-            currentOffset = mapped.count
-            hasMorePages = mapped.count >= pageSize
-
-            // Cache locally
-            cacheBooks(mapped)
-
-            // Load list memberships for filtering
-            await loadListMemberships()
-        } catch {
-            Logger.library.error("Library fetch failed: \(String(describing: error), privacy: .private)")
-            // On cancellation, keep current state — don't clobber with stale cache
-            let isCancelled = (error as NSError).code == NSURLErrorCancelled
-            if !isCancelled {
-                errorMessage = error.localizedDescription
-                // Only fall back to cache on real errors (not cancellations)
-                if books.isEmpty {
-                    loadFromCache()
-                }
-            }
-        }
-
-        isLoading = false
-    }
-
-    /// Load DJ list mappings from Swift Data + fetch which books are on which lists
-    func loadListMemberships() async {
-        guard let service = hardcoverService, let context = modelContext else { return }
-
-        clearListMembershipState()
-
-        // Load mappings from Swift Data
-        let descriptor = FetchDescriptor<ListMapping>()
-        guard let mappings = try? context.fetch(descriptor), !mappings.isEmpty else { return }
-
-        for mapping in mappings {
-            listMappings[mapping.djListKey] = mapping.hardcoverListId
-            reverseListMappings[mapping.hardcoverListId] = mapping.djListKey
-        }
-
-        // Fetch all user lists with their book memberships
-        do {
+            let userBooks = try await service.fetchAllUserBooks(pageSize: HardcoverPagination.defaultPageSize)
+            let ownedRows = try await service.fetchOwnedListEntries()
             let lists = try await service.getUserLists()
-            var membership: [Int: Set<String>] = [:]
-            let existingBookIds = Set(books.map(\.id))
-            var newBooks: [Book] = []
+            let wishRows = lists
+                .first { $0.name == HardcoverService.wishlistName }?
+                .list_books ?? []
 
-            for list in lists {
-                // Only process lists that are mapped to DJ lists
-                guard let djKey = reverseListMappings[list.id] else { continue }
-                guard let listBooks = list.list_books else { continue }
+            applyServerState(
+                userBooks: userBooks,
+                ownedRows: ownedRows,
+                wishRows: wishRows
+            )
+            cacheAll()
+        } catch {
+            let isCancelled = (error as NSError).code == NSURLErrorCancelled
+            guard !isCancelled else { return }
+            Logger.library.error("Library load failed: \(String(describing: error), privacy: .private)")
+            errorMessage = error.localizedDescription
+            if books.isEmpty && ownedEditionsByBook.isEmpty {
+                loadFromCache()
+            }
+        }
+    }
 
-                for listBook in listBooks {
-                    membership[listBook.book_id, default: []].insert(djKey)
+    private func applyServerState(
+        userBooks: [HardcoverUserBook],
+        ownedRows: [HardcoverListBook],
+        wishRows: [HardcoverListBook]
+    ) {
+        // Library: server rows first, then queued adds that the server does not have yet.
+        let serverBooks = userBooks.map { Book(from: $0) }
+        let serverIds = Set(serverBooks.map(\.id))
+        let queuedAdds = MutationQueue.shared.pendingUserBookIds()
+        let localOnly = books.filter { !serverIds.contains($0.id) && queuedAdds.contains($0.id) }
+        books = serverBooks + localOnly
 
-                    // Track list_book record ID for deletions
-                    if let lbId = listBook.id {
-                        listBookIds["\(listBook.book_id)-\(list.id)"] = lbId
-                    }
+        // Read state comes from the server where nothing is queued for the book.
+        for book in books where !MutationQueue.shared.hasPendingReadMutations(bookId: book.id) {
+            optimisticallyOpenedReads.remove(book.id)
+            optimisticallyClosedReads.remove(book.id)
+        }
 
-                    // If this book isn't in our library yet, add it from list data
-                    if !existingBookIds.contains(listBook.book_id),
-                       !newBooks.contains(where: { $0.id == listBook.book_id }),
-                       let hcBook = listBook.book {
-                        newBooks.append(Book(from: hcBook))
-                    }
+        // Edition lists: server rows, with queued adds and removals layered on top.
+        let ownedEntries = ownedRows.compactMap(EditionListEntry.init(listBook:))
+        let wishEntries = wishRows.compactMap(EditionListEntry.init(listBook:))
+        ownedEditionsByBook = merge(server: ownedEntries, local: ownedEditionsByBook, kind: .owned)
+        wishedEditionsByBook = merge(server: wishEntries, local: wishedEditionsByBook, kind: .wish)
+
+        // Books that appear only through a list row, for filtering and display.
+        var listBooks: [Int: Book] = [:]
+        for row in ownedRows + wishRows {
+            guard let hcBook = row.book, listBooks[row.book_id] == nil else { continue }
+            listBooks[row.book_id] = Book(from: hcBook)
+        }
+        let libraryIds = Set(books.map(\.id))
+        var nextListOnly: [Int: Book] = [:]
+        for bookId in Set(ownedEditionsByBook.keys).union(wishedEditionsByBook.keys) where !libraryIds.contains(bookId) {
+            if let book = listBooks[bookId] ?? listOnlyBooks[bookId] {
+                nextListOnly[bookId] = book
+            }
+        }
+        listOnlyBooks = nextListOnly
+    }
+
+    /// Server entries, with queued changes applied. Queued adds stay visible until they sync or fail.
+    private func merge(
+        server: [EditionListEntry],
+        local: [Int: [EditionListEntry]],
+        kind: EditionListKind
+    ) -> [Int: [EditionListEntry]] {
+        var result: [Int: [EditionListEntry]] = [:]
+        var serverKeys = Set<String>()
+
+        for var entry in server {
+            serverKeys.insert(entry.id)
+            let bookId = entry.bookId
+            let editionId = entry.editionId
+            entry.pendingRemoval = MutationQueue.shared.hasPending(type: "delete_list_book") { payload in
+                payload.listKind == kind.rawValue && payload.bookId == bookId && payload.editionId == editionId
+            }
+            result[entry.bookId, default: []].append(entry)
+        }
+
+        let addType = kind == .owned ? "mark_edition_owned" : "insert_wish_edition"
+        for entries in local.values {
+            for entry in entries where entry.listBookId == nil && !serverKeys.contains(entry.id) {
+                let queued = MutationQueue.shared.hasPending(type: addType) { payload in
+                    payload.bookId == entry.bookId && payload.editionId == entry.editionId
+                }
+                if queued {
+                    result[entry.bookId, default: []].append(entry)
                 }
             }
-
-            bookListMembership = membership
-
-            // Add list-only books to the library
-            if !newBooks.isEmpty {
-                books.append(contentsOf: newBooks)
-            }
-        } catch {
-            // Non-fatal — filtering just won't work until next refresh
         }
+        return result
     }
 
-    func loadMoreIfNeeded(currentBook: Book) async {
-        guard hasMorePages, !isLoadingMore else { return }
-        guard let service = hardcoverService else { return }
+    // MARK: - Library queries
 
-        // Trigger when we're near the end
-        guard let index = books.firstIndex(where: { $0.id == currentBook.id }),
-              index >= books.count - 5 else { return }
-
-        isLoadingMore = true
-
-        do {
-            let userBooks = try await service.getUserBooks(statusId: nil, limit: pageSize, offset: currentOffset)
-            let mapped = userBooks.map { Book(from: $0) }
-
-            // Deduplicate
-            let existingIds = Set(books.map(\.id))
-            let newBooks = mapped.filter { !existingIds.contains($0.id) }
-
-            books.append(contentsOf: newBooks)
-            currentOffset += mapped.count
-            hasMorePages = mapped.count >= pageSize
-
-            cacheBooks(newBooks)
-        } catch {
-            // Silently fail on pagination errors
-        }
-
-        isLoadingMore = false
+    func book(withID bookId: Int) -> Book? {
+        books.first { $0.id == bookId }
     }
 
-    // MARK: - Filtering
-
-    func filteredBooks(ownership: OwnershipType?, format: BookFormat?) -> [Book] {
-        // If no list memberships loaded yet, fall back to showing all
-        guard !bookListMembership.isEmpty else { return books }
-        guard let ownership else { return books }
-
-        return books.filter { book in
-            let memberKeys = bookListMembership[book.id] ?? []
-            if let format {
-                // Filter by specific ownership + format
-                return memberKeys.contains(ownership.listKey(for: format))
-            } else {
-                // Filter by ownership (any format)
-                return BookFormat.allCases.contains { fmt in
-                    memberKeys.contains(ownership.listKey(for: fmt))
-                }
-            }
-        }
+    /// The book from the library, or from an edition list when it is not in the library.
+    func anyBook(withID bookId: Int) -> Book? {
+        book(withID: bookId) ?? listOnlyBooks[bookId]
     }
 
-    /// Get which DJ lists a specific book belongs to
-    func djListsForBook(_ bookId: Int) -> Set<String> {
-        bookListMembership[bookId] ?? []
+    func userBookId(for bookId: Int) -> Int? {
+        book(withID: bookId)?.userBookId
     }
 
-    /// Check if a book is on a specific DJ list
-    func isBookOnList(_ bookId: Int, ownership: OwnershipType, format: BookFormat) -> Bool {
-        let key = ownership.listKey(for: format)
-        return bookListMembership[bookId]?.contains(key) ?? false
+    func openReadId(for bookId: Int) -> Int? {
+        book(withID: bookId)?.openReadId
     }
 
-    /// Get the Hardcover list ID for a DJ list key
-    func hardcoverListId(for djListKey: String) -> Int? {
-        listMappings[djListKey]
-    }
-
-    /// Get the list_book record ID for a specific book on a specific list
-    func listBookRecordId(bookId: Int, listId: Int) -> Int? {
-        listBookIds["\(bookId)-\(listId)"]
+    /// True when an unfinished read exists, or one was started locally and has not synced.
+    func hasOpenRead(bookId: Int) -> Bool {
+        if optimisticallyOpenedReads.contains(bookId) { return true }
+        if optimisticallyClosedReads.contains(bookId) { return false }
+        return openReadId(for: bookId) != nil
     }
 
     func currentlyReading() -> [Book] {
@@ -242,26 +213,228 @@ final class LibraryManager: ObservableObject {
         Array(books.prefix(limit))
     }
 
-    // MARK: - Optimistic Updates
+    // MARK: - Ownership and wishlist queries
 
-    func book(withID bookId: Int) -> Book? {
-        books.first { $0.id == bookId }
+    /// Visible owned editions of a book. Editions with a queued removal are hidden.
+    func ownedEditions(for bookId: Int) -> [EditionListEntry] {
+        (ownedEditionsByBook[bookId] ?? []).filter { !$0.pendingRemoval }
     }
 
-    func upsertBook(_ book: Book) {
-        let cachedBook: Book
+    /// Visible wishlisted editions of a book.
+    func wishedEditions(for bookId: Int) -> [EditionListEntry] {
+        (wishedEditionsByBook[bookId] ?? []).filter { !$0.pendingRemoval }
+    }
 
+    func isEditionOwned(bookId: Int, editionId: Int) -> Bool {
+        ownedEditions(for: bookId).contains { $0.editionId == editionId }
+    }
+
+    func isEditionWanted(bookId: Int, editionId: Int) -> Bool {
+        wishedEditions(for: bookId).contains { $0.editionId == editionId }
+    }
+
+    func isBookOwned(_ bookId: Int) -> Bool {
+        !ownedEditions(for: bookId).isEmpty
+    }
+
+    func isBookWanted(_ bookId: Int) -> Bool {
+        !wishedEditions(for: bookId).isEmpty
+    }
+
+    /// The Hardcover list-row id for an edition, if it is known. Hidden (pending removal) entries count too.
+    func listBookId(kind: EditionListKind, bookId: Int, editionId: Int) -> Int? {
+        let entries = kind == .owned ? ownedEditionsByBook[bookId] : wishedEditionsByBook[bookId]
+        return entries?.first { $0.editionId == editionId }?.listBookId
+    }
+
+    /// Every visible owned edition, as keys. Used by the migration planner.
+    func ownedEditionKeys() -> Set<EditionKey> {
+        Set(ownedEditionsByBook.values.flatMap { $0 }
+            .filter { !$0.pendingRemoval }
+            .map { EditionKey(bookId: $0.bookId, editionId: $0.editionId) })
+    }
+
+    /// Every visible wishlisted edition, as keys. Used by the migration planner.
+    func wishedEditionKeys() -> Set<EditionKey> {
+        Set(wishedEditionsByBook.values.flatMap { $0 }
+            .filter { !$0.pendingRemoval }
+            .map { EditionKey(bookId: $0.bookId, editionId: $0.editionId) })
+    }
+
+    /// Library books filtered by segment and format. Owned and wishlist books are included even without a user_book.
+    func filteredBooks(ownership: OwnershipType, format: BookFormat?) -> [Book] {
+        let entries: [Int: [EditionListEntry]]
+        switch ownership {
+        case .owned: entries = ownedEditionsByBook
+        case .want: entries = wishedEditionsByBook
+        }
+        let matchingIds = Set(entries.compactMap { bookId, rows -> Int? in
+            let visible = rows.filter { !$0.pendingRemoval }
+            let matches = format.map { f in visible.contains { $0.format == f } } ?? !visible.isEmpty
+            return matches ? bookId : nil
+        })
+        // Library order first, then list-only books by title.
+        let listOnly = listOnlyBooks.values
+            .filter { book(withID: $0.id) == nil }
+            .sorted { $0.title < $1.title }
+        return (books + listOnly).filter { matchingIds.contains($0.id) }
+    }
+
+    // MARK: - Ownership and wishlist changes
+
+    /// Marks an edition owned or not. Queues the change, so it works offline.
+    /// Pass `book` when the book may not be in the library, so it can be shown.
+    func setEditionOwned(_ edition: EditionListEntry, owned: Bool, book: Book? = nil) {
+        setEdition(edition, kind: .owned, present: owned, book: book)
+    }
+
+    /// Adds or removes a specific edition from the private wishlist.
+    func setEditionWanted(_ edition: EditionListEntry, wanted: Bool, book: Book? = nil) {
+        setEdition(edition, kind: .wish, present: wanted, book: book)
+    }
+
+    private func setEdition(_ edition: EditionListEntry, kind: EditionListKind, present: Bool, book: Book?) {
+        let bookId = edition.bookId
+        let editionId = edition.editionId
+        let isVisible = kind == .owned
+            ? isEditionOwned(bookId: bookId, editionId: editionId)
+            : isEditionWanted(bookId: bookId, editionId: editionId)
+        guard isVisible != present else { return }
+
+        let addType = kind == .owned ? "mark_edition_owned" : "insert_wish_edition"
+        let existing = (kind == .owned ? ownedEditionsByBook[bookId] : wishedEditionsByBook[bookId])?
+            .first { $0.editionId == editionId }
+
+        if present {
+            if let book, anyBook(withID: bookId) == nil {
+                listOnlyBooks[bookId] = book
+            }
+            if let existing, existing.pendingRemoval {
+                // A removal is queued. If it has not started, cancel it. Otherwise queue the add behind it.
+                let cancelled = MutationQueue.shared.cancelPending(type: "delete_list_book") { payload in
+                    payload.listKind == kind.rawValue && payload.bookId == bookId && payload.editionId == editionId
+                }
+                if cancelled > 0 {
+                    setEntries(kind: kind, bookId: bookId) { rows in
+                        for index in rows.indices where rows[index].editionId == editionId {
+                            rows[index].pendingRemoval = false
+                        }
+                    }
+                    SyncManager.shared.refreshStateFromQueue()
+                    return
+                }
+                setEntries(kind: kind, bookId: bookId) { rows in
+                    rows.removeAll { $0.editionId == editionId }
+                }
+            }
+            var entry = edition
+            entry.listBookId = nil
+            entry.pendingRemoval = false
+            setEntries(kind: kind, bookId: bookId) { rows in
+                rows.append(entry)
+            }
+            if kind == .owned {
+                SyncManager.shared.enqueueMarkEditionOwned(bookId: bookId, editionId: editionId)
+            } else {
+                SyncManager.shared.enqueueWishEdition(bookId: bookId, editionId: editionId)
+            }
+        } else {
+            guard let existing else { return }
+            if existing.listBookId == nil {
+                // The add has not synced. Cancel it, or queue the removal behind it if it is already running.
+                let cancelled = MutationQueue.shared.cancelPending(type: addType) { payload in
+                    payload.bookId == bookId && payload.editionId == editionId
+                }
+                if cancelled > 0 {
+                    setEntries(kind: kind, bookId: bookId) { rows in
+                        rows.removeAll { $0.editionId == editionId }
+                    }
+                    SyncManager.shared.refreshStateFromQueue()
+                    return
+                }
+            }
+            setEntries(kind: kind, bookId: bookId) { rows in
+                for index in rows.indices where rows[index].editionId == editionId {
+                    rows[index].pendingRemoval = true
+                }
+            }
+            SyncManager.shared.enqueueDeleteListRow(
+                kind: kind,
+                bookId: bookId,
+                editionId: editionId,
+                listBookId: existing.listBookId
+            )
+        }
+    }
+
+    private func setEntries(kind: EditionListKind, bookId: Int, _ change: (inout [EditionListEntry]) -> Void) {
+        var rows = (kind == .owned ? ownedEditionsByBook[bookId] : wishedEditionsByBook[bookId]) ?? []
+        change(&rows)
+        if kind == .owned {
+            ownedEditionsByBook[bookId] = rows.isEmpty ? nil : rows
+        } else {
+            wishedEditionsByBook[bookId] = rows.isEmpty ? nil : rows
+        }
+    }
+
+    // MARK: - Write-back from the queue
+
+    /// Stores the server id of a new user_book, so queued dependents can resolve it.
+    func applyUserBookInserted(bookId: Int, userBook: HardcoverUserBook) {
+        let synced = Book(from: userBook)
+        if let index = books.firstIndex(where: { $0.id == bookId }) {
+            books[index] = books[index].merged(with: synced)
+        } else {
+            books.insert(synced, at: 0)
+        }
+        listOnlyBooks.removeValue(forKey: bookId)
+        if let current = book(withID: bookId) {
+            upsertCachedBooks([current])
+        }
+    }
+
+    /// Stores the id of a read that was just inserted. Finished reads leave no open read.
+    func applyReadInserted(bookId: Int, readId: Int, isOpen: Bool) {
+        optimisticallyOpenedReads.remove(bookId)
+        guard isOpen else { return }
+        setBook(bookId) { $0 = $0.with(openReadId: .some(readId)) }
+    }
+
+    /// Clears the open read after it is finished on the server.
+    func applyOpenReadClosed(bookId: Int) {
+        optimisticallyClosedReads.remove(bookId)
+        setBook(bookId) { $0 = $0.with(openReadId: .some(nil)) }
+    }
+
+    /// Stores the list-row id of an edition that was just added to the Owned list or the wishlist.
+    func applyEditionListRowAdded(kind: EditionListKind, bookId: Int, editionId: Int, listBookId: Int) {
+        setEntries(kind: kind, bookId: bookId) { rows in
+            for index in rows.indices where rows[index].editionId == editionId {
+                rows[index].listBookId = listBookId
+            }
+        }
+    }
+
+    /// Removes an edition row after its removal has synced.
+    func applyListRowRemoved(kind: EditionListKind, bookId: Int, editionId: Int) {
+        setEntries(kind: kind, bookId: bookId) { rows in
+            rows.removeAll { $0.editionId == editionId }
+        }
+    }
+
+    // MARK: - Optimistic book updates
+
+    func upsertBook(_ book: Book) {
         if let index = books.firstIndex(where: { $0.id == book.id }) {
             books[index] = books[index].merged(with: book)
-            cachedBook = books[index]
         } else if book.userBookId != nil || book.statusId != nil {
             books.insert(book, at: 0)
-            cachedBook = book
         } else {
-            cachedBook = book
+            return
         }
-
-        cacheBooks([cachedBook])
+        if let current = self.book(withID: book.id) {
+            upsertCachedBooks([current])
+        }
     }
 
     func addBookOptimistically(_ book: Book) {
@@ -271,119 +444,172 @@ final class LibraryManager: ObservableObject {
 
     func removeBookOptimistically(id: Int) {
         books.removeAll { $0.id == id }
+        optimisticallyOpenedReads.remove(id)
+        optimisticallyClosedReads.remove(id)
     }
 
     func updateBookStatusOptimistically(bookId: Int, statusId: Int) {
-        guard let index = books.firstIndex(where: { $0.id == bookId }) else { return }
-        books[index] = books[index].with(statusId: statusId)
-    }
-
-    /// Toggle a book on/off a DJ list (e.g., mark as Owned · Hardback)
-    /// When adding to Owned, automatically removes from Want for same format (and vice versa)
-    /// Pass the full Book if it might not be in the library yet (e.g., from scanner)
-    func toggleBookOnDJList(bookId: Int, ownership: OwnershipType, format: BookFormat, book: Book? = nil) {
-        let djKey = ownership.listKey(for: format)
-        guard let listId = listMappings[djKey] else { return }
-
-        let isCurrentlyOn = bookListMembership[bookId]?.contains(djKey) ?? false
-
-        if isCurrentlyOn {
-            // Remove from list
-            bookListMembership[bookId]?.remove(djKey)
-            if let listBookId = listBookIds["\(bookId)-\(listId)"] {
-                SyncManager.shared.enqueueRemoveFromList(listBookId: listBookId)
-                listBookIds.removeValue(forKey: "\(bookId)-\(listId)")
-            }
-
-            // If book has no more list memberships, remove from library
-            if bookListMembership[bookId]?.isEmpty ?? true {
-                books.removeAll { $0.id == bookId }
-            }
-        } else {
-            // Add to list
-            bookListMembership[bookId, default: []].insert(djKey)
-            SyncManager.shared.enqueueAddToList(bookId: bookId, listId: listId)
-
-            // If book isn't in library yet, add it
-            if let book, !books.contains(where: { $0.id == bookId }) {
-                books.insert(book, at: 0)
-            }
-
-            // Auto-remove from the opposite ownership for the same format
-            let oppositeOwnership: OwnershipType = ownership == .owned ? .want : .owned
-            let oppositeKey = oppositeOwnership.listKey(for: format)
-            if bookListMembership[bookId]?.contains(oppositeKey) == true,
-               let oppositeListId = listMappings[oppositeKey],
-               let oppositeListBookId = listBookIds["\(bookId)-\(oppositeListId)"] {
-                bookListMembership[bookId]?.remove(oppositeKey)
-                SyncManager.shared.enqueueRemoveFromList(listBookId: oppositeListBookId)
-                listBookIds.removeValue(forKey: "\(bookId)-\(oppositeListId)")
-            }
-        }
+        setBook(bookId) { $0 = $0.with(statusId: statusId) }
     }
 
     func updateBookProgressOptimistically(bookId: Int, currentProgress: Int? = nil, progressPercent: Double? = nil, progressSeconds: Int? = nil) {
-        guard let index = books.firstIndex(where: { $0.id == bookId }) else { return }
-        books[index] = books[index].with(
-            currentProgress: .some(currentProgress),
-            progressPercent: .some(progressPercent),
-            progressSeconds: .some(progressSeconds)
-        )
+        setBook(bookId) {
+            $0 = $0.with(
+                currentProgress: .some(currentProgress),
+                progressPercent: .some(progressPercent),
+                progressSeconds: .some(progressSeconds)
+            )
+        }
     }
 
     func updateBookEditionOptimistically(bookId: Int, coverURL: String? = nil, editionId: Int, editionPageCount: Int?, editionFormat: String? = nil) {
-        guard let index = books.firstIndex(where: { $0.id == bookId }) else { return }
-        books[index] = books[index].with(
-            coverURL: coverURL,
-            editionId: editionId,
-            editionPageCount: editionPageCount,
-            editionFormat: .some(editionFormat)
-        )
+        setBook(bookId) {
+            $0 = $0.with(
+                coverURL: coverURL,
+                editionId: editionId,
+                editionPageCount: editionPageCount,
+                editionFormat: .some(editionFormat)
+            )
+        }
     }
 
     func updateBookRatingOptimistically(bookId: Int, rating: Double) {
+        setBook(bookId) { $0 = $0.with(rating: rating) }
+    }
+
+    /// Marks a read as started locally, before the queue runs.
+    func markReadOpenedLocally(bookId: Int) {
+        optimisticallyOpenedReads.insert(bookId)
+        optimisticallyClosedReads.remove(bookId)
+    }
+
+    /// Marks a read as finished locally, before the queue runs.
+    func markReadClosedLocally(bookId: Int) {
+        optimisticallyClosedReads.insert(bookId)
+        optimisticallyOpenedReads.remove(bookId)
+    }
+
+    private func setBook(_ bookId: Int, _ change: (inout Book) -> Void) {
         guard let index = books.firstIndex(where: { $0.id == bookId }) else { return }
-        books[index] = books[index].with(rating: rating)
+        var updated = books[index]
+        change(&updated)
+        books[index] = updated
+        upsertCachedBooks([updated])
     }
 
     // MARK: - Cache
 
-    private func cacheBooks(_ booksToCache: [Book]) {
+    private func upsertCachedBooks(_ booksToCache: [Book]) {
         guard let context = modelContext else { return }
+        let existing = (try? context.fetch(FetchDescriptor<CachedBook>())) ?? []
+        var byId: [Int: CachedBook] = [:]
+        for cached in existing where byId[cached.hardcoverID] == nil {
+            byId[cached.hardcoverID] = cached
+        }
         for book in booksToCache {
-            let cached = CachedBook(
-                hardcoverID: book.id,
-                title: book.title,
-                authorNames: book.authorNames,
-                coverURL: book.coverURL,
-                isbn13: book.isbn13,
-                pageCount: book.pageCount,
-                slug: book.slug,
-                seriesID: book.seriesID,
-                seriesName: book.seriesName,
-                seriesPosition: book.seriesPosition,
-                hardcoverStatusId: book.statusId,
-                rating: book.rating,
-                userBookId: book.userBookId,
-                editionId: book.editionId,
-                currentProgress: book.currentProgress,
-                progressPercent: book.progressPercent,
-                progressSeconds: book.progressSeconds,
-                editionPageCount: book.editionPageCount,
-                editionFormat: book.editionFormat
-            )
-            context.insert(cached)
+            if let cached = byId[book.id] {
+                Self.copy(book, into: cached)
+            } else {
+                let cached = CachedBook(hardcoverID: book.id, title: book.title)
+                Self.copy(book, into: cached)
+                context.insert(cached)
+                byId[book.id] = cached
+            }
+        }
+        try? context.save()
+    }
+
+    private func cacheAll() {
+        guard let context = modelContext else { return }
+
+        // Library books: upsert, then remove rows that are gone from the library.
+        upsertCachedBooks(books)
+        let libraryIds = Set(books.map(\.id))
+        for cached in (try? context.fetch(FetchDescriptor<CachedBook>())) ?? [] where !libraryIds.contains(cached.hardcoverID) {
+            context.delete(cached)
+        }
+
+        // Edition lists: upsert by unique key, then remove stale rows.
+        let owned = ownedEditionsByBook.values.flatMap { $0 }
+        let wished = wishedEditionsByBook.values.flatMap { $0 }
+        let keep = Set(
+            owned.map { CachedListEdition.key(kind: "owned", bookId: $0.bookId, editionId: $0.editionId) }
+            + wished.map { CachedListEdition.key(kind: "wish", bookId: $0.bookId, editionId: $0.editionId) }
+        )
+        var existing: [String: CachedListEdition] = [:]
+        for row in (try? context.fetch(FetchDescriptor<CachedListEdition>())) ?? [] where existing[row.key] == nil {
+            existing[row.key] = row
+        }
+        for (kind, entries) in [("owned", owned), ("wish", wished)] {
+            for entry in entries {
+                let key = CachedListEdition.key(kind: kind, bookId: entry.bookId, editionId: entry.editionId)
+                if let row = existing[key] {
+                    row.listBookId = entry.listBookId
+                    row.format = entry.format?.rawValue
+                    row.editionFormat = entry.editionFormat
+                    row.pageCount = entry.pageCount
+                    row.audioSeconds = entry.audioSeconds
+                    row.publisher = entry.publisher
+                    row.releaseYear = entry.releaseYear
+                    row.coverURL = entry.coverURL
+                    row.lastSynced = .now
+                } else {
+                    let row = CachedListEdition(kind: kind, entry: entry)
+                    context.insert(row)
+                    existing[key] = row
+                }
+            }
+        }
+        for (key, row) in existing where !keep.contains(key) {
+            context.delete(row)
         }
         try? context.save()
     }
 
     private func loadFromCache() {
         guard let context = modelContext else { return }
-        let descriptor = FetchDescriptor<CachedBook>(
+        let bookDescriptor = FetchDescriptor<CachedBook>(
             sortBy: [SortDescriptor(\.lastSynced, order: .reverse)]
         )
-        if let cached = try? context.fetch(descriptor) {
+        if let cached = try? context.fetch(bookDescriptor) {
             books = cached.map { Book(from: $0) }
         }
+        if let rows = try? context.fetch(FetchDescriptor<CachedListEdition>()) {
+            var owned: [Int: [EditionListEntry]] = [:]
+            var wished: [Int: [EditionListEntry]] = [:]
+            for row in rows {
+                if row.kind == "owned" {
+                    owned[row.bookId, default: []].append(row.entry)
+                } else {
+                    wished[row.bookId, default: []].append(row.entry)
+                }
+            }
+            ownedEditionsByBook = owned
+            wishedEditionsByBook = wished
+        }
+    }
+
+    private static func copy(_ book: Book, into cached: CachedBook) {
+        cached.title = book.title
+        cached.authorNames = book.authorNames
+        cached.coverURL = book.coverURL
+        cached.isbn13 = book.isbn13
+        cached.pageCount = book.pageCount
+        cached.slug = book.slug
+        cached.seriesID = book.seriesID
+        cached.seriesName = book.seriesName
+        cached.seriesPosition = book.seriesPosition
+        cached.hardcoverStatusId = book.statusId
+        cached.rating = book.rating
+        cached.userBookId = book.userBookId
+        cached.editionId = book.editionId
+        cached.currentProgress = book.currentProgress
+        cached.progressPercent = book.progressPercent
+        cached.progressSeconds = book.progressSeconds
+        cached.editionPageCount = book.editionPageCount
+        cached.editionFormat = book.editionFormat
+        cached.editionAudioSeconds = book.editionAudioSeconds
+        cached.openReadId = book.openReadId
+        cached.lastSynced = .now
     }
 }

@@ -5,7 +5,6 @@ struct ScanResultView: View {
     let hardcoverService: HardcoverServiceProtocol
     var onDismiss: () -> Void
 
-    @State private var selectedDJList: DJList?
     @State private var isSaving = false
     @State private var saved = false
     @State private var errorMessage: String?
@@ -87,57 +86,32 @@ struct ScanResultView: View {
                 Divider()
                     .padding(.horizontal)
 
-                // List selector
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("Add to list")
-                        .font(.headline)
-                        .padding(.horizontal)
-
-                    ForEach(DJList.all) { djList in
-                        Button {
-                            selectedDJList = djList
-                        } label: {
-                            HStack {
-                                Image(systemName: djList.icon)
-                                    .frame(width: 24)
-                                Text(djList.displayName)
-                                Spacer()
-                                if selectedDJList == djList {
-                                    Image(systemName: "checkmark.circle.fill")
-                                        .foregroundStyle(Color.accentColor)
-                                }
-                            }
-                            .padding(.horizontal)
-                            .padding(.vertical, 8)
-                            .background(selectedDJList == djList ? Color.accentColor.opacity(0.1) : .clear)
-                        }
-                        .buttonStyle(.plain)
+                // Ownership choice for the scanned edition
+                VStack(spacing: 12) {
+                    Button {
+                        Task { await save(.owned) }
+                    } label: {
+                        Label(saved ? "Added as owned" : "I own this edition", systemImage: "checkmark.circle.fill")
+                            .frame(maxWidth: .infinity)
                     }
-                }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(isSaving || saved)
 
-                // Action buttons
-                HStack(spacing: 16) {
+                    Button {
+                        Task { await save(.want) }
+                    } label: {
+                        Label("Want this edition", systemImage: "heart")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(isSaving || saved)
+
                     Button("Cancel") {
                         onDismiss()
                     }
                     .buttonStyle(.bordered)
-
-                    Button {
-                        Task { await saveToList() }
-                    } label: {
-                        if isSaving {
-                            ProgressView()
-                                .tint(.white)
-                        } else if saved {
-                            Label("Added!", systemImage: "checkmark")
-                        } else {
-                            Text("Add to Library")
-                        }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(selectedDJList == nil || isSaving || saved)
                 }
-                .padding()
+                .padding(.horizontal)
 
                 if let errorMessage {
                     Text(errorMessage)
@@ -149,54 +123,25 @@ struct ScanResultView: View {
         }
     }
 
-    private func saveToList() async {
-        guard let djList = selectedDJList else { return }
-
+    /// Records the scanned edition as owned or wanted. Queued, so it works offline.
+    private func save(_ ownership: OwnershipType) async {
         isSaving = true
         errorMessage = nil
 
-        guard LibraryManager.shared.hardcoverListId(for: djList.key) != nil else {
-            errorMessage = "List not set up. Please re-run the setup wizard."
-            isSaving = false
-            return
+        let entry = EditionListEntry(edition: edition)
+        let book = Book(from: edition)
+        switch ownership {
+        case .owned:
+            LibraryManager.shared.setEditionOwned(entry, owned: true, book: book)
+        case .want:
+            LibraryManager.shared.setEditionWanted(entry, wanted: true, book: book)
         }
 
-        let book = Book(
-            id: edition.bookId,
-            title: edition.bookTitle ?? edition.title ?? "Unknown",
-            authorNames: edition.authorNames,
-            coverURL: edition.coverURL,
-            slug: edition.bookSlug,
-            pageCount: edition.pageCount,
-            isbn13: edition.isbn13,
-            seriesID: edition.seriesID,
-            seriesName: edition.seriesName,
-            seriesPosition: edition.seriesPosition,
-            statusId: nil,
-            rating: nil,
-            userBookId: nil,
-            currentProgress: nil,
-            progressPercent: nil,
-            progressSeconds: nil,
-            editionId: edition.id != 0 ? edition.id : nil,
-            editionPageCount: edition.pageCount,
-            editionFormat: edition.format?.rawValue,
-            lastReadAt: nil
-        )
-
-        LibraryManager.shared.toggleBookOnDJList(
-            bookId: edition.bookId,
-            ownership: djList.ownership,
-            format: djList.format,
-            book: book
-        )
-
         saved = true
+        isSaving = false
 
         // Auto-dismiss after a moment
         try? await Task.sleep(for: .seconds(1.5))
         onDismiss()
-
-        isSaving = false
     }
 }
