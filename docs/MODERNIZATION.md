@@ -1,0 +1,234 @@
+# Dustjacket modernization: instruction set
+
+Branch: `modernize/hardcover-native`. Written 2026-10-10 from a full audit of the app at commit `1980609`.
+
+## Product goal
+
+Dustjacket is a native iPhone companion for Hardcover, focused on **your book collection**:
+
+1. Sync with Hardcover so there is an online record of which books you own, **which edition and format**, and what you still want, whether that's a book you don't have or a specific edition you don't have.
+2. Track reading progress correctly.
+3. Look and feel 100% native on iOS 26, like a first-party Hardcover app, with a very smooth UX.
+4. Feel like an app made for keeping up with your collection and finding books, the way Hardcover is designed.
+
+dustjacketapp.com is a promotional site only. The app reads and writes the signed-in user's own data with their own token.
+
+## Ground rules for every agent
+
+- **Never call the live Hardcover API**, and never read the Keychain or any real token. Verify only with unit tests (mock service) and simulator builds.
+- **API reference.** Use `docs/reference/hardcover-schema.graphql` as the authority for every query and mutation. Grep it before writing GraphQL. Do not invent fields.
+- **Build and test commands.** After editing `project.yml`, run `xcodegen generate`.
+  - Build: `xcodebuild -project Dustjacket.xcodeproj -scheme Dustjacket -destination 'platform=iOS Simulator,name=iPhone 17' build`
+  - Test: the same command with `test` instead of `build`.
+- **A stage is done only when** the build succeeds and all tests pass.
+- **Commits.**
+  - Stage explicit paths only (`Dustjacket DustjacketTests project.yml Dustjacket.xcodeproj docs` plus any new target directories).
+  - **Never stage `AGENTS.md`.** It holds the user's own uncommitted edit.
+  - Never `git add -A`, push, rebase, or reset.
+  - Message format is a short imperative subject (e.g. `Ownership: use Hardcover native owned editions`), followed by a blank line and `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
+- **Code style.**
+  - Follow `AGENTS.md`: Swift 6, 4-space indent, `// MARK:`, thin views, logic in Services, Managers and Persistence.
+  - Prefer the Observation framework (`@Observable`) for new or rewritten managers.
+  - No `print` debugging. Use `os.Logger` with a `com.campanale.dustjacket` subsystem, and only where useful.
+- **Destructive actions.** Anything that deletes data on the user's Hardcover account (for example, removing old `[DJ]` lists) must require an explicit in-app confirmation. It must never run automatically.
+- **Checklist.** Tick items in the checklist below (`- [x]`) as you complete them, and add a one-line note for anything deferred and why.
+
+## Verified Hardcover API facts (from the schema)
+
+- **`user_books`** fields:
+  - Ownership: `owned: Boolean!`, `owned_copies: Int!`.
+  - Privacy: `privacy_setting_id` (1 = Public, 2 = Followers, 3 = Private), `private_notes`.
+  - Review: `review_slate` (jsonb), `review_raw`, `review_markdown`, `review_has_spoilers`, `reviewed_at`.
+  - Dates and counts: `date_added`, `first_started_reading_date`, `last_read_date`, `read_count`.
+  - Other: `edition_id`, `reading_journals`, `user_book_reads`.
+- **Statuses:** 1 Want to Read, 2 Currently Reading, 3 Read, **4 Paused**, 5 Did Not Finish, **6 Ignored**.
+- **`edition_owned(id: Int!): ListBookIdType`** marks an **edition** as owned. Hardcover keeps a per-user list named **"Owned"** (slug `owned`), described as "Any editions of books you've marked as 'owned' will show up in this list". Its `list_books` rows carry `edition_id`.
+  - To un-own, call `delete_list_book(id:)` on the matching Owned-list row.
+  - Treat `edition_owned` as possibly a toggle. Check the current local state before calling it, and never call it for an edition that is already owned.
+- **`list_books`** has `edition_id`, `date_added`, `position` and `reason`.
+  - `insert_list_book(object: ListBookInput!)` takes `{book_id!, list_id!, edition_id, position}`.
+  - `delete_list_book(id: Int!)`.
+- **Lists:**
+  - `insert_list(object: ListInput!)` takes `{name, description, privacy_setting_id, ranked, default_view, featured_profile, url}`.
+  - `update_list(id:, object:)`.
+- **Reads:**
+  - `insert_user_book_read(user_book_id: Int!, user_book_read: DatesReadInput!)`
+  - `update_user_book_read(id: Int!, object: DatesReadInput!)`
+  - `delete_user_book_read(id: Int!)`
+  - **`DatesReadInput` = `{action, edition_id, finished_at: date, id, progress_pages, progress_seconds, reading_format_id, started_at: date}`.** It has **no `progress` (percent) field**. The current code sends `progress: $percent`, which is invalid. Convert a percentage to pages, or to seconds for audio, using the edition's `pages` or `audio_seconds`.
+- **Book records:**
+  - `insert_user_book(object: UserBookCreateInput!)` and `update_user_book(id:, object: UserBookUpdateInput!)` accept `edition_id, privacy_setting_id, private_notes, rating, review_slate, review_has_spoilers, status_id`, dates, and more.
+  - Both return `UserBookIdType`. Check the schema for the exact return fields.
+- **`editions`** has `audio_seconds`, `edition_format`, `physical_format`, `reading_format_id`, `release_date`, `publisher`, `isbn_13`/`isbn_10` (verify the exact names in the schema), `pages`, `image`, `users_count`, `language`.
+- **Authentication:** personal access token sent as a Bearer header. Hardcover's docs offer a **PAT Link Builder** that opens the new-token form with scopes pre-filled. Needed scopes include `write:library`.
+
+## Target design
+
+### Data model
+
+- **Library** = the user's `user_books`, fully paginated. Load everything, not just the first 50, and cache it in SwiftData. Unique keys must upsert, not duplicate.
+- **Ownership** = native Hardcover owned editions from the Owned list's `list_books` (`book_id`, `edition_id`, `list_book id`).
+  - A book can have several owned editions, for example a hardback and a Kindle edition.
+  - Format comes from the edition's `edition_format`, `physical_format` and `reading_format_id`.
+  - Expose `ownedEditions(for bookId)`.
+- **Wanted:**
+  - (a) **The book:** Want to Read status (1).
+  - (b) **A specific edition you don't own:** a private list named **"Dustjacket Wishlist"** (privacy 3), with each entry carrying `edition_id`. Create it lazily the first time it's needed. Find it by name, then cache its id.
+- **Remove all of the old 8-list mapping,** including the setup wizard, `ListMapping` and `DJList`, and replace it with a one-time **migration**:
+  - Find any lists named `[DJ] Owned · <Format>` or `[DJ] Want · <Format>`.
+  - **Owned · X:** if the user_book's `edition_id` matches format X, mark that edition owned. Otherwise, find the book's most popular edition of format X (by `users_count`) and mark it owned.
+  - **Want · X:** add the most popular edition of format X to the Wishlist list. If the book has no user_book, also set Want to Read.
+  - Show a preview of what will change and run only after the user confirms. Report progress and failures.
+  - Afterwards, offer **"Delete old [DJ] lists"** behind a destructive confirmation.
+  - Present the migration from Settings, and as a one-time prompt when `[DJ]` lists are detected.
+- **Reading progress:**
+  - **New read:** starting a book (status → 2) inserts a read with `started_at = today` and `edition_id`, but only if there's no open read.
+  - **Progress update:** updating progress **updates the latest open read** (`update_user_book_read`) and never inserts a new one each time.
+  - **Finishing:** sets `finished_at = today` on the open read, and sets status to 3.
+  - **Re-reading:** starting again after finishing inserts a new read.
+  - Support editing and deleting past reads (dates and progress) in a read-history view.
+  - Percentages convert to pages or seconds. Audiobooks use `audio_seconds` for totals and progress bars.
+- **Statuses:** support all of 1, 2, 3, 4, 5 and 6.
+- **Reviews and journals:**
+  - Load the existing review (`review_raw`/`review_markdown`, falling back to `review_slate`) and the existing journal entries before showing editors, so existing text is never overwritten blindly.
+  - Build `review_slate` JSON properly with `JSONSerialization` or `Codable`, and pass it as a GraphQL variable instead of string-escaping it.
+- **Other book fields:** private notes, per-book privacy, and owned copies, where the schema allows.
+
+### Offline queue and sync
+
+- **Server ID write-back.**
+  - After `insert_user_book` succeeds, write the new `userBookId` back to the in-memory library and the cache before any dependent mutation runs.
+  - Dependent mutations (progress, rating, review) queued before the id existed must resolve it: store `bookId` and look up `userBookId` at execution time.
+  - Do the same for `list_book` ids returned by `edition_owned` and `insert_list_book`.
+- **Coalesce and cancel.**
+  - Removing something that hasn't synced yet cancels the pending add instead of being dropped.
+  - Consecutive progress updates for the same book collapse into one.
+- **Failures.**
+  - Failed mutations stay visible: a sync status indicator, and a list in Settings with Retry and Discard.
+  - Distinguish permanent errors (4xx or GraphQL validation) from transient ones, and only retry transient ones.
+- **Refresh.** Pull-to-refresh, refresh on foreground (throttled), and refresh after the queue drains.
+
+### UI and UX (iOS 26, native)
+
+- **Platform.** Raise the minimum deployment target to iOS 26.0, and adopt Liquid Glass through system components: `TabView` with the `Tab` API, toolbars, `.glassEffect`/`.buttonStyle(.glass)` only on floating controls. Delete the placeholder `GlassModifiers`.
+- **Appearance.** Remove the forced `.preferredColorScheme(.dark)` and follow the system appearance. Keep a restrained accent colour in the asset catalog. Content uses semantic system colours. Serif titles are fine for book titles only.
+- **Tabs:**
+  - **Home**
+    - Reading Now: a large card per current book with a one-tap "Update progress".
+    - Then Paused, Recently Added, Want to Read, and this year's goal progress.
+  - **Library**
+    - Native collection browsing with grid and list views.
+    - Segments (system Picker): Owned, Wishlist, All books by status.
+    - Filters (system `Menu`): format, status, series.
+    - Sort by title, author, date added, rating and series.
+    - `.searchable` filtering inside the library, section index or grouping.
+    - Context menus and swipe actions: change status, mark owned, add to wishlist.
+    - Series view: owned, read and missing volumes in a series.
+  - **Search** (`Tab(role: .search)`)
+    - Hardcover search with a prominent **scan button**. The scanner opens full-screen from Search; it is no longer its own tab.
+    - Recent searches, and ISBN typed directly.
+  - **You**
+    - Profile header, stats (real ones: books read this year, pages, owned count by format, read count by status) using Swift Charts.
+    - Goals, Lists (tappable, browsable), Activity (relative dates), and Settings.
+    - Remove the stub Social screen, or merge its counts into the profile header.
+- **Book detail** (top to bottom):
+  - Header: cover, title, author, series link, rating summary.
+  - Primary status control: a native `Menu` or button showing the current status, covering all 6 statuses plus "Remove".
+  - **Your copies:** the owned editions as rows (cover thumbnail, format, publisher or year), with "Add a copy you own" (edition picker filtered by format) and "Want a specific edition".
+  - **Progress card** while reading, plus a read history link.
+  - Rating (half stars), review (loaded), journal (loaded), private notes, book description, and edition details.
+  - "View on Hardcover" in the toolbar `ShareLink` or `Menu`.
+- **Progress sheet:**
+  - Detents at `.medium`.
+  - Pages, percent, or time for audio. Percent converts to pages or seconds before saving.
+  - Shows a total when known.
+  - "Mark as finished" sets `finished_at`.
+  - Haptics on save.
+- **Scanner:**
+  - The scan result is a **sheet** (`.presentationDetents([.medium, .large])`), not a fake page with a hand-made back button.
+  - Show the scanned **edition** (format detected from the edition), with one primary "I own this edition" button and a secondary "Want this edition".
+  - If the book is already in the library, show its status and copies.
+  - **Batch scan mode:** continuous scanning that adds owned editions to a running tray, with undo per item and haptic plus sound feedback per scan.
+- **Explore:** keep trending, fix "Popular Lists" (it currently shows the user's own lists, including `[DJ]` lists). Either query real popular or featured public lists (`lists` where `featured: true`, ordered by `followers_count`, or similar per schema), or remove the section. Lists must be tappable into a list detail view. Explore can live as a section on Home or within Search's empty state, rather than as its own tab.
+- **Sign-in:** explain where to get a token, include a button that opens Hardcover's token page (use the PAT Link Builder URL format from Hardcover docs if determinable, otherwise `https://hardcover.app/account/api`), offer paste from the clipboard, and validate the token.
+- **Polish:**
+  - Haptics (`.sensoryFeedback`), context menus, and swipe actions.
+  - Accessibility: Dynamic Type, VoiceOver labels on covers, stars and buttons, and no fixed-width text containers that clip.
+  - Proper empty, loading and error states (`ContentUnavailableView`), with relative dates (`Text(date, style: .relative)` or `.formatted`).
+  - Images: cached image loading. A small `ImageCache`/`URLCache` configuration is fine; no third-party packages.
+- **Sign-out** must call `SessionCleanup.signOut` everywhere. The avatar menu currently only deletes the token.
+
+### System integration
+
+- **Widget extension (WidgetKit):**
+  - Currently Reading (small and medium) with progress.
+  - Lock Screen accessory widget for the current book's progress.
+  - Data is shared through an App Group (`group.com.campanale.dustjacket`), with snapshot data written by the app. Add the target to `project.yml`.
+- **App Intents:**
+  - `UpdateProgressIntent` (book entity plus page), `MarkAsFinishedIntent`, `OpenBookIntent`, `ScanBookIntent` (opens the scanner).
+  - `AppEntity`/`EntityQuery` for library books, App Shortcuts phrases, and Spotlight indexing of library books via `IndexedEntity` or Core Spotlight.
+- **Live Activity:** optional. Only add it if time allows and it adds value; otherwise note it as deferred.
+
+### Engineering hygiene
+
+- Fix the test target (`TestHardcoverService` doesn't conform to `HardcoverServiceProtocol`) and keep tests green throughout.
+- Add tests for:
+  - Ownership mapping and migration planning.
+  - The progress read lifecycle, including percent-to-pages conversion.
+  - Queue coalescing and id write-back.
+  - Review slate building.
+  - Status mapping.
+- Remove dead code: `DJList`, `ListMapping`, the wizard, `GlassModifiers`, and the unused `Color(hex:)` if unused.
+- Update `README.md` to describe the native ownership model and the new features. No marketing claims about features that don't exist.
+
+## Checklist
+
+### Stage 0: Foundation
+- [ ] Test target compiles; all tests pass
+- [ ] Remove `print` debugging
+- [ ] iOS 26.0 deployment target; regenerate the project
+
+### Stage 1: API layer
+- [ ] Owned list fetch + `edition_owned` + un-own via `delete_list_book`
+- [ ] Wishlist list (private, lazy) with `edition_id`
+- [ ] Read lifecycle: insert, update, finish, delete with `DatesReadInput`; no `progress` field
+- [ ] All statuses 1–6
+- [ ] Fetch review text, journal entries, private notes, privacy, owned copies, `audio_seconds`
+- [ ] Review slate via variables / proper JSON
+- [ ] Full library pagination
+- [ ] Popular or featured public lists query, plus list detail query
+- [ ] Mock service and tests updated
+
+### Stage 2: Managers, sync, migration
+- [ ] Ownership/wishlist state in LibraryManager (per edition)
+- [ ] Queue: id write-back, deferred id resolution, coalescing, cancel-on-undo, permanent vs transient errors
+- [ ] Failed-mutation surface (state for UI)
+- [ ] `[DJ]` list migration planner + executor + optional destructive cleanup
+- [ ] Wizard, `ListMapping`, `DJList` removed
+- [ ] Cache upserts, no duplicates; full library load
+- [ ] Tests
+
+### Stage 3: UI
+- [ ] App shell: Tab API, 4 tabs, system appearance, Liquid Glass, sign-in with token help, sign-out cleanup
+- [ ] Home
+- [ ] Library (segments, filters, sort, search, grid/list, context menus, swipe, series)
+- [ ] Search + scanner + scan result sheet + batch scan
+- [ ] Book detail + copies + status menu + progress sheet + read history + review/journal/notes
+- [ ] You: profile, stats (Charts), goals, lists + list detail, activity, settings (sync status, failed mutations, migration)
+- [ ] Explore fixed/relocated
+- [ ] Accessibility, haptics, empty states, image caching
+
+### Stage 4: System integration
+- [ ] Widgets + App Group snapshot
+- [ ] App Intents + App Shortcuts + Spotlight
+- [ ] Live Activity (or a deferred note)
+
+### Stage 5: Review and hardening
+- [ ] Independent review findings fixed
+- [ ] README updated
+- [ ] Final build + full test pass
+
+## Needs the user (cannot be verified by agents)
+- Physical-device scanner check, and a live API smoke test with a real token. `edition_owned` toggle behaviour in particular.
+- Run the migration on the real account, then decide whether to delete the old `[DJ]` lists.
+- App Group and widget signing in the developer account.
