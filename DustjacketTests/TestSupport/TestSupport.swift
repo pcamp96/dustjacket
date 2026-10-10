@@ -49,6 +49,8 @@ final class TestHardcoverService: HardcoverServiceProtocol, @unchecked Sendable 
     var insertGoalResult = 1
     var insertReadResult = 1
     var editionsByBookResult: [HardcoverEdition] = []
+    var bookDetailsResult: Book?
+    var upsertBookByISBNResult = ISBNImportSubmissionResult(bookId: nil, editionId: nil, edition: nil, errors: [])
 
     var addBookToListError: Error?
     var removeBookFromListError: Error?
@@ -120,7 +122,18 @@ final class TestHardcoverService: HardcoverServiceProtocol, @unchecked Sendable 
         trendingResult
     }
 
-    func insertUserBook(bookId: Int, statusId: Int) async throws -> HardcoverUserBook {
+    func getBookDetails(bookId: Int) async throws -> Book {
+        if let bookDetailsResult {
+            return bookDetailsResult
+        }
+        return Book(from: makeBookModel(id: bookId))
+    }
+
+    func upsertBookByISBN(_ isbn: String) async throws -> ISBNImportSubmissionResult {
+        upsertBookByISBNResult
+    }
+
+    func insertUserBook(bookId: Int, statusId: Int, editionId: Int?) async throws -> HardcoverUserBook {
         insertUserBookCalls.append((bookId, statusId))
         if let insertUserBookError {
             throw insertUserBookError
@@ -189,6 +202,7 @@ func makeInMemoryModelContainer() throws -> ModelContainer {
         CachedEdition.self,
         ListMapping.self,
         PendingMutation.self,
+        PendingEditionImportRecord.self,
         configurations: configuration
     )
 }

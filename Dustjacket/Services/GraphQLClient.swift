@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 // MARK: - Protocol
 
@@ -168,12 +169,10 @@ final class GraphQLClient: GraphQLClientProtocol, @unchecked Sendable {
                 let decoded = try JSONDecoder().decode(T.self, from: targetJSON)
                 return decoded
             } catch {
-                // DEBUG: Print decoding errors with context
-                print("[DJ-DEBUG] Decoding FAILED for keyPath '\(responseKeyPath)' type \(T.self)")
-                print("[DJ-DEBUG] Error: \(error)")
-                if let rawString = String(data: targetJSON, encoding: .utf8)?.prefix(2000) {
-                    print("[DJ-DEBUG] Raw JSON: \(rawString)")
-                }
+                // Never log the raw payload: it contains the user's library data.
+                Logger.graphQL.error(
+                    "Decoding failed for key path \(responseKeyPath, privacy: .public): \(String(describing: error), privacy: .private)"
+                )
                 throw GraphQLClientError.decodingFailed(error)
             }
         } catch let error as GraphQLClientError {

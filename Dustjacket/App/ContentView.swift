@@ -1,3 +1,4 @@
+import SwiftData
 import SwiftUI
 
 // MARK: - Root View (Login Gate)

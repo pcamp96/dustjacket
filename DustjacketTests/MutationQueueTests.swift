@@ -8,14 +8,14 @@ private enum TestFailure: Error {
 
 @MainActor
 final class MutationQueueTests: XCTestCase {
-    override func setUp() {
-        super.setUp()
+    override func setUp() async throws {
+        try await super.setUp()
         resetSharedState()
     }
 
-    override func tearDown() {
+    override func tearDown() async throws {
         resetSharedState()
-        super.tearDown()
+        try await super.tearDown()
     }
 
     func testFailedMutationIsRetainedAfterThreeRetries() async throws {

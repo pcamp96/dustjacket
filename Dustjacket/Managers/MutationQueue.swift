@@ -1,4 +1,5 @@
 import Foundation
+import os
 import SwiftData
 
 /// Processes pending mutations sequentially. Runs on @MainActor to safely
@@ -88,7 +89,9 @@ final class MutationQueue: ObservableObject {
                 didProcessAny = true
                 try await Task.sleep(for: minimumDelay)
             } catch {
-                print("[MutationQueue] Error: \(mutation.mutationType) — \(error.localizedDescription)")
+                Logger.sync.error(
+                    "Mutation \(mutation.mutationType, privacy: .public) failed: \(error.localizedDescription, privacy: .public)"
+                )
                 mutation.retryCount += 1
                 mutation.lastError = error.localizedDescription
 

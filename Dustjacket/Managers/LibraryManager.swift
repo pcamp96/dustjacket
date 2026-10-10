@@ -1,4 +1,5 @@
 import Foundation
+import os
 import SwiftData
 
 @MainActor
@@ -60,19 +61,11 @@ final class LibraryManager: ObservableObject {
     // MARK: - Fetch
 
     func fetchLibrary(refresh: Bool = false) async {
-        print("[DJ-DEBUG] fetchLibrary called, refresh=\(refresh), hasService=\(hardcoverService != nil), isLoading=\(isLoading)")
-        guard let service = hardcoverService else {
-            print("[DJ-DEBUG] fetchLibrary: no service, returning early")
-            return
-        }
-        guard !isLoading else {
-            print("[DJ-DEBUG] fetchLibrary: already loading, returning early")
-            return
-        }
+        guard let service = hardcoverService else { return }
+        guard !isLoading else { return }
 
         // Debounce rapid refreshes (min 2 seconds between refreshes)
         if refresh && Date().timeIntervalSince(lastRefreshTime) < 2.0 {
-            print("[DJ-DEBUG] fetchLibrary: debounced, too soon since last refresh")
             return
         }
         if refresh { lastRefreshTime = .now }
@@ -86,9 +79,7 @@ final class LibraryManager: ObservableObject {
         errorMessage = nil
 
         do {
-            print("[DJ-DEBUG] Calling getUserBooks...")
             let userBooks = try await service.getUserBooks(statusId: nil, limit: pageSize, offset: 0)
-            print("[DJ-DEBUG] getUserBooks returned \(userBooks.count) books")
             let mapped = userBooks.map { Book(from: $0) }
             books = mapped
             currentOffset = mapped.count
@@ -98,11 +89,9 @@ final class LibraryManager: ObservableObject {
             cacheBooks(mapped)
 
             // Load list memberships for filtering
-            print("[DJ-DEBUG] Loading list memberships...")
             await loadListMemberships()
-            print("[DJ-DEBUG] List memberships loaded, count=\(bookListMembership.count)")
         } catch {
-            print("[DJ-DEBUG] fetchLibrary FAILED: \(error)")
+            Logger.library.error("Library fetch failed: \(String(describing: error), privacy: .private)")
             // On cancellation, keep current state — don't clobber with stale cache
             let isCancelled = (error as NSError).code == NSURLErrorCancelled
             if !isCancelled {

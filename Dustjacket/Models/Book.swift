@@ -193,19 +193,6 @@ extension Book {
         self.editionPageCount = userBook.edition?.pages
         self.editionFormat = userBook.edition?.edition_format
         self.lastReadAt = latestRead?.started_at
-
-        // DEBUG: Remove after verifying sync works
-        if userBook.status_id == 2 {
-            print("[DJ-DEBUG] Currently Reading: \"\(hcBook.title)\"")
-            print("  edition_id: \(String(describing: userBook.edition_id))")
-            print("  edition object: \(String(describing: userBook.edition))")
-            print("  edition pages: \(String(describing: userBook.edition?.pages))")
-            print("  editionPageCount set to: \(String(describing: self.editionPageCount))")
-            print("  user_book_reads: \(String(describing: userBook.user_book_reads))")
-            print("  progress_pages: \(String(describing: latestRead?.progress_pages))")
-            print("  progress_percent: \(String(describing: latestRead?.progress))")
-            print("  progress_seconds: \(String(describing: latestRead?.progress_seconds))")
-        }
     }
 
     init(from hcBook: HardcoverBook, statusId: Int? = nil, rating: Double? = nil, userBookId: Int? = nil) {

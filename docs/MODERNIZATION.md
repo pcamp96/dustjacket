@@ -184,9 +184,15 @@ dustjacketapp.com is a promotional site only. The app reads and writes the signe
 ## Checklist
 
 ### Stage 0: Foundation
-- [ ] Test target compiles; all tests pass
-- [ ] Remove `print` debugging
-- [ ] iOS 26.0 deployment target; regenerate the project
+- [x] Test target compiles; all tests pass
+- [x] Remove `print` debugging
+- [x] iOS 26.0 deployment target; regenerate the project
+
+Stage 0 notes:
+- Test double now implements the full `HardcoverServiceProtocol`. Two stale scanner tests were fixed: a failed lookup yields `.missingImport` (not `.notFound`), and the tests wire the mock into `EditionImportManager.shared`.
+- Debug `print` calls removed. Decoding and mutation failures now log through `os.Logger` (`Dustjacket/Services/AppLogger.swift`). Raw response JSON is no longer logged.
+- Removed the deprecated `UIRequiresFullScreen` key, which iOS 26 ignores.
+- Deferred to Stage 2: `ScannerManager.init` discards the injected service and uses `EditionImportManager.shared`. This works in the app because `ContentView` configures the shared manager.
 
 ### Stage 1: API layer
 - [ ] Owned list fetch + `edition_owned` + un-own via `delete_list_book`
