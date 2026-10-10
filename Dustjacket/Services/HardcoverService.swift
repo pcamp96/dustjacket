@@ -47,6 +47,9 @@ protocol HardcoverServiceProtocol: Sendable {
     func getPublicLists(featuredOnly: Bool, limit: Int, offset: Int) async throws -> [HardcoverPublicList]
     func getPublicListDetail(listId: Int, limit: Int, offset: Int) async throws -> HardcoverPublicList?
 
+    // Series
+    func getSeriesVolumes(seriesId: Int, limit: Int) async throws -> [HardcoverSeriesVolume]
+
     // Goals
     func getUserGoals() async throws -> [HardcoverGoal]
     func insertGoal(metric: String, goal: Int, startDate: String, endDate: String, description: String) async throws -> Int

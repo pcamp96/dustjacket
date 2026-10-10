@@ -2,43 +2,16 @@ import SwiftUI
 import SwiftData
 
 struct SettingsView: View {
-    let hardcoverService: HardcoverServiceProtocol
-    var onSignOut: () -> Void
-
     @Environment(\.modelContext) private var modelContext
     @ObservedObject private var syncManager = SyncManager.shared
-    @ObservedObject private var migration = DJListMigrationManager.shared
     @State private var showSignOutConfirmation = false
 
     var body: some View {
         List {
-            Section("Account") {
-                HStack {
-                    Text("Token Status")
-                    Spacer()
-                    if KeychainManager.loadToken() != nil {
-                        Label("Active", systemImage: "checkmark.circle.fill")
-                            .font(.caption)
-                            .foregroundStyle(.green)
-                    } else {
-                        Label("Missing", systemImage: "xmark.circle.fill")
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                    }
-                }
-            }
-
             Section("Sync") {
-                HStack {
-                    Text("Pending Writes")
-                    Spacer()
-                    Text("\(syncManager.pendingCount)")
-                        .foregroundStyle(.secondary)
-                }
+                LabeledContent("Pending Writes", value: "\(syncManager.pendingCount)")
 
-                HStack {
-                    Text("Failed Writes")
-                    Spacer()
+                LabeledContent("Failed Writes") {
                     Text("\(syncManager.failedCount)")
                         .foregroundStyle(syncManager.failedCount == 0 ? Color.secondary : .red)
                 }
@@ -67,30 +40,8 @@ struct SettingsView: View {
                 }
             }
 
-            Section("Library") {
-                NavigationLink {
-                    LegacyListMigrationView()
-                } label: {
-                    Label {
-                        Text("Migrate [DJ] Lists")
-                    } icon: {
-                        Image(systemName: "arrow.triangle.swap")
-                    }
-                }
-                if !migration.legacyLists.isEmpty {
-                    Text("\(migration.legacyLists.count) old lists found on your account.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-
             Section("About") {
-                HStack {
-                    Text("Version")
-                    Spacer()
-                    Text("1.0.0")
-                        .foregroundStyle(.secondary)
-                }
+                LabeledContent("Version", value: "1.0.0")
 
                 Link(destination: URL(string: "https://dustjacketapp.com")!) {
                     Label("Dustjacket Website", systemImage: "globe")
@@ -110,17 +61,13 @@ struct SettingsView: View {
             }
         }
         .navigationTitle("Settings")
-        .task {
-            await migration.detectLegacyLists()
-        }
-        .confirmationDialog("Sign Out?", isPresented: $showSignOutConfirmation) {
+        .confirmationDialog("Sign Out?", isPresented: $showSignOutConfirmation, titleVisibility: .visible) {
             Button("Sign Out", role: .destructive) {
                 SessionCleanup.signOut(context: modelContext)
-                onSignOut()
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This will remove your API token from this device.")
+            Text("This removes your API token and cached library from this device.")
         }
     }
 }

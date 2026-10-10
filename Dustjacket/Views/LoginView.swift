@@ -4,145 +4,162 @@ struct LoginView: View {
     @State private var token = ""
     @State private var isValidating = false
     @State private var errorMessage: String?
-    @State private var showTokenInfo = false
+    @State private var failureCount = 0
+    @State private var showTokenHelp = false
+
+    @Environment(\.openURL) private var openURL
 
     var hardcoverService: HardcoverServiceProtocol
     var onSuccess: (HardcoverUser) -> Void
 
+    private var canSignIn: Bool {
+        !isValidating && TokenInput.normalized(token) != nil
+    }
+
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 32) {
-                    // Logo / Header
+            Form {
+                Section {
                     VStack(spacing: 12) {
                         Image(systemName: "book.closed.fill")
-                            .font(.system(size: 64))
-                            .foregroundStyle(Color.accentColor)
-
+                            .font(.system(size: 56))
+                            .foregroundStyle(.tint)
+                            .accessibilityHidden(true)
                         Text("Dustjacket")
                             .font(.system(.largeTitle, design: .serif, weight: .bold))
-
-                        Text("Your Hardcover library, in your pocket")
+                        Text("Your Hardcover library, in your pocket.")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
-                    }
-                    .padding(.top, 60)
-
-                    // Token Input
-                    VStack(alignment: .leading, spacing: 16) {
-                        Text("Connect your Hardcover account")
-                            .font(.headline)
-
-                        VStack(alignment: .leading, spacing: 8) {
-                            SecureField("Paste your API token", text: $token)
-                                .textFieldStyle(.roundedBorder)
-                                .textContentType(.password)
-                                .autocorrectionDisabled()
-                                .autocapitalization(.none)
-
-                            Button {
-                                showTokenInfo = true
-                            } label: {
-                                Label("Where do I find this?", systemImage: "questionmark.circle")
-                                    .font(.caption)
-                            }
-                        }
-
-                        if let errorMessage {
-                            Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
-                                .font(.caption)
-                                .foregroundStyle(.red)
-                        }
-
-                        Button {
-                            Task { await validateAndSave() }
-                        } label: {
-                            Group {
-                                if isValidating {
-                                    ProgressView()
-                                        .tint(.white)
-                                } else {
-                                    Text("Sign In")
-                                }
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 12)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isValidating)
-                    }
-                    .padding(.horizontal)
-
-                    // Privacy note
-                    VStack(spacing: 4) {
-                        Image(systemName: "lock.shield.fill")
-                            .foregroundStyle(.secondary)
-                        Text("Your token is stored securely in the iOS Keychain and never leaves your device.")
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
                             .multilineTextAlignment(.center)
                     }
-                    .padding(.horizontal, 32)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                }
+                .listRowBackground(Color.clear)
+
+                Section {
+                    Text("Dustjacket signs in with a Hardcover API token. Create one on Hardcover, then paste it here.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+
+                    Button {
+                        openURL(TokenInput.tokenPageURL)
+                    } label: {
+                        Label("Open Hardcover Token Page", systemImage: "safari")
+                    }
+
+                    Button {
+                        showTokenHelp = true
+                    } label: {
+                        Label("How do I find my token?", systemImage: "questionmark.circle")
+                    }
+                } header: {
+                    Text("Get a token")
+                }
+
+                Section {
+                    SecureField("API token", text: $token)
+                        .textContentType(.password)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                        .accessibilityHint("Paste the token from Hardcover")
+
+                    PasteButton(payloadType: String.self) { strings in
+                        if let pasted = strings.first {
+                            token = pasted
+                        }
+                    }
+
+                    if let errorMessage {
+                        Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                    }
+
+                    Button {
+                        Task { await signIn() }
+                    } label: {
+                        HStack {
+                            Spacer()
+                            if isValidating {
+                                ProgressView()
+                            } else {
+                                Text("Sign In").bold()
+                            }
+                            Spacer()
+                        }
+                    }
+                    .disabled(!canSignIn)
+                } header: {
+                    Text("Connect")
+                } footer: {
+                    Text("Your token is stored in the iOS Keychain on this device.")
                 }
             }
-            .sheet(isPresented: $showTokenInfo) {
+            .navigationTitle("Welcome")
+            .navigationBarTitleDisplayMode(.inline)
+            .sheet(isPresented: $showTokenHelp) {
                 TokenInfoSheet()
             }
+            .sensoryFeedback(.error, trigger: failureCount)
         }
     }
 
-    private func validateAndSave() async {
-        let trimmedToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedToken.isEmpty else { return }
+    private func signIn() async {
+        guard let cleanToken = TokenInput.normalized(token) else {
+            errorMessage = "Paste your token from Hardcover. It should not contain spaces."
+            failureCount += 1
+            return
+        }
 
         isValidating = true
         errorMessage = nil
+        defer { isValidating = false }
 
         do {
-            try KeychainManager.save(token: trimmedToken)
+            try KeychainManager.save(token: cleanToken)
             let user = try await hardcoverService.validateToken()
             onSuccess(user)
         } catch {
             KeychainManager.deleteToken()
-            errorMessage = "Could not verify your token. Please check it and try again."
+            if error is URLError {
+                errorMessage = "Could not reach Hardcover. Check your connection and try again."
+            } else {
+                errorMessage = "Hardcover did not accept this token. Copy the whole token from your Hardcover API settings and try again."
+            }
+            failureCount += 1
         }
-
-        isValidating = false
     }
 }
 
-// MARK: - Token Info Sheet
+// MARK: - Token Help
 
 private struct TokenInfoSheet: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    Text("How to get your API token")
-                        .font(.title2.bold())
-
-                    VStack(alignment: .leading, spacing: 16) {
-                        step(number: 1, text: "Open **hardcover.app** in your browser")
-                        step(number: 2, text: "Go to **Account Settings**")
-                        step(number: 3, text: "Click **\"Hardcover API\"** in the sidebar")
-                        step(number: 4, text: "Copy the **Bearer token** shown on that page")
-                        step(number: 5, text: "Paste it back here in Dustjacket")
-                    }
-
-                    Divider()
-
-                    VStack(alignment: .leading, spacing: 8) {
-                        Label("Why a token?", systemImage: "info.circle")
-                            .font(.subheadline.bold())
-                        Text("Hardcover doesn't offer sign-in with username/password for third-party apps yet. The API token lets Dustjacket access your library securely. You can reset it anytime from your Hardcover settings.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
+            List {
+                Section("Steps") {
+                    step(1, "Sign in to **hardcover.app** in your browser.")
+                    step(2, "Open **Account Settings**, then **Hardcover API**.")
+                    step(3, "Copy the token shown on that page.")
+                    step(4, "Return here and tap **Paste**, or paste it into the field.")
                 }
-                .padding()
+
+                Section {
+                    Button {
+                        openURL(TokenInput.tokenPageURL)
+                    } label: {
+                        Label("Open Hardcover Token Page", systemImage: "safari")
+                    }
+                } footer: {
+                    Text("Why a token? Hardcover does not offer sign-in with a password for third-party apps yet. The token lets Dustjacket read and update your own library. You can reset it at any time from Hardcover.")
+                }
             }
+            .navigationTitle("Get Your Token")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
@@ -151,16 +168,14 @@ private struct TokenInfoSheet: View {
         }
     }
 
-    private func step(number: Int, text: LocalizedStringKey) -> some View {
-        HStack(alignment: .top, spacing: 12) {
+    private func step(_ number: Int, _ text: LocalizedStringKey) -> some View {
+        Label {
+            Text(text)
+        } icon: {
             Text("\(number)")
                 .font(.caption.bold())
                 .frame(width: 24, height: 24)
-                .background(Color.accentColor.opacity(0.15))
-                .clipShape(Circle())
-
-            Text(text)
-                .font(.body)
+                .background(.quaternary, in: Circle())
         }
     }
 }

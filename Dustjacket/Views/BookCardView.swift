@@ -5,7 +5,7 @@ struct BookCardView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            BookCoverView(url: book.coverURL)
+            BookCoverView(url: book.coverURL, accessibilityLabel: book.title)
                 .frame(maxWidth: .infinity)
 
             VStack(alignment: .leading, spacing: 2) {
@@ -21,5 +21,6 @@ struct BookCardView: View {
                 }
             }
         }
+        .accessibilityElement(children: .combine)
     }
 }

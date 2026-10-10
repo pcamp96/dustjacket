@@ -83,6 +83,12 @@ struct HardcoverAuthor: Codable, Sendable {
     let name: String
 }
 
+/// One volume of a series in Hardcover's catalogue (`book_series`), whether or not the user has it.
+struct HardcoverSeriesVolume: Codable, Sendable {
+    let position: Double?
+    let book: HardcoverBook?
+}
+
 struct HardcoverBookSeries: Codable, Sendable {
     let series: HardcoverSeries
     let position: Double?

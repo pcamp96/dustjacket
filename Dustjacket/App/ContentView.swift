@@ -4,7 +4,7 @@ import SwiftUI
 // MARK: - Root View (Login Gate)
 
 struct RootView: View {
-    @AppStorage("isLoggedIn") private var isLoggedIn = false
+    @AppStorage(SessionCleanup.isLoggedInKey) private var isLoggedIn = false
     @State private var currentUser: HardcoverUser?
 
     let hardcoverService: HardcoverServiceProtocol
@@ -29,133 +29,133 @@ struct RootView: View {
     }
 }
 
-// MARK: - Main Content (5-Tab Layout)
+// MARK: - Main Content (four tabs)
+
+enum AppTab: Hashable {
+    case home
+    case library
+    case search
+    case you
+}
 
 struct ContentView: View {
     let hardcoverService: HardcoverServiceProtocol
     let currentUser: HardcoverUser?
 
-    @StateObject private var libraryManager = LibraryManager.shared
+    @ObservedObject private var libraryManager = LibraryManager.shared
     @Environment(\.modelContext) private var modelContext
     @Environment(\.scenePhase) private var scenePhase
 
-    @State private var selectedTab: Tab = .home
-    @State private var showAvatarMenu = false
-
-    enum Tab: String, CaseIterable {
-        case home = "Home"
-        case library = "Library"
-        case scanner = "Scanner"
-        case explore = "Explore"
-        case search = "Search"
-
-        var icon: String {
-            switch self {
-            case .home: return "house.fill"
-            case .library: return "books.vertical.fill"
-            case .scanner: return "barcode.viewfinder"
-            case .explore: return "safari.fill"
-            case .search: return "magnifyingglass"
-            }
-        }
-    }
+    @State private var selectedTab: AppTab = .home
+    @State private var showScanner = false
+    @State private var showMigrationPrompt = false
+    @State private var showMigrationSheet = false
 
     var body: some View {
         TabView(selection: $selectedTab) {
-            ForEach(Tab.allCases, id: \.self) { tab in
+            Tab("Home", systemImage: "house", value: AppTab.home) {
                 NavigationStack {
-                    tabContent(for: tab)
+                    HomeView()
+                }
+            }
+
+            Tab("Library", systemImage: "books.vertical", value: AppTab.library) {
+                NavigationStack {
+                    LibraryView()
+                }
+            }
+
+            Tab("Search", systemImage: "magnifyingglass", value: AppTab.search, role: .search) {
+                NavigationStack {
+                    SearchView(hardcoverService: hardcoverService)
+                        .navigationTitle("Search")
                         .toolbar {
                             ToolbarItem(placement: .topBarTrailing) {
-                                avatarButton
+                                Button {
+                                    showScanner = true
+                                } label: {
+                                    Label("Scan Barcode", systemImage: "barcode.viewfinder")
+                                }
                             }
                         }
                 }
-                .tabItem {
-                    Label(tab.rawValue, systemImage: tab.icon)
+                .sheet(isPresented: $showScanner) {
+                    NavigationStack {
+                        ScannerView(hardcoverService: hardcoverService)
+                            .toolbar {
+                                ToolbarItem(placement: .cancellationAction) {
+                                    Button("Close") { showScanner = false }
+                                }
+                            }
+                    }
                 }
-                .tag(tab)
+            }
+
+            Tab("You", systemImage: "person.crop.circle", value: AppTab.you) {
+                NavigationStack {
+                    YouView(user: currentUser, hardcoverService: hardcoverService)
+                }
             }
         }
         .task {
-            // Configure all managers first, then fetch data
-            libraryManager.configure(service: hardcoverService, context: modelContext)
-            SyncManager.shared.configure(service: hardcoverService, context: modelContext)
-            GoalManager.shared.configure(service: hardcoverService)
-            ActivityManager.shared.configure(service: hardcoverService)
-            ProfileManager.shared.configure(service: hardcoverService)
-            EditionImportManager.shared.configure(service: hardcoverService, context: modelContext)
-
-            // Full library load: user books plus Owned and wishlist editions
+            configureManagers()
             await libraryManager.fetchLibrary()
+            await offerLegacyMigrationIfNeeded()
         }
         .onChange(of: scenePhase) { _, newPhase in
             guard newPhase == .active else { return }
             Task {
                 await EditionImportManager.shared.refreshPendingImports()
+                await MutationQueue.shared.processQueue()
+                await libraryManager.fetchLibrary(refresh: true)
             }
         }
-        .sheet(isPresented: $showAvatarMenu) {
-            AvatarMenuView(
-                user: currentUser,
-                hardcoverService: hardcoverService
-            )
+        .alert("Move Your [DJ] Lists?", isPresented: $showMigrationPrompt) {
+            Button("Review Migration") {
+                markMigrationPromptHandled()
+                showMigrationSheet = true
+            }
+            Button("Not Now", role: .cancel) {
+                markMigrationPromptHandled()
+            }
+        } message: {
+            Text("Dustjacket now uses Hardcover's own Owned list and a private wishlist. Nothing changes until you review and confirm. You can do this later in You > Migrate [DJ] Lists.")
         }
-        .preferredColorScheme(.dark)
-        .tint(DustjacketTheme.accent)
-    }
-
-    // MARK: - Tab Content
-
-    @ViewBuilder
-    private func tabContent(for tab: Tab) -> some View {
-        switch tab {
-        case .home:
-            HomeView(libraryManager: libraryManager)
-                .navigationTitle("Home")
-        case .library:
-            LibraryView(libraryManager: libraryManager)
-                .navigationTitle("Library")
-        case .scanner:
-            ScannerView(hardcoverService: hardcoverService)
-                .navigationTitle("Scanner")
-        case .explore:
-            ExploreView(hardcoverService: hardcoverService)
-                .navigationTitle("Explore")
-        case .search:
-            SearchView(hardcoverService: hardcoverService)
-                .navigationTitle("Search")
-        }
-    }
-
-    // MARK: - Avatar Button
-
-    private var avatarButton: some View {
-        Button {
-            showAvatarMenu = true
-        } label: {
-            if let imageURL = currentUser?.cached_image?.url,
-               let url = URL(string: imageURL) {
-                AsyncImage(url: url) { image in
-                    image
-                        .resizable()
-                        .scaledToFill()
-                } placeholder: {
-                    avatarPlaceholder
-                }
-                .frame(width: 30, height: 30)
-                .clipShape(Circle())
-            } else {
-                avatarPlaceholder
+        .sheet(isPresented: $showMigrationSheet) {
+            NavigationStack {
+                LegacyListMigrationView()
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { showMigrationSheet = false }
+                        }
+                    }
             }
         }
     }
 
-    private var avatarPlaceholder: some View {
-        Image(systemName: "person.circle.fill")
-            .font(.title3)
-            .foregroundStyle(.secondary)
+    // MARK: - Setup
+
+    private func configureManagers() {
+        libraryManager.configure(service: hardcoverService, context: modelContext)
+        SyncManager.shared.configure(service: hardcoverService, context: modelContext)
+        GoalManager.shared.configure(service: hardcoverService)
+        ActivityManager.shared.configure(service: hardcoverService)
+        ProfileManager.shared.configure(service: hardcoverService)
+        EditionImportManager.shared.configure(service: hardcoverService, context: modelContext)
+    }
+
+    /// Shows the migration prompt once per account, when old [DJ] lists are still present.
+    private func offerLegacyMigrationIfNeeded() async {
+        let sources = await DJListMigrationManager.shared.detectLegacyLists()
+        guard !sources.isEmpty, !UserDefaults.standard.bool(forKey: migrationPromptKey) else { return }
+        showMigrationPrompt = true
+    }
+
+    private func markMigrationPromptHandled() {
+        UserDefaults.standard.set(true, forKey: migrationPromptKey)
+    }
+
+    private var migrationPromptKey: String {
+        "migrationPromptHandled.\(currentUser?.id ?? 0)"
     }
 }
-
-// MARK: - Avatar Menu (implemented in AvatarMenuView.swift)

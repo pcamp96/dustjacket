@@ -7,6 +7,13 @@ struct DustjacketApp: App {
     let hardcoverService: HardcoverService
 
     init() {
+        // Cover images are fetched with AsyncImage, which uses URLCache.shared. A larger cache keeps
+        // library scrolling smooth without a third-party image library.
+        URLCache.shared = URLCache(
+            memoryCapacity: 50 * 1024 * 1024,
+            diskCapacity: 200 * 1024 * 1024
+        )
+
         let client = GraphQLClient(
             tokenProvider: { KeychainManager.loadToken() }
         )

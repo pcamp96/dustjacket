@@ -167,6 +167,12 @@ final class TestHardcoverService: HardcoverServiceProtocol, @unchecked Sendable 
         publicListsResult
     }
 
+    var seriesVolumesResult: [HardcoverSeriesVolume] = []
+
+    func getSeriesVolumes(seriesId: Int, limit: Int) async throws -> [HardcoverSeriesVolume] {
+        seriesVolumesResult
+    }
+
     func getPublicListDetail(listId: Int, limit: Int, offset: Int) async throws -> HardcoverPublicList? {
         publicListDetailResult
     }

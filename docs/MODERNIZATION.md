@@ -240,14 +240,26 @@ Stage 2 deferred:
 - The wishlist is found by name on every full load, through `getUserLists`. Caching its list id across launches could be a later optimisation.
 
 ### Stage 3: UI
-- [ ] App shell: Tab API, 4 tabs, system appearance, Liquid Glass, sign-in with token help, sign-out cleanup
-- [ ] Home
-- [ ] Library (segments, filters, sort, search, grid/list, context menus, swipe, series)
-- [ ] Search + scanner + scan result sheet + batch scan
-- [ ] Book detail + copies + status menu + progress sheet + read history + review/journal/notes
-- [ ] You: profile, stats (Charts), goals, lists + list detail, activity, settings (sync status, failed mutations, migration)
-- [ ] Explore fixed/relocated
-- [ ] Accessibility, haptics, empty states, image caching
+- [x] App shell: Tab API, 4 tabs (Home, Library, Search role, You), system appearance, accent in asset catalog, sign-in with token help and paste, sign-out via `SessionCleanup` everywhere
+- [x] Home (Reading Now with one-tap progress, Paused, Recently Added, Want to Read, goals)
+- [x] Library (Owned / Wishlist / All segments, format, status and series filters, sort, search, grid and list, context menus, swipe actions, series view with owned, read and missing volumes)
+- [ ] Search + scanner + scan result sheet + batch scan (Stage 3b; the Search tab now opens the existing scanner in a sheet)
+- [ ] Book detail + copies + status menu + progress sheet + read history + review/journal/notes (Stage 3b)
+- [ ] You: profile, stats (Charts), goals, lists + list detail, activity, settings (sync status, failed mutations, migration) (Stage 3b; the shell, migration entry and sign-out are in place)
+- [ ] Explore fixed/relocated (Stage 3b; Explore is reachable from You > Discover and still uses the old `getUserLists` popular query)
+- [ ] Accessibility, haptics, empty states, image caching (Stage 3a covers Home, Library, sign-in and the cover cache; the rest is Stage 3b)
+
+Stage 3a notes:
+- Liquid Glass is applied with `.buttonStyle(.glass)` only on the Reading Now progress button. The tab bar and toolbars use the system glass. `GlassModifiers` is deleted.
+- The app follows the system appearance. `.preferredColorScheme(.dark)` and the hard-coded palette are removed. `Color(hex:)` was unused and is removed.
+- Sign-in uses `PasteButton`, which reads the clipboard without the paste prompt. It strips a copied "Bearer " prefix and rejects tokens with whitespace. The token page URL is `https://hardcover.app/account/api`. Not verified live, so check it on device.
+- `SessionCleanup.signOut` also deletes the token and clears `isLoggedIn`. It is the only sign-out path.
+- The one-time `[DJ]` prompt appears once per account (keyed by user id) when old lists are found. The migration screen now lives under You > Migrate [DJ] Lists. Deleting old lists still needs the migration to finish and a destructive confirmation.
+- "Date Added" sorting uses the user_book id, since Hardcover creates ids in order. This is an approximation.
+- Series "missing volumes" come from `book_series` filtered by `series_id`. This needs a live check. The series catalogue is loaded from the server, and the view falls back to library volumes offline.
+- Cover images use `AsyncImage` with a 50 MB memory and 200 MB disk `URLCache` set in `DustjacketApp`. No third-party package.
+- Tests added: `LibraryQueryTests` (search, filters, sorts, status and series grouping) and `TokenInputTests`. Full suite: 92 tests, 0 failures.
+- Not verified: visual layout on device or simulator, VoiceOver and Dynamic Type passes, and the live API.
 
 ### Stage 4: System integration
 - [ ] Widgets + App Group snapshot

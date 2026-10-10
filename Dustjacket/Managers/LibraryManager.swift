@@ -261,6 +261,17 @@ final class LibraryManager: ObservableObject {
             .map { EditionKey(bookId: $0.bookId, editionId: $0.editionId) })
     }
 
+    /// Every volume Hardcover lists for a series, with the user's own book where they have one.
+    /// Reads from the server, so it throws when offline.
+    func seriesCatalogue(seriesId: Int) async throws -> [SeriesVolume] {
+        guard let service = hardcoverService else { return [] }
+        let volumes = try await service.getSeriesVolumes(seriesId: seriesId, limit: 200)
+        return volumes.compactMap { volume in
+            guard let hcBook = volume.book else { return nil }
+            return SeriesVolume(book: anyBook(withID: hcBook.id) ?? Book(from: hcBook), position: volume.position)
+        }
+    }
+
     /// Library books filtered by segment and format. Owned and wishlist books are included even without a user_book.
     func filteredBooks(ownership: OwnershipType, format: BookFormat?) -> [Book] {
         let entries: [Int: [EditionListEntry]]
