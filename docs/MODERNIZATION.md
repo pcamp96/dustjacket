@@ -453,13 +453,27 @@ Stage 7 notes:
 - Queue state: queued status changes to 2 or 3 count as read writes (`pendingReadWrites`, `queuedOpenReadState`, the reload overlay), so offline relaunches and reloads keep the expected open read and progress.
 - Live harness hang (root cause): `LiveTestCase.setUp` set `continueAfterFailure = false`. In an async test with an async `@MainActor` teardown block (every write test's cleanup), a failed assertion makes XCTest try to interrupt the test; the session log ends with "Preparing to exit process to interrupt test (... isInvocationAsync=1, overridesAsyncSetUpOrTearDown=1)" and "entering indefinite wait loop" for the teardown block, which can never get the main actor. Reproduced in a throwaway unit test (hung past 90 s; without the teardown block it ended in 0.2 s). The failing assertion was the old test's "two open reads" check. Fix: `continueAfterFailure` stays true, stop-worthy checks throw (`try XCTUnwrap`, `require`), each `eventually` probe is limited to 45 s, the app-path drain to 120 s, and `executionTimeAllowance` is 240 s when test timeouts are on (`-test-timeouts-enabled YES`).
 
+### Stage 8: Sign in again, OAuth-only sign-in, rating semantics, review round trip (2026-10-11)
+- [x] An expired or rejected session pauses the queue and keeps every change; "Sign in with Hardcover" again resumes it, for the same account only (docs/OAUTH.md, "Sign in again")
+- [x] OAuth-only sign-in in every build configuration: the personal-access-token entry, token help and Replace Token UI are removed (user request, 2026-10-11). A PAT already in the Keychain keeps working until it fails, then the sign-in-again prompt appears. No token or key in the app
+- [x] Rating semantics: rating Want to Read or Currently Reading marks the book Read (and finishes the open read); confirmation before rating; the queued write carries status 3; local state mirrors it
+- [x] Review round trip: blank-line-separated blocks are slate paragraphs; read back prefers the slate, falls back to `review_raw`; re-saving never grows
+- [x] Live write tests updated (rating on status 1 → 3, rating on Currently Reading finishes the read, app-path rating, review compared with the app's read-back); not run by the agent
+- [x] Full build + test pass (iPhone 17 simulator, 282 tests, 0 failures); Release build for the simulator succeeds; `DustjacketLive` builds for testing
+
+Stage 8 notes:
+- Intents: none set ratings. Write intents queue as before while paused and say the change syncs after signing in again.
+- An install that never recorded its account id is asked to confirm the account before a sign-in-again is stored (the only case where the id cannot be compared).
+- `TokenInput.normalized` stays for the Keychain migration and the live harness; `tokenPageURL` and the paste UI are gone.
+
 ## Needs the user (cannot be verified by agents)
 - Physical-device scanner check: barcode and text (ISBN) recognition, batch mode haptics and the sound (system sound 1057), camera restart, and scanner overlay `.glassEffect` look.
 - Run `DustjacketLiveTests` (see `docs/LIVE_TESTING.md`) with a throwaway account and record the observations. It covers most of the items below. Live API smoke test with a real token, run by the user only: `edition_owned` toggle behaviour and retry after an ambiguous failure; `books.rating` and `books.ratings_count` in the detail header; `user_book_reads(where: finished_at is null)` for the open read; `getFinishedReads(since:)` for stats; `books_trending` ids query; series `book_series` missing volumes; review text after a slate save (`review_slate` versus `review_raw`).
 - Signed build with the developer team: App Group `group.com.campanale.dustjacket` container is non-nil, widgets show the current book (Home Screen small and medium, Lock Screen circular and rectangular), widget deep links `dustjacket://book/<id>`, and the Lock Screen accent colour.
 - Intent sheets opened from `AppRouter` (`BookDetailView` and `ScannerView` from Shortcuts and widgets) on device.
 - Siri and Shortcuts phrases (`DustjacketShortcuts`) and the Spotlight result for a library book, including a tap that opens the book.
-- Sign-in on device: Sign in with Hardcover (approve, land signed in, "Dustjacket" listed under Authorized Apps, gone after sign-out); the token page at `https://hardcover.app/account/api` still exists, and the PasteButton clipboard flow works.
+- Sign-in on device: Sign in with Hardcover (approve, land signed in, "Dustjacket" listed under Authorized Apps, gone after sign-out). Sign in again after an expired session (revoke Dustjacket on hardcover.app to force it): the banner shows the queued count, the same account resumes and syncs, a different account is refused.
+- Rating confirmation on device for Want to Read and Currently Reading books, and the live write run of the new rating tests.
 - Accessibility, VoiceOver and Dynamic Type passes across Home, Library, Search, You, book detail and the sheets (Stage 3 checklist item).
 - Run the `[DJ]` migration on the real account, check the result on Hardcover, then decide whether to delete the old `[DJ]` lists.
 - App Group and widget signing in the developer account.

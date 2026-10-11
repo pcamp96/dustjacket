@@ -11,6 +11,8 @@ final class LiveWriteTests: LiveWriteTestCase {
     // MARK: - Library entry, status, rating and review
 
     /// insert_user_book, every status, a rating set and cleared, and a review_slate round trip.
+    /// Verified behaviour (docs/LIVE_RESULTS.md): rating a Want to Read book makes it Read (3), clearing the
+    /// rating keeps 3, and `review_raw` joins slate paragraphs with a blank line.
     func testUserBookStatusRatingAndReviewRoundTrip() async throws {
         let bookId = try await bookNotInLibrary()
         let inserted = try await insertTemporaryUserBook(bookId: bookId, statusId: 1)
@@ -22,31 +24,123 @@ final class LiveWriteTests: LiveWriteTestCase {
             XCTAssertEqual(updated.status_id, status, "update_user_book did not return status \(status)")
         }
 
+        // Rating a Want to Read (1) book: Hardcover makes it Read (3), already in the mutation's reply.
         let rated = try await service.updateUserBook(id: inserted.id, statusId: nil, rating: 3.5, editionId: nil)
         XCTAssertEqual(rated.rating, 3.5)
+        XCTAssertEqual(rated.status_id, ReadLifecyclePlanner.statusAfterRating(3.5, statusId: 1),
+                       "Rating a Want to Read book should make it Read (3)")
+        let ratedOnServer = try await eventually { () async throws -> Int? in
+            let status = try await self.service.fetchUserBookDetail(bookId: bookId)?.status_id
+            return status == 3 ? status : nil
+        }
+        XCTAssertEqual(ratedOnServer, 3, "The stored status did not become 3 after rating a Want to Read book")
         let cleared = try await service.updateUserBook(id: inserted.id, statusId: nil, rating: 0, editionId: nil)
         XCTAssertNil(cleared.rating, "rating: null should clear the rating")
-        record("Rating", "Set 3.5 -> \(rated.rating.map { String($0) } ?? "nil"); cleared with null -> \(cleared.rating.map { String($0) } ?? "nil")")
+        XCTAssertEqual(cleared.status_id, 3, "Clearing the rating should not change the status back")
+        record(
+            "Rating on Want to Read",
+            "status 1 + rating 3.5 -> status \(rated.status_id.map(String.init) ?? "nil"), rating \(rated.rating.map { String($0) } ?? "nil"); "
+                + "cleared with null -> status \(cleared.status_id.map(String.init) ?? "nil"), rating \(cleared.rating.map { String($0) } ?? "nil")"
+        )
 
-        let review = "Dustjacket live test review.\nSecond paragraph."
+        // Review: one paragraph with a line break, then a second paragraph. Compared with the app's own read-back,
+        // which maps blank-line-separated blocks to slate paragraphs.
+        let review = "Dustjacket live test review.\nSame paragraph, second line.\n\nSecond paragraph."
         try await service.updateUserBookReview(id: inserted.id, reviewText: review, hasSpoilers: false)
         let detail = try await eventually { () async throws -> HardcoverUserBook? in
             let detail = try await self.service.fetchUserBookDetail(bookId: bookId)
             return (detail?.review_raw?.isEmpty == false) ? detail : nil
         }
         let raw = detail?.review_raw
-        record("review_raw after a review_slate save", raw.map { "present (\($0.count) characters)" } ?? "still empty after 20 s")
+        record("review_raw after a review_slate save", raw.map { "present (\($0.count) characters): \($0.debugDescription)" } ?? "still empty after 20 s")
         XCTAssertNotNil(raw, "Hardcover did not fill review_raw from review_slate")
         XCTAssertTrue(raw?.contains("Dustjacket live test review.") == true, "review_raw does not contain the saved text")
-        XCTAssertEqual(
-            ReviewSlate.reviewText(raw: detail?.review_raw, slate: detail?.review_slate)?.trimmingCharacters(in: .whitespacesAndNewlines),
-            review,
-            "The app does not read back the review it saved"
-        )
+        let expected = ReviewSlate.normalized(review)
+        let readBack = ReviewSlate.reviewText(raw: detail?.review_raw, slate: detail?.review_slate)
+        XCTAssertEqual(readBack, expected, "The app does not read back the review it saved (slate preferred)")
+        XCTAssertEqual(ReviewSlate.reviewText(raw: raw, slate: nil), expected, "review_raw alone reads back differently")
+        XCTAssertEqual(detail?.status_id, 3, "Saving a review changed the status")
+
+        // Saving the read-back text again must not grow it.
+        try await service.updateUserBookReview(id: inserted.id, reviewText: readBack ?? review, hasSpoilers: false)
+        let resaved = try await eventually { () async throws -> String? in
+            let detail = try await self.service.fetchUserBookDetail(bookId: bookId)
+            return ReviewSlate.reviewText(raw: detail?.review_raw, slate: detail?.review_slate)
+        }
+        XCTAssertEqual(resaved, expected, "Re-saving an unchanged review changed it")
 
         let final = try await service.fetchUserBookDetail(bookId: bookId)
-        XCTAssertEqual(final?.status_id, 1)
+        XCTAssertEqual(final?.status_id, 3, "Rating made the book Read; nothing after it should change that")
         XCTAssertNil(final?.rating)
+    }
+
+    /// Rating a Currently Reading book (rating alone, as Hardcover receives it from anywhere): status 3, and the
+    /// open read is finished today with the full page count. No second read.
+    func testRatingACurrentlyReadingBookFinishesTheOpenRead() async throws {
+        let bookId = try await bookNotInLibrary()
+        let edition = try await printEdition(of: bookId)
+        let userBook = try await insertTemporaryUserBook(bookId: bookId, statusId: 1, editionId: edition.id)
+
+        _ = try await service.updateUserBook(id: userBook.id, statusId: 2, rating: nil, editionId: nil)
+        let opened = try await eventually(timeout: 25) { () async throws -> [HardcoverUserBookRead]? in
+            let reads = try await self.reads(of: bookId)
+            return reads.count == 1 && reads[0].finished_at == nil ? reads : nil
+        }
+        let read = try XCTUnwrap(opened?.first, "1 -> 2 did not open exactly one read")
+
+        let rated = try await service.updateUserBook(id: userBook.id, statusId: nil, rating: 4, editionId: nil)
+        XCTAssertEqual(rated.status_id, 3, "Rating a Currently Reading book should make it Read")
+        let finished = try await eventually { () async throws -> [HardcoverUserBookRead]? in
+            let reads = try await self.reads(of: bookId)
+            return reads.first { $0.id == read.id }?.finished_at != nil ? reads : nil
+        }
+        let after = try XCTUnwrap(finished, "Rating did not finish the open read \(read.id)")
+        record("Rating on Currently Reading", "reads \(describe(after)), status \(rated.status_id.map(String.init) ?? "nil") (today \(today), edition pages \(edition.pages.map(String.init) ?? "nil"))")
+        XCTAssertEqual(after.count, 1, "Rating must not add a read")
+        XCTAssertEqual(after.first?.finished_at, today)
+        if let pages = edition.pages, pages > 0 {
+            XCTAssertEqual(after.first?.progress_pages, pages, "The finished read should carry the full page count")
+        }
+    }
+
+    /// The app's own rating path on a Currently Reading book: `ReadingProgressManager.rate` sends the rating with
+    /// status 3 in one write (the status Hardcover would set). Exactly one read, finished; the app no longer
+    /// treats it as open.
+    func testAppRatingOfACurrentlyReadingBookFinishesTheOneRead() async throws {
+        let bookId = try await bookNotInLibrary()
+        let edition = try await printEdition(of: bookId)
+        let userBook = try await insertTemporaryUserBook(bookId: bookId, statusId: 1, editionId: edition.id)
+        try useAppWritePath()
+        let library = LibraryManager.shared
+        library.upsertBook(Book(from: userBook))
+        func current() throws -> Book { try XCTUnwrap(library.book(withID: bookId), "The book left the app's library") }
+
+        ReadingProgressManager.shared.start(book: try current())
+        try await drainAppQueue()
+        let opened = try await eventually(timeout: 25) { () async throws -> [HardcoverUserBookRead]? in
+            let reads = try await self.reads(of: bookId)
+            return reads.count == 1 && reads[0].finished_at == nil ? reads : nil
+        }
+        let read = try XCTUnwrap(opened?.first, "Start did not open exactly one read")
+
+        ReadingProgressManager.shared.rate(book: try current(), rating: 4.5)
+        XCTAssertEqual(try current().statusId, 3, "The app shows Read at once")
+        XCTAssertFalse(library.hasOpenRead(bookId: bookId))
+        try await drainAppQueue()
+
+        let finished = try await eventually { () async throws -> [HardcoverUserBookRead]? in
+            let reads = try await self.reads(of: bookId)
+            return reads.first { $0.id == read.id }?.finished_at != nil ? reads : nil
+        }
+        let after = try XCTUnwrap(finished, "The app's rating did not finish read \(read.id)")
+        record("App rating on Currently Reading", describe(after))
+        XCTAssertEqual(after.count, 1, "Rating with status 3 must not add a second read")
+        XCTAssertTrue(after.allSatisfy { $0.finished_at != nil })
+        let detail = try await service.fetchUserBookDetail(bookId: bookId)
+        XCTAssertEqual(detail?.status_id, 3)
+        XCTAssertEqual(detail?.rating, 4.5)
+        XCTAssertNil(library.openReadId(for: bookId))
+        XCTAssertFalse(library.isUsableOpenRead(read.id), "The server-finished read must not be adopted as open")
     }
 
     // MARK: - Read lifecycle
