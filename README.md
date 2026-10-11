@@ -101,17 +101,18 @@ The unit tests use a mock Hardcover service and an in-memory SwiftData store, so
 ### Key design decisions
 
 - **Ownership is per edition.** The Owned list and the wishlist are read from Hardcover and cached on the device, so the app shows what Hardcover holds.
-- **Writes are queued and ordered.** Writes that depend on an id resolve it when they run. Consecutive progress updates merge. Removing something that has not synced cancels the pending add.
-- **No blind retries.** Failures that happen before a request is sent are retried. A timeout or server error on a write that is not safe to repeat is marked "outcome unknown" for you to check, so a write is never applied twice. The queue checks Hardcover's state before toggling an owned edition or opening a second open read.
-- **Server state, with local edits kept.** A library reload keeps queued status, rating and progress edits until they sync.
+- **Every write is queued and ordered.** Status, rating, progress, reads (including read-history edits, deletes and past reads), reviews, journal entries, private notes and visibility, owned editions, the wishlist and goals all go through one offline queue. Writes that depend on an id resolve it when they run (locally, then on Hardcover). Consecutive progress updates merge, and repeated note, visibility, review or read edits keep only the latest values. Removing something that has not synced cancels the pending add. The one-time `[DJ]` migration writes directly, with its own progress and failure list, and pauses the queue while it runs.
+- **No blind retries.** Nothing is sent while offline, and an offline attempt is not counted. Rate limits and server errors on writes that are safe to repeat are retried with backoff. A timeout or server error on a write that is not safe to repeat is marked "outcome unknown" for you to check, so a write is never applied twice. The queue checks Hardcover's state before toggling an owned edition, adding a library entry, or opening or finishing a read. Writes that depend on a failed add wait for it instead of failing too.
+- **Server state, with local edits kept.** A library reload keeps queued status, rating, edition, progress and read edits, and keeps a book you removed hidden until the removal syncs.
+- **A rejected token pauses syncing.** Replace Token (Settings, or the Sync sheet) saves a new token for the same account and resumes, keeping every queued change. Signing out discards queued changes, and the confirmation says how many.
 - **Reviews are saved as `review_slate`.** A saved slate always wins over `review_raw`, so an edit is never hidden by an older value.
 - **No third-party packages.** Images use `AsyncImage` with a larger `URLCache`.
 
 ## Known limits
 
 - Hardcover's `edition_owned` mutation can act as a toggle. The app checks the server before calling it, but a live token has not been used to confirm every edge case.
-- Read history edits and deletes are sent directly, not queued, so they need a connection. The local state is updated after each successful change.
-- Private notes are saved directly, not queued.
+- Notes, visibility and the review replace the whole field, so editing them needs a copy loaded from Hardcover on this device (the last loaded copy is cached for offline editing).
+- Scanning an ISBN that Hardcover does not know submits an import straight away (it needs a connection), and the scan is then checked again later.
 - Live Activities are not included.
 
 ## Project structure
