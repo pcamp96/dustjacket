@@ -60,3 +60,25 @@ These are observations from manual live calls on 2026-10-10, using Patrick's mai
 ## Live read-only suite (2026-10-10, after the rate-limit, drift and OAuth changes)
 - `LiveReadTests`: 16 tests, 0 failures, about 28 s, run back to back through the shared rate limiter with no 429 failures. The suite was run with a personal access token (main account, read-only). Live write tests were not run.
 - The first run of the five new read tests found the `user_books.reading_format_id` drift above (2 failures: detail and series); fixed in app code, not by changing the tests.
+
+## Hardcover manages reads itself when the status changes (live, 2026-10-11)
+This was tested with a temporary entry that was Private from the start (`insert_user_book` with `privacy_setting_id: 3`), then deleted. Each change was made with `update_user_book(status_id:)` alone, with no read mutations.
+
+| Change | Server effect on `user_book_reads` and the entry |
+| --- | --- |
+| insert with status 1 | no read |
+| 1 → 2 (Reading) | **creates an open read**: `started_at` = today, `progress_pages` null. Sets `first_started_reading_date`. |
+| 2 → 3 (Read) | **finishes the open read**: `finished_at` = today and **`progress_pages` = the full page count** (365). `read_count` becomes 1 and `last_read_date` is set. |
+| 3 → 2 (re-read) | **creates a new open read**. The finished one is kept. |
+| 2 → 4 (Paused) | no change; the read stays open |
+| 4 → 2 (resume) | no change; the same open read is reused, with no new one |
+| 2 → 5 (DNF) | no change; the read **stays open**. `read_count` showed 0. |
+| 5 → 1 | no change |
+
+Also, inserting an entry directly with status 2 creates an open read. The first live write-test run inserted with status 2 and then called `insert_user_book_read`, which left **two open reads**.
+
+**Implication for the app:**
+- Never insert a read when starting, re-reading, or resuming. Never write `finished_at` when finishing.
+- Change the status, then adopt the read the server created: fetch it, with retries for read lag.
+- Progress updates go to that open read.
+- `insert_user_book_read` is only for adding a past read in read history, or for logging progress on a book with status 2 that has no open read.

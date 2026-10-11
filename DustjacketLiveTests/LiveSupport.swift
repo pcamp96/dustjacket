@@ -157,12 +157,21 @@ class LiveWriteTestCase: LiveTestCase {
         throw LiveSetupError.noCandidate("an edition of book \(bookId)")
     }
 
-    /// Adds the book to the library and removes it again when the test ends, pass or fail.
+    /// Adds the book to the library, makes the entry Private right away (so later status, rating and
+    /// review writes don't show up as public activity on the account), and removes it again when the
+    /// test ends, pass or fail.
     func insertTemporaryUserBook(bookId: Int, statusId: Int, editionId: Int? = nil) async throws -> HardcoverUserBook {
         let userBook = try await service.insertUserBook(bookId: bookId, statusId: statusId, editionId: editionId)
         let userBookId = userBook.id
         addTeardownBlock { @MainActor in
             try? await LiveHardcover.service.deleteUserBook(id: userBookId)
+        }
+        try await service.updateUserBookPrivacy(id: userBookId, privacySettingId: 3, privateNotes: nil)
+        let isPrivate = try await eventually { () async throws -> Bool? in
+            try await self.service.fetchUserBookDetail(bookId: bookId)?.privacy_setting_id == 3 ? true : nil
+        }
+        guard isPrivate == true else {
+            throw LiveSetupError.noCandidate("a Private temporary library entry (privacy did not change to 3)")
         }
         return userBook
     }
