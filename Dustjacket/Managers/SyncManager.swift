@@ -66,9 +66,17 @@ final class SyncManager: ObservableObject {
         }
     }
 
-    /// Updates the rating (0 clears it) or the reading edition.
+    /// Updates the rating (0 clears it) or the reading edition. Ratings from the UI go through
+    /// `ReadingProgressManager.rate`, which also mirrors the status Hardcover sets.
     func enqueueUpdateUserBook(bookId: Int, rating: Double? = nil, editionId: Int? = nil) {
         enqueue("update_user_book", MutationPayload(bookId: bookId, rating: rating, editionId: editionId))
+    }
+
+    /// A rating, with the status Hardcover sets because of it (`ReadLifecyclePlanner.statusAfterRating`).
+    /// Sending that status in the same write keeps the queue in order with the book's other status and
+    /// progress writes, and lets reloads and the read adoption see it as the Read change it is.
+    func enqueueRating(bookId: Int, rating: Double, statusId: Int?) {
+        enqueue("update_user_book", MutationPayload(bookId: bookId, statusId: statusId, rating: rating))
     }
 
     /// Removes a book from the library. If its insert has not synced yet, both are cancelled and nothing is sent.
@@ -180,7 +188,9 @@ final class SyncManager: ObservableObject {
     func enqueueUpdateUserBookReview(bookId: Int, reviewText: String, hasSpoilers: Bool) {
         enqueue("update_user_book_review", MutationPayload(
             bookId: bookId,
-            reviewText: reviewText,
+            // Saved in the form it reads back in (blank-line-separated paragraphs), so the screen, the offline
+            // cache and Hardcover all show the same text.
+            reviewText: ReviewSlate.normalized(reviewText),
             hasSpoilers: hasSpoilers
         ))
     }

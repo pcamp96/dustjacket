@@ -47,7 +47,7 @@ final class HardcoverServiceTests: XCTestCase {
         )
         let service = HardcoverService(client: client)
 
-        try await service.updateUserBookReview(id: 9, reviewText: "Loved it\n\"quoted\"", hasSpoilers: true)
+        try await service.updateUserBookReview(id: 9, reviewText: "Loved it\n\n\"quoted\"", hasSpoilers: true)
 
         XCTAssertEqual(client.lastResponseKeyPath, "update_user_book")
         XCTAssertFalse(client.lastQuery?.contains("paragraph") == true)

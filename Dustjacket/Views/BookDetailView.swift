@@ -26,6 +26,8 @@ struct BookDetailView: View {
     @State private var showWantedPicker = false
     @State private var confirmRemove = false
     @State private var copyPendingRemoval: PendingCopyRemoval?
+    /// A rating that would mark the book as Read, waiting for the user to confirm it.
+    @State private var pendingRating: Double?
 
     @State private var alertTitle = "Something Went Wrong"
     @State private var alertMessage: String?
@@ -384,6 +386,22 @@ struct BookDetailView: View {
                 Text("Add this book to your library to rate it.")
             }
         }
+        .confirmationDialog(
+            "Rate This Book?",
+            isPresented: Binding(get: { pendingRating != nil }, set: { if !$0 { pendingRating = nil } }),
+            titleVisibility: .visible,
+            presenting: pendingRating
+        ) { rating in
+            Button("Rate") {
+                pendingRating = nil
+                ReadingProgressManager.shared.rate(book: book, rating: rating)
+            }
+            Button("Cancel", role: .cancel) {
+                pendingRating = nil
+            }
+        } message: { rating in
+            Text(ReadLifecyclePlanner.ratingConfirmation(rating: rating, statusId: book.statusId) ?? "")
+        }
     }
 
     // MARK: - Copies
@@ -699,11 +717,15 @@ struct BookDetailView: View {
         model.markRemovedFromLibrary()
     }
 
-    /// Sets the rating. 0 clears it.
+    /// Sets the rating. 0 clears it. Rating a Want to Read or Currently Reading book makes Hardcover mark it
+    /// Read (and finish the current read), so that asks first.
     private func updateRating(_ rating: Double) {
         guard inLibrary else { return }
-        SyncManager.shared.enqueueUpdateUserBook(bookId: book.id, rating: rating)
-        libraryManager.updateBookRatingOptimistically(bookId: book.id, rating: rating)
+        if ReadLifecyclePlanner.ratingConfirmation(rating: rating, statusId: book.statusId) != nil {
+            pendingRating = rating
+            return
+        }
+        ReadingProgressManager.shared.rate(book: book, rating: rating)
     }
 
     private func selectReadingEdition(_ edition: Edition) {

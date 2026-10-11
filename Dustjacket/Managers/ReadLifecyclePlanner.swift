@@ -88,6 +88,30 @@ enum ReadLifecyclePlanner {
         }
     }
 
+    // MARK: Rating
+
+    /// The status Hardcover moves a book to when it is rated (docs/LIVE_RESULTS.md, "A rating changes the
+    /// status"): rating a Want to Read or Currently Reading book makes it Read, and for Currently Reading also
+    /// finishes the open read. Paused, Did Not Finish, Read and Ignored are unchanged, and clearing a rating
+    /// (0) never changes the status back. Nil when the status does not change.
+    static func statusAfterRating(_ rating: Double, statusId: Int?) -> Int? {
+        guard rating > 0 else { return nil }
+        switch statusId {
+        case wantToReadStatusId, currentlyReadingStatusId:
+            return readStatusId
+        default:
+            return nil
+        }
+    }
+
+    /// What to tell the user before a rating changes the status, or nil when it changes nothing else.
+    static func ratingConfirmation(rating: Double, statusId: Int?) -> String? {
+        guard statusAfterRating(rating, statusId: statusId) != nil else { return nil }
+        return statusId == currentlyReadingStatusId
+            ? "Rating marks this book as Read and finishes your current read."
+            : "Rating marks this book as Read."
+    }
+
     /// Converts a user-entered value into the unit Hardcover stores: pages for print and ebooks, seconds for audiobooks.
     static func progressFields(
         for update: ReadProgressUpdate,

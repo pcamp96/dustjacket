@@ -33,6 +33,25 @@ final class ReadingProgressManager {
         apply([.setStatus(statusId)], book: book)
     }
 
+    /// Rates the book (0 clears the rating). Hardcover marks a Want to Read or Currently Reading book as Read
+    /// when it is rated, and finishes the open read of a Currently Reading one. The queued write carries that
+    /// status explicitly, so the queue, reloads and the read adoption treat it as the status change it is, and
+    /// the local state mirrors it now.
+    func rate(book: Book, rating: Double) {
+        let library = LibraryManager.shared
+        let current = library.anyBook(withID: book.id) ?? book
+        let impliedStatus = ReadLifecyclePlanner.statusAfterRating(rating, statusId: current.statusId)
+        // Judged before the write is queued: the queued status change itself counts as closing the read.
+        let effect = impliedStatus.map {
+            ReadLifecyclePlanner.serverReadEffect(from: current.statusId, to: $0, hasOpenRead: library.hasOpenRead(bookId: book.id))
+        } ?? .none
+        SyncManager.shared.enqueueRating(bookId: book.id, rating: rating, statusId: impliedStatus)
+        library.updateBookRatingOptimistically(bookId: book.id, rating: rating)
+        if let impliedStatus {
+            mirrorStatusChange(current: current, to: impliedStatus, effect: effect)
+        }
+    }
+
     /// The facts the planner needs, using the library's latest copy of the book.
     func lifecycleState(for book: Book) -> ReadLifecycleState {
         let current = LibraryManager.shared.anyBook(withID: book.id) ?? book
@@ -43,6 +62,33 @@ final class ReadingProgressManager {
             audioSeconds: current.editionAudioSeconds,
             isAudiobook: current.isAudiobook
         )
+    }
+
+    /// Shows a status change and its effect on the reads locally, the way Hardcover will apply it.
+    private func mirrorStatusChange(current: Book, to statusId: Int, effect: ReadLifecyclePlanner.ServerReadEffect) {
+        let library = LibraryManager.shared
+        let bookId = current.id
+        // The latest copy, so a rating set just before is kept.
+        let latest = library.anyBook(withID: bookId) ?? current
+        library.upsertBook(latest.with(statusId: .some(statusId)))
+        switch effect {
+        case .none:
+            break
+        case .opensRead:
+            library.markReadOpenedLocally(bookId: bookId)
+            // A new read starts with no progress, not the previous read's.
+            library.updateBookProgressOptimistically(bookId: bookId)
+        case .finishesOpenRead:
+            library.markReadClosedLocally(bookId: bookId)
+            // Hardcover sets the finished read's progress to the full page count.
+            if let pages = current.effectivePageCount, pages > 0 {
+                library.updateBookProgressOptimistically(
+                    bookId: bookId,
+                    currentProgress: pages,
+                    progressSeconds: current.progressSeconds
+                )
+            }
+        }
     }
 
     private func apply(_ plan: [ReadMutation], book: Book) {
@@ -59,25 +105,7 @@ final class ReadingProgressManager {
                     hasOpenRead: library.hasOpenRead(bookId: bookId)
                 )
                 SyncManager.shared.enqueueSetStatus(bookId: bookId, statusId: statusId, editionId: current.editionId)
-                library.upsertBook(current.with(statusId: .some(statusId)))
-                switch effect {
-                case .none:
-                    break
-                case .opensRead:
-                    library.markReadOpenedLocally(bookId: bookId)
-                    // A new read starts with no progress, not the previous read's.
-                    library.updateBookProgressOptimistically(bookId: bookId)
-                case .finishesOpenRead:
-                    library.markReadClosedLocally(bookId: bookId)
-                    // Hardcover sets the finished read's progress to the full page count.
-                    if let pages = current.effectivePageCount, pages > 0 {
-                        library.updateBookProgressOptimistically(
-                            bookId: bookId,
-                            currentProgress: pages,
-                            progressSeconds: current.progressSeconds
-                        )
-                    }
-                }
+                mirrorStatusChange(current: current, to: statusId, effect: effect)
 
             case .updateOpenRead(let pages, let seconds):
                 SyncManager.shared.enqueueUpdateUserBookRead(

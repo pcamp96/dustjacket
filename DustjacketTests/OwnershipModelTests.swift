@@ -14,8 +14,9 @@ final class OwnershipModelTests: XCTestCase {
     }
 
     func testReviewSlateNormalizesWindowsLineEndings() {
-        let document = ReviewSlate.document(from: "a\r\nb")
+        let document = ReviewSlate.document(from: "a\r\n\r\nb")
         XCTAssertEqual(document.count, 2)
+        XCTAssertEqual(ReviewSlate.normalized("a\r\nb"), "a\nb")
     }
 
     func testReviewTextPrefersSlateThenFallsBackToRaw() {

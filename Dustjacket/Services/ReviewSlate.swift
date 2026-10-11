@@ -52,54 +52,90 @@ enum HardcoverJSONValue: Codable, Sendable, Equatable {
 ///
 /// A slate is an array of paragraph nodes, each with `children` text leaves:
 /// `[{"type":"paragraph","children":[{"text":"..."}]}]`.
-/// Lines of plain text map one-to-one to paragraphs, so a round trip keeps line breaks.
+///
+/// Mapping (chosen to match `review_raw`, which Hardcover builds by joining the slate's paragraphs with a blank
+/// line, docs/LIVE_RESULTS.md): each **blank-line-separated block** of the editor's text is one paragraph, and
+/// single line breaks inside a block stay in that paragraph's text. Reading back joins paragraphs with a blank
+/// line, so the editor text, the slate and `review_raw` all agree, and saving an unchanged review never adds
+/// blank lines. Runs of blank lines collapse to one, and leading or trailing blank lines are dropped.
 enum ReviewSlate {
     /// Builds a slate as a JSON-compatible value, ready to pass as a GraphQL variable.
     static func document(from text: String) -> [[String: Any]] {
-        lines(of: text).map { line in
+        slateParagraphs(of: text).map { paragraph in
             [
                 "type": "paragraph",
-                "children": [["text": line]]
+                "children": [["text": paragraph]]
             ] as [String: Any]
         }
     }
 
     /// The same slate as a decoded value, so a saved review can be shown before the server confirms it.
     static func jsonValue(from text: String) -> HardcoverJSONValue {
-        .array(lines(of: text).map { line in
+        .array(slateParagraphs(of: text).map { paragraph in
             .object([
                 "type": .string("paragraph"),
-                "children": .array([.object(["text": .string(line)])])
+                "children": .array([.object(["text": .string(paragraph)])])
             ])
         })
     }
 
-    private static func lines(of text: String) -> [String] {
-        text
+    /// The editor text in its saved form: what reading the review back will show.
+    static func normalized(_ text: String) -> String {
+        paragraphs(of: text).joined(separator: "\n\n")
+    }
+
+    /// Blank-line-separated blocks, without blank lines at either end. Empty for a blank review.
+    static func paragraphs(of text: String) -> [String] {
+        let lines = text
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
             .components(separatedBy: "\n")
+        var blocks: [String] = []
+        var current: [String] = []
+        for line in lines {
+            if line.trimmingCharacters(in: .whitespaces).isEmpty {
+                if !current.isEmpty {
+                    blocks.append(current.joined(separator: "\n"))
+                    current = []
+                }
+            } else {
+                current.append(line)
+            }
+        }
+        if !current.isEmpty {
+            blocks.append(current.joined(separator: "\n"))
+        }
+        return blocks
     }
 
-    /// Extracts plain text from a slate, one line per paragraph. Returns nil when the slate is empty.
+    /// A cleared review is saved as one empty paragraph, as before, rather than an empty array.
+    private static func slateParagraphs(of text: String) -> [String] {
+        let blocks = paragraphs(of: text)
+        return blocks.isEmpty ? [""] : blocks
+    }
+
+    /// Extracts plain text from a slate, paragraphs separated by a blank line. Returns nil when the slate is empty.
     static func plainText(from value: HardcoverJSONValue?) -> String? {
         guard let value, case .array(let nodes) = value else { return nil }
-        let paragraphs = nodes.map { collectText(from: $0) }
-        let text = paragraphs.joined(separator: "\n")
-        return text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : text
+        // A paragraph may itself hold line breaks (or, from older builds, be empty). Normalizing the joined text
+        // treats every paragraph as one or more blocks and drops empty ones.
+        let text = normalized(nodes.map { collectText(from: $0) }.joined(separator: "\n\n"))
+        return text.isEmpty ? nil : text
     }
 
     /// Returns the review text to show in an editor.
     ///
     /// The app saves reviews as `review_slate` (`review_raw` is not writable), so a slate that is present is
     /// authoritative, even when it is empty (a cleared review). `review_raw` is only a fallback for accounts
-    /// with no slate, so a stale raw value can never hide a newer edit.
+    /// with no slate, so a stale raw value can never hide a newer edit. Both are read with the same mapping, so
+    /// either gives the same text for the same review.
     static func reviewText(raw: String?, slate: HardcoverJSONValue?) -> String? {
         if let slate, case .array = slate {
             return plainText(from: slate) ?? ""
         }
-        if let raw, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return raw
+        if let raw {
+            let text = normalized(raw)
+            if !text.isEmpty { return text }
         }
         return nil
     }
