@@ -431,13 +431,20 @@ Stage 5e notes (2026-10-10):
 - Unreachable while connected: a write that never reached Hardcover (DNS failure, captive portal) while the device still reports a connection is retried after 30 s (`unreachableRetryDelay`) without counting an attempt. Before, nothing retried it until another trigger.
 - `[DJ]` migration: a session generation stops a running migration (and a preview) after sign-out, before its next write, without resuming the queue or touching the next session's library.
 
+### Stage 6: Rate limits, live drift and Sign in with Hardcover (2026-10-10)
+- [x] Rate limiting: token bucket by top-level field cost (10 burst, 1/s), 429 retry for reads, fewer requests at launch and refresh (details in docs/LIVE_RESULTS.md)
+- [x] Live schema drift fixed: goals order, `user_books.reading_format_id`, `delete_goal` (docs/LIVE_RESULTS.md)
+- [x] Sign in with Hardcover (OAuth) per docs/OAUTH.md; personal tokens remain as the secondary option
+- [x] Full build + test pass (iPhone 17 simulator, 243 tests, 0 failures); live read-only suite 16/16
+- Note: the ground rule "never call the live API" was relaxed for this stage at the user's request (introspection and the read-only live suite only).
+
 ## Needs the user (cannot be verified by agents)
 - Physical-device scanner check: barcode and text (ISBN) recognition, batch mode haptics and the sound (system sound 1057), camera restart, and scanner overlay `.glassEffect` look.
 - Run `DustjacketLiveTests` (see `docs/LIVE_TESTING.md`) with a throwaway account and record the observations. It covers most of the items below. Live API smoke test with a real token, run by the user only: `edition_owned` toggle behaviour and retry after an ambiguous failure; `books.rating` and `books.ratings_count` in the detail header; `user_book_reads(where: finished_at is null)` for the open read; `getFinishedReads(since:)` for stats; `books_trending` ids query; series `book_series` missing volumes; review text after a slate save (`review_slate` versus `review_raw`).
 - Signed build with the developer team: App Group `group.com.campanale.dustjacket` container is non-nil, widgets show the current book (Home Screen small and medium, Lock Screen circular and rectangular), widget deep links `dustjacket://book/<id>`, and the Lock Screen accent colour.
 - Intent sheets opened from `AppRouter` (`BookDetailView` and `ScannerView` from Shortcuts and widgets) on device.
 - Siri and Shortcuts phrases (`DustjacketShortcuts`) and the Spotlight result for a library book, including a tap that opens the book.
-- Sign-in on device: the token page at `https://hardcover.app/account/api` still exists, and the PasteButton clipboard flow works.
+- Sign-in on device: Sign in with Hardcover (approve, land signed in, "Dustjacket" listed under Authorized Apps, gone after sign-out); the token page at `https://hardcover.app/account/api` still exists, and the PasteButton clipboard flow works.
 - Accessibility, VoiceOver and Dynamic Type passes across Home, Library, Search, You, book detail and the sheets (Stage 3 checklist item).
 - Run the `[DJ]` migration on the real account, check the result on Hardcover, then decide whether to delete the old `[DJ]` lists.
 - App Group and widget signing in the developer account.
