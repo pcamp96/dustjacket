@@ -46,6 +46,8 @@ final class DJListMigrationManager: ObservableObject {
     /// The lists and books the preview was built from. Deletion is limited to these, so a book added
     /// to an old list after the preview (for example, from another device) is never deleted unmigrated.
     private var plannedSources: [Int: Set<Int>] = [:]
+    /// Edition formats seen in the preview, used to show migrated rows before Hardcover's reads catch up.
+    private var plannedFormats: [EditionKey: BookFormat] = [:]
 
     private init() {}
 
@@ -167,6 +169,12 @@ final class DJListMigrationManager: ObservableObject {
                 wantedFormats: library.wishedFormatKeys()
             )
             plannedSources = Dictionary(sources.map { ($0.listId, Set($0.bookIds)) }, uniquingKeysWith: { $0.union($1) })
+            plannedFormats = [:]
+            for (bookId, rows) in editions {
+                for row in rows {
+                    if let format = row.format { plannedFormats[EditionKey(bookId: bookId, editionId: row.editionId)] = format }
+                }
+            }
             // Nothing left to migrate, so the old lists hold nothing that is missing from Hardcover.
             verified = plan.isEmpty
             phase = plan.isEmpty ? .finished : .ready
@@ -213,22 +221,31 @@ final class DJListMigrationManager: ObservableObject {
                 switch action {
                 case .markOwned(let key, _):
                     if !ownedOnServer.contains(key.editionId) {
-                        _ = try await service.markEditionOwned(editionId: key.editionId)
+                        let rowId = try await service.markEditionOwned(editionId: key.editionId)
                         ownedOnServer.insert(key.editionId)
+                        library.recordDirectListRowAdded(kind: .owned, entry: EditionListEntry(
+                            bookId: key.bookId, editionId: key.editionId, listBookId: rowId, format: plannedFormats[key]
+                        ))
                     }
 
                 case .addToWishlist(let key, _):
                     if !wishedOnServer.contains(key) {
                         let listId = try await service.findOrCreateWishlistListId()
-                        _ = try await service.addEditionToList(bookId: key.bookId, editionId: key.editionId, listId: listId)
+                        let rowId = try await service.addEditionToList(bookId: key.bookId, editionId: key.editionId, listId: listId)
                         wishedOnServer.insert(key)
+                        library.recordDirectListRowAdded(kind: .wish, entry: EditionListEntry(
+                            bookId: key.bookId, editionId: key.editionId, listBookId: rowId, format: plannedFormats[key]
+                        ))
                     }
 
                 case .setWantToRead(let bookId):
                     // The entry may exist on Hardcover even when the local library does not show it.
                     if library.userBookId(for: bookId) == nil,
                        try await service.fetchUserBookDetail(bookId: bookId) == nil {
-                        _ = try await service.insertUserBook(bookId: bookId, statusId: ReadLifecyclePlanner.wantToReadStatusId, editionId: nil)
+                        let userBook = try await service.insertUserBook(bookId: bookId, statusId: ReadLifecyclePlanner.wantToReadStatusId, editionId: nil)
+                        // Shown at once, and kept through the settle window while Hardcover's reads catch up.
+                        library.applyUserBookInserted(bookId: bookId, userBook: userBook)
+                        library.noteUserBookWriteSynced(bookId: bookId)
                     }
                 }
                 completed += 1
@@ -287,6 +304,7 @@ final class DJListMigrationManager: ObservableObject {
         unmigratedAcknowledged = false
         cleanupNotice = nil
         plannedSources = [:]
+        plannedFormats = [:]
     }
 
     private static func describe(_ action: MigrationAction) -> String {

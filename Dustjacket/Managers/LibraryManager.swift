@@ -558,6 +558,8 @@ final class LibraryManager: ObservableObject {
         } else {
             wishedEditionsByBook[bookId] = rows.isEmpty ? nil : rows
         }
+        // Persisted at once, so an edition added or removed offline still shows after a relaunch offline.
+        cacheEditionLists()
     }
 
     // MARK: - Write-back from the queue
@@ -656,14 +658,37 @@ final class LibraryManager: ObservableObject {
         }
     }
 
+    /// Records a list row that was written outside the queue (the `[DJ]` migration). Hardcover's reads can
+    /// lag, so the row is kept through the settle window like a queued add.
+    func recordDirectListRowAdded(kind: EditionListKind, entry: EditionListEntry) {
+        guard let listBookId = entry.listBookId else { return }
+        writeBackStamp += 1
+        let key = Self.listChangeKey(kind, entry.bookId, entry.editionId)
+        recentListAdds[key] = .now
+        recentListRemovals.removeValue(forKey: key)
+        setEntries(kind: kind, bookId: entry.bookId) { rows in
+            if let index = rows.firstIndex(where: { $0.editionId == entry.editionId }) {
+                rows[index].listBookId = listBookId
+            } else {
+                rows.append(entry)
+            }
+        }
+    }
+
     /// Removes an edition row after its removal has synced.
     func applyListRowRemoved(kind: EditionListKind, bookId: Int, editionId: Int) {
         writeBackStamp += 1
         let key = Self.listChangeKey(kind, bookId, editionId)
         recentListRemovals[key] = .now
         recentListAdds.removeValue(forKey: key)
+        // The user may have added the edition again while this removal was running. That add is queued
+        // behind the removal and its row (no list-row id yet) must stay.
+        let addType = kind == .owned ? "mark_edition_owned" : "insert_wish_edition"
+        let reAddQueued = MutationQueue.shared.hasPending(type: addType) { payload in
+            payload.bookId == bookId && payload.editionId == editionId
+        }
         setEntries(kind: kind, bookId: bookId) { rows in
-            rows.removeAll { $0.editionId == editionId }
+            rows.removeAll { $0.editionId == editionId && !(reAddQueued && $0.listBookId == nil && !$0.pendingRemoval) }
         }
     }
 
@@ -691,6 +716,11 @@ final class LibraryManager: ObservableObject {
         books.removeAll { $0.id == id }
         optimisticallyOpenedReads.remove(id)
         optimisticallyClosedReads.remove(id)
+        // The cached row goes too, so the book does not come back from the cache before the delete syncs.
+        if let context = modelContext, let row = cachedBookRow(id) {
+            context.delete(row)
+            try? context.save()
+        }
     }
 
     func updateBookStatusOptimistically(bookId: Int, statusId: Int) {
@@ -822,8 +852,14 @@ final class LibraryManager: ObservableObject {
         for cached in (try? context.fetch(FetchDescriptor<CachedBook>())) ?? [] where !libraryIds.contains(cached.hardcoverID) {
             context.delete(cached)
         }
+        try? context.save()
+        cacheEditionLists()
+    }
 
-        // Edition lists: upsert by unique key, then remove stale rows.
+    /// Writes both edition lists, as held in memory (server rows plus queued changes), to the cache.
+    /// Upserts by unique key and removes rows that are gone.
+    private func cacheEditionLists() {
+        guard let context = modelContext else { return }
         let owned = ownedEditionsByBook.values.flatMap { $0 }
         let wished = wishedEditionsByBook.values.flatMap { $0 }
         let keep = Set(
@@ -871,17 +907,33 @@ final class LibraryManager: ObservableObject {
         let bookDescriptor = FetchDescriptor<CachedBook>(
             sortBy: [SortDescriptor(\.lastSynced, order: .reverse)]
         )
+        // The cache can be older than the queue (the app quit before a reload). Queued writes win:
+        // a book whose removal is queued stays hidden, and list rows follow queued adds and removals.
+        let queue = MutationQueue.shared
+        let pendingDeletes = queue.pendingBookIds(ofTypes: ["delete_user_book"])
         if let cached = try? context.fetch(bookDescriptor) {
-            books = cached.map { Book(from: $0) }
+            books = cached.map { Book(from: $0) }.filter { !pendingDeletes.contains($0.id) }
         }
         if let rows = try? context.fetch(FetchDescriptor<CachedListEdition>()) {
             var owned: [Int: [EditionListEntry]] = [:]
             var wished: [Int: [EditionListEntry]] = [:]
             for row in rows {
-                if row.kind == "owned" {
-                    owned[row.bookId, default: []].append(row.entry)
+                let kind: EditionListKind = row.kind == "owned" ? .owned : .wish
+                var entry = row.entry
+                let bookId = entry.bookId
+                let editionId = entry.editionId
+                if entry.listBookId == nil {
+                    // An add that never synced: keep it only while it is still queued.
+                    let addType = kind == .owned ? "mark_edition_owned" : "insert_wish_edition"
+                    guard queue.hasPending(type: addType, matching: { $0.bookId == bookId && $0.editionId == editionId }) else { continue }
+                }
+                entry.pendingRemoval = queue.hasPending(type: "delete_list_book") { payload in
+                    payload.listKind == kind.rawValue && payload.bookId == bookId && payload.editionId == editionId
+                }
+                if kind == .owned {
+                    owned[bookId, default: []].append(entry)
                 } else {
-                    wished[row.bookId, default: []].append(row.entry)
+                    wished[bookId, default: []].append(entry)
                 }
             }
             ownedEditionsByBook = owned

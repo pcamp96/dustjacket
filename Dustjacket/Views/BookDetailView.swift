@@ -775,8 +775,8 @@ struct BookDetailView: View {
     private func addJournalEntry(event: String, text: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let entry = trimmed.isEmpty ? nil : trimmed
-        model.addPendingJournal(event: event, entry: entry, bookId: book.id)
         SyncManager.shared.enqueueInsertReadingJournal(bookId: book.id, event: event, entry: entry, privacySettingId: PrivacyDefaults.journalPrivacyId)
+        model.refreshQueuedOverlays(bookId: book.id)
     }
 
     /// Queued, so notes saved offline (or before the book's add has synced) are kept and sent later.

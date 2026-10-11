@@ -21,7 +21,8 @@ final class BookDetailModel {
     private(set) var loadSucceeded = false
     private(set) var isLoading = false
     private(set) var loadError: String?
-    /// Journal entries added on this device before the server confirms them. Shown until the next load.
+    /// Journal entries still in the offline queue, newest first. Rebuilt from the queue, so they survive
+    /// reopening the screen offline and are not shown twice once Hardcover has them.
     private(set) var pendingJournal: [ReadingJournal] = []
 
     /// The last copy loaded on this device, used when Hardcover cannot be reached. Nil after a successful load.
@@ -164,6 +165,19 @@ final class BookDetailModel {
             edits[readId] = Self.applying(payload, to: base)
         }
         readEdits = edits
+        pendingJournal = Array(queue.pendingPayloads(type: "insert_reading_journal", bookId: bookId)
+            .enumerated()
+            .map { index, payload in
+                ReadingJournal(
+                    id: -(index + 1),
+                    bookId: bookId,
+                    event: payload.journalEvent ?? "note",
+                    entry: payload.journalEntry,
+                    actionAt: nil,
+                    createdAt: nil
+                )
+            }
+            .reversed())
         deletedReadIds = Set(queue.pendingPayloads(type: "delete_user_book_read", bookId: bookId).compactMap(\.readId))
         addedReads = Array(queue.pendingPayloads(type: "insert_user_book_read", bookId: bookId)
             .filter { $0.isPastRead == true }
@@ -225,15 +239,4 @@ final class BookDetailModel {
         if let privacySettingId { localPrivacy = privacySettingId }
     }
 
-    func addPendingJournal(event: String, entry: String?, bookId: Int) {
-        let row = ReadingJournal(
-            id: -(pendingJournal.count + 1),
-            bookId: bookId,
-            event: event,
-            entry: entry,
-            actionAt: nil,
-            createdAt: nil
-        )
-        pendingJournal.insert(row, at: 0)
-    }
 }

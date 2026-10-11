@@ -697,8 +697,12 @@ final class MutationQueue: ObservableObject {
             guard let bookId = payload.bookId, let statusId = payload.statusId else {
                 throw MutationError.missingFields
             }
-            // Already in the library (for example, after a reload): nothing to insert.
-            guard library.knownUserBookId(for: bookId) == nil else { return }
+            // Already in the library (a reload found it, or a replay after an interrupted insert): nothing to
+            // insert, but the status the user chose still has to reach Hardcover. Updating is idempotent.
+            if let knownId = library.knownUserBookId(for: bookId) {
+                _ = try await service.updateUserBook(id: knownId, statusId: statusId, rating: nil, editionId: nil)
+                return
+            }
             // The library entry may already exist on Hardcover (an earlier attempt, or another device).
             // Adopt it and apply the status, instead of inserting a duplicate or failing.
             if let existing = try await service.fetchUserBookDetail(bookId: bookId) {

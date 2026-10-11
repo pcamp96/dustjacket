@@ -148,8 +148,11 @@ final class TestHardcoverService: HardcoverServiceProtocol, @unchecked Sendable 
         return addEditionToListResult
     }
 
+    /// Holds each list-row removal open this long, to test changes made while it runs.
+    var removeBookFromListDelay: Duration?
     func removeBookFromList(listBookId: Int) async throws {
         removeBookFromListCalls.append(listBookId)
+        if let removeBookFromListDelay { try? await Task.sleep(for: removeBookFromListDelay) }
         if let removeBookFromListError {
             throw removeBookFromListError
         }
