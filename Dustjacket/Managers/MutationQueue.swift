@@ -50,6 +50,10 @@ final class MutationQueue: ObservableObject {
     /// How long to wait before trying again when a write could not reach Hardcover although the device
     /// reports a connection (captive portal, DNS outage). Replaced in tests.
     var unreachableRetryDelay: TimeInterval = 30
+    /// Waits between looks for the read Hardcover opens when a book becomes Currently Reading. Its reads lag
+    /// its writes by a few seconds (docs/LIVE_RESULTS.md), so a read that is not listed yet may still exist.
+    /// The first look is immediate. Replaced in tests.
+    var openReadLookupDelays: [TimeInterval] = [1, 2, 3, 4, 5]
 
     private init() {}
 
@@ -283,22 +287,48 @@ final class MutationQueue: ObservableObject {
             .filter { $0.bookId == bookId }
     }
 
-    /// Queued read writes of these types for a book, oldest first, with their type.
+    /// Queued writes that change a book's reads, oldest first, with their type: read writes, removing the
+    /// book, and status changes to Currently Reading or Read (Hardcover opens or finishes a read for those).
     func pendingReadWrites(bookId: Int) -> [(type: String, payload: MutationPayload)] {
         pendingRows().compactMap { row in
-            guard Self.readTypes.contains(row.mutationType) || row.mutationType == "delete_user_book",
-                  let payload = decode(row), payload.bookId == bookId else { return nil }
+            guard let payload = decode(row), payload.bookId == bookId,
+                  Self.affectsReads(row.mutationType, payload: payload) else { return nil }
             return (row.mutationType, payload)
         }
+    }
+
+    /// True for writes that change the book's reads on Hardcover.
+    nonisolated static func affectsReads(_ mutationType: String, payload: MutationPayload) -> Bool {
+        if readTypes.contains(mutationType) || mutationType == "delete_user_book" { return true }
+        if mutationType == "insert_user_book" || mutationType == "update_user_book" {
+            return payload.statusId.map(statusChangesReads) ?? false
+        }
+        return false
+    }
+
+    /// Statuses for which Hardcover opens (Currently Reading) or finishes (Read) a read.
+    nonisolated static func statusChangesReads(_ statusId: Int) -> Bool {
+        statusId == ReadLifecyclePlanner.currentlyReadingStatusId || statusId == ReadLifecyclePlanner.readStatusId
     }
 
     nonisolated static let readTypes: Set<String> = [
         "insert_user_book_read", "update_user_book_read", "update_user_book_read_by_id", "delete_user_book_read"
     ]
 
-    /// True when any read write is queued for the book.
+    /// True when any write that changes the book's reads is queued (see `pendingReadWrites`).
     func hasPendingReadMutations(bookId: Int) -> Bool {
-        pendingRows().contains { Self.readTypes.contains($0.mutationType) && decode($0)?.bookId == bookId }
+        !pendingReadWrites(bookId: bookId).isEmpty
+    }
+
+    /// Book ids with a queued write that changes their reads.
+    func bookIdsWithPendingReadWrites() -> Set<Int> {
+        var ids = Set<Int>()
+        for row in pendingRows() {
+            if let payload = decode(row), let bookId = payload.bookId, Self.affectsReads(row.mutationType, payload: payload) {
+                ids.insert(bookId)
+            }
+        }
+        return ids
     }
 
     /// Whether the book will have an open read once the queue has run, judged from queued read writes only.
@@ -308,7 +338,15 @@ final class MutationQueue: ObservableObject {
         for write in pendingReadWrites(bookId: bookId) {
             let payload = write.payload
             switch write.type {
+            case "insert_user_book", "update_user_book":
+                // Hardcover opens (or keeps) a read for Currently Reading and finishes it for Read.
+                if payload.statusId == ReadLifecyclePlanner.currentlyReadingStatusId {
+                    state = true
+                } else if payload.statusId == ReadLifecyclePlanner.readStatusId {
+                    state = false
+                }
             case "insert_user_book_read":
+                // Past reads are finished. Older builds also queued open and finished inserts.
                 guard payload.isPastRead != true else { continue }
                 state = payload.finishedAt == nil
             case "update_user_book_read":
@@ -592,6 +630,8 @@ final class MutationQueue: ObservableObject {
     /// read, skip a read already gone). A replay straight after a write that applied could miss it.
     nonisolated static func checksServerBeforeWriting(_ mutationType: String, payload: MutationPayload?) -> Bool {
         if reconcilingTypes.contains(mutationType) || mutationType == "delete_user_book_read" { return true }
+        // Progress looks for the open read first and opens one only when Hardcover has none.
+        if mutationType == "update_user_book_read" { return true }
         if mutationType == "insert_user_book_read" {
             return payload?.isPastRead != true
         }
@@ -625,9 +665,14 @@ final class MutationQueue: ObservableObject {
            failedParent("insert_user_book", { $0.bookId == bookId }) {
             return true
         }
-        if row.mutationType == "update_user_book_read", let bookId = payload.bookId,
-           failedParent("insert_user_book_read", { $0.bookId == bookId && $0.isPastRead != true }) {
-            return true
+        if row.mutationType == "update_user_book_read", let bookId = payload.bookId {
+            // Progress needs the read Hardcover opens when the book becomes Currently Reading.
+            let startFailed = failedParent("update_user_book", {
+                $0.bookId == bookId && $0.statusId == ReadLifecyclePlanner.currentlyReadingStatusId
+            })
+            // Older builds opened the read themselves.
+            let legacyOpenFailed = failedParent("insert_user_book_read", { $0.bookId == bookId && $0.isPastRead != true })
+            if startFailed || legacyOpenFailed { return true }
         }
         if row.mutationType == "delete_list_book", payload.listBookId == nil,
            let bookId = payload.bookId, let editionId = payload.editionId {
@@ -772,7 +817,9 @@ final class MutationQueue: ObservableObject {
             // Already in the library (a reload found it, or a replay after an interrupted insert): nothing to
             // insert, but the status the user chose still has to reach Hardcover. Updating is idempotent.
             if let knownId = library.knownUserBookId(for: bookId) {
-                _ = try await service.updateUserBook(id: knownId, statusId: statusId, rating: nil, editionId: nil)
+                let synced = try await service.updateUserBook(id: knownId, statusId: statusId, rating: nil, editionId: nil)
+                try ensureCurrent()
+                try await adoptServerReads(bookId: bookId, statusId: statusId, response: synced, service: service, generation: currentGeneration)
                 return
             }
             // The library entry may already exist on Hardcover (an earlier attempt, or another device).
@@ -789,20 +836,27 @@ final class MutationQueue: ObservableObject {
                 }
                 try ensureCurrent()
                 library.applyUserBookInserted(bookId: bookId, userBook: synced)
+                try await adoptServerReads(bookId: bookId, statusId: statusId, response: synced, service: service, generation: currentGeneration)
                 return
             }
+            // Inserting with Currently Reading makes Hardcover open a read too. It is adopted below.
             let userBook = try await service.insertUserBook(bookId: bookId, statusId: statusId, editionId: payload.editionId)
             try ensureCurrent()
             library.applyUserBookInserted(bookId: bookId, userBook: userBook)
+            try await adoptServerReads(bookId: bookId, statusId: statusId, response: userBook, service: service, generation: currentGeneration)
 
         case "update_user_book":
             let userBookId = try await resolveUserBookId(payload, service: service)
-            _ = try await service.updateUserBook(
+            let synced = try await service.updateUserBook(
                 id: userBookId,
                 statusId: payload.statusId,
                 rating: payload.rating,
                 editionId: payload.editionId
             )
+            try ensureCurrent()
+            if let bookId = payload.bookId, let statusId = payload.statusId {
+                try await adoptServerReads(bookId: bookId, statusId: statusId, response: synced, service: service, generation: currentGeneration)
+            }
 
         case "update_user_book_privacy":
             let userBookId = try await resolveUserBookId(payload, service: service)
@@ -836,35 +890,19 @@ final class MutationQueue: ObservableObject {
                 || payload.progressPages != nil || payload.progressSeconds != nil else {
                 throw MutationError.missingFields
             }
-            let userBookId = try await resolveUserBookId(payload, service: service)
-            // Never open a second read, and finish the open read rather than adding a separate finished one.
-            // An open read may exist on Hardcover that this device does not know about yet.
-            // A read this session deleted moments ago may still be listed while Hardcover's reads lag.
-            if payload.isPastRead != true, let bookId = payload.bookId,
-               let detail = try await service.fetchUserBookDetail(bookId: bookId),
-               let open = detail.user_book_reads?.first(where: {
-                   $0.finished_at == nil && !library.wasRecentlyDeleted(readId: $0.id)
-               }) {
-                if payload.finishedAt == nil {
-                    if payload.progressPages != nil || payload.progressSeconds != nil {
-                        try await service.updateUserBookRead(id: open.id, read: HardcoverReadInput(
-                            progressPages: payload.progressPages,
-                            progressSeconds: payload.progressSeconds
-                        ))
-                    }
-                    try ensureCurrent()
-                    library.applyReadInserted(bookId: bookId, readId: open.id, isOpen: true)
-                } else {
-                    try await service.updateUserBookRead(id: open.id, read: HardcoverReadInput(
-                        finishedAt: payload.finishedAt,
-                        progressPages: payload.progressPages,
-                        progressSeconds: payload.progressSeconds
-                    ))
-                    try ensureCurrent()
-                    library.applyOpenReadClosed(bookId: bookId)
-                }
+            if payload.isPastRead != true, let bookId = payload.bookId {
+                // Written by older builds, which opened and finished reads themselves. Hardcover does both
+                // when the status changes, so a finish is already done and an open becomes a progress write.
+                guard payload.finishedAt == nil else { return }
+                try await writeProgressToOpenRead(
+                    bookId: bookId, payload: payload, opensReadWithoutProgress: true,
+                    service: service, generation: currentGeneration
+                )
                 return
             }
+            // A past read from read history (or a very old row with only a user_book id): inserted as given,
+            // never merged with the open read.
+            let userBookId = try await resolveUserBookId(payload, service: service)
             let read = HardcoverReadInput(
                 editionId: payload.editionId,
                 startedAt: payload.startedAt,
@@ -874,38 +912,16 @@ final class MutationQueue: ObservableObject {
             )
             let readId = try await service.insertUserBookRead(userBookId: userBookId, read: read)
             try ensureCurrent()
-            if let bookId = payload.bookId, payload.isPastRead != true {
-                library.applyReadInserted(bookId: bookId, readId: readId, isOpen: payload.finishedAt == nil)
-            }
-            if payload.isPastRead == true {
-                var synced = payload
-                synced.readId = readId
-                library.noteDetailWriteSynced(type: mutation.mutationType, payload: synced)
-            }
+            var synced = payload
+            synced.readId = readId
+            library.noteDetailWriteSynced(type: mutation.mutationType, payload: synced)
 
         case "update_user_book_read":
             guard let bookId = payload.bookId else { throw MutationError.missingFields }
-            var readId = library.openReadId(for: bookId)
-            if readId == nil {
-                // Local state can lag (a cache-only load, or a reload that raced the queue). Ask Hardcover.
-                readId = try await service.fetchUserBookDetail(bookId: bookId)?
-                    .user_book_reads?.first { $0.finished_at == nil }?.id
-            }
-            guard let readId else {
-                throw MutationError.unresolved("open read for book \(bookId)")
-            }
-            let read = HardcoverReadInput(
-                editionId: payload.editionId,
-                startedAt: payload.startedAt,
-                finishedAt: payload.finishedAt,
-                progressPages: payload.progressPages,
-                progressSeconds: payload.progressSeconds
+            try await writeProgressToOpenRead(
+                bookId: bookId, payload: payload, opensReadWithoutProgress: false,
+                service: service, generation: currentGeneration
             )
-            try await service.updateUserBookRead(id: readId, read: read)
-            try ensureCurrent()
-            if payload.finishedAt != nil {
-                library.applyOpenReadClosed(bookId: bookId)
-            }
 
         case "update_user_book_read_by_id":
             guard let readId = payload.readId else { throw MutationError.missingFields }
@@ -1049,6 +1065,135 @@ final class MutationQueue: ObservableObject {
 
         default:
             throw MutationError.unknownType(mutation.mutationType)
+        }
+    }
+
+    // MARK: - Reads Hardcover manages
+
+    /// After a status change synced: Hardcover opens a read for Currently Reading (or keeps the open one) and
+    /// finishes the open read for Read (docs/LIVE_RESULTS.md). Adopts the opened read's id, so queued progress
+    /// updates target it, or records the finished read as closed. A failed look-up does not fail the status
+    /// write, which has already applied; progress looks again when it runs.
+    private func adoptServerReads(
+        bookId: Int,
+        statusId: Int,
+        response: HardcoverUserBook?,
+        service: HardcoverServiceProtocol,
+        generation currentGeneration: Int
+    ) async throws {
+        let library = LibraryManager.shared
+        switch statusId {
+        case ReadLifecyclePlanner.readStatusId:
+            library.applyOpenReadClosed(bookId: bookId)
+        case ReadLifecyclePlanner.currentlyReadingStatusId:
+            // Resumed from Paused or Did Not Finish: the same read stays open.
+            if let known = library.openReadId(for: bookId), library.isUsableOpenRead(known) {
+                library.applyOpenReadAdopted(bookId: bookId, readId: known)
+                return
+            }
+            // The mutation's reply may already list the read Hardcover opened.
+            if let open = response?.open_reads?.first(where: { $0.finished_at == nil && library.isUsableOpenRead($0.id) }) {
+                library.applyOpenReadAdopted(bookId: bookId, readId: open.id)
+                return
+            }
+            do {
+                if let readId = try await findOpenRead(bookId: bookId, service: service, generation: currentGeneration).readId {
+                    library.applyOpenReadAdopted(bookId: bookId, readId: readId)
+                }
+            } catch MutationError.sessionEnded {
+                throw MutationError.sessionEnded
+            } catch {
+                Logger.sync.notice("Could not look up the read Hardcover opened yet: \(error.localizedDescription, privacy: .public)")
+            }
+        default:
+            break
+        }
+    }
+
+    /// Looks for the book's open read on Hardcover, again after each of `openReadLookupDelays`, because a read
+    /// Hardcover opened moments ago may not be listed yet. Reads this session deleted or saw finished are
+    /// skipped. Also returns the status the last look saw.
+    private func findOpenRead(
+        bookId: Int,
+        service: HardcoverServiceProtocol,
+        generation currentGeneration: Int
+    ) async throws -> (readId: Int?, statusId: Int?) {
+        let library = LibraryManager.shared
+        var lastStatus: Int?
+        for delay in [0] + openReadLookupDelays {
+            if delay > 0 {
+                try? await Task.sleep(for: .seconds(delay))
+            }
+            guard currentGeneration == generation else { throw MutationError.sessionEnded }
+            let detail = try await service.fetchUserBookDetail(bookId: bookId)
+            guard currentGeneration == generation else { throw MutationError.sessionEnded }
+            if let detail, library.wasRecentlyDeleted(userBookId: detail.id) { continue }
+            lastStatus = detail?.status_id
+            // The newest, so a re-read's new read wins over an older one that still lags as open.
+            if let open = detail?.user_book_reads?
+                .filter({ $0.finished_at == nil && library.isUsableOpenRead($0.id) })
+                .max(by: { $0.id < $1.id }) {
+                return (open.id, lastStatus)
+            }
+        }
+        return (nil, lastStatus)
+    }
+
+    /// Writes progress (or a reading edition) to the open read: the id known locally, else the read Hardcover
+    /// opened when the status changed. Only when the book is Currently Reading on Hardcover and still has no
+    /// open read after the whole look-up (for example its read was deleted in read history) is a read opened
+    /// here. A replay after an unknown outcome looks first too (`checksServerBeforeWriting`), so it finds that
+    /// read instead of opening a second one.
+    private func writeProgressToOpenRead(
+        bookId: Int,
+        payload: MutationPayload,
+        opensReadWithoutProgress: Bool,
+        service: HardcoverServiceProtocol,
+        generation currentGeneration: Int
+    ) async throws {
+        let library = LibraryManager.shared
+        func ensureCurrent() throws {
+            guard currentGeneration == generation else { throw MutationError.sessionEnded }
+        }
+        var readId = library.openReadId(for: bookId).flatMap { library.isUsableOpenRead($0) ? $0 : nil }
+        if readId == nil {
+            let found = try await findOpenRead(bookId: bookId, service: service, generation: currentGeneration)
+            try ensureCurrent()
+            if let foundId = found.readId {
+                library.applyOpenReadAdopted(bookId: bookId, readId: foundId)
+                readId = foundId
+            } else {
+                let hasProgress = payload.progressPages != nil || payload.progressSeconds != nil
+                // A finish from an older build: Hardcover finished the read when the status became Read.
+                // An edition change with no open read has nothing to move.
+                if payload.finishedAt != nil || !(hasProgress || opensReadWithoutProgress) { return }
+                guard found.statusId == ReadLifecyclePlanner.currentlyReadingStatusId else {
+                    throw MutationError.unresolved("open read for book \(bookId)")
+                }
+                let userBookId = try await resolveUserBookId(payload, service: service)
+                let opened = HardcoverReadInput(
+                    editionId: payload.editionId ?? library.anyBook(withID: bookId)?.editionId,
+                    startedAt: payload.startedAt ?? HardcoverDateFormat.string(from: .now),
+                    progressPages: payload.progressPages,
+                    progressSeconds: payload.progressSeconds
+                )
+                let newId = try await service.insertUserBookRead(userBookId: userBookId, read: opened)
+                try ensureCurrent()
+                library.applyOpenReadAdopted(bookId: bookId, readId: newId)
+                return
+            }
+        }
+        guard let readId else { return }
+        try await service.updateUserBookRead(id: readId, read: HardcoverReadInput(
+            editionId: payload.editionId,
+            startedAt: payload.startedAt,
+            finishedAt: payload.finishedAt,
+            progressPages: payload.progressPages,
+            progressSeconds: payload.progressSeconds
+        ))
+        try ensureCurrent()
+        if payload.finishedAt != nil {
+            library.applyOpenReadClosed(bookId: bookId)
         }
     }
 

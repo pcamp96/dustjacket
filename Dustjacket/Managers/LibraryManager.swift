@@ -62,6 +62,9 @@ final class LibraryManager: ObservableObject {
     /// return them for a few seconds, so reloads and the queue's server checks must not adopt them.
     private var recentlyDeletedUserBookIds: [Int: Date] = [:]
     private var recentlyDeletedReadIds: [Int: Date] = [:]
+    /// Open reads Hardcover finished moments ago (the book became Read). A lagging read can still list them as
+    /// open, so a re-read must not adopt one as its new read.
+    private var recentlyClosedReadIds: [Int: Date] = [:]
     private var recentlyRemovedListRowIds: [Int: Date] = [:]
     /// How long synced detail writes are kept for the detail screen (see `SyncedDetailWrite`).
     static let detailWriteRetention: TimeInterval = 600
@@ -93,6 +96,7 @@ final class LibraryManager: ObservableObject {
         recentlySynced = [:]
         recentlyDeletedUserBookIds = [:]
         recentlyDeletedReadIds = [:]
+        recentlyClosedReadIds = [:]
         recentlyRemovedListRowIds = [:]
         syncedDetailWrites = [:]
         recentListAdds = [:]
@@ -246,7 +250,8 @@ final class LibraryManager: ObservableObject {
                 queue.pendingPayloads(type: "update_user_book", bookId: bookId).contains { $0.editionId != nil }
             }
         ).union(settling)
-        let pendingReads = queue.pendingBookIds(ofTypes: MutationQueue.readTypes).union(settling)
+        // Read writes, and status changes that make Hardcover open or finish a read.
+        let pendingReads = queue.bookIdsWithPendingReadWrites().union(settling)
         // A book being removed stays hidden while its delete is queued, unless it was added again after.
         let pendingDeletes = queue.bookIdsPendingRemoval()
         var seenBookIds = Set<Int>()
@@ -287,8 +292,8 @@ final class LibraryManager: ObservableObject {
         let localOnly = books.filter { !serverIds.contains($0.id) && queuedAdds.contains($0.id) && !pendingDeletes.contains($0.id) }
         books = serverBooks + localOnly
 
-        // Read state comes from the server where nothing is queued for the book.
-        for book in books where !MutationQueue.shared.hasPendingReadMutations(bookId: book.id) {
+        // Read state comes from the server where nothing is queued for the book and no write settles.
+        for book in books where !pendingReads.contains(book.id) {
             optimisticallyOpenedReads.remove(book.id)
             optimisticallyClosedReads.remove(book.id)
         }
@@ -632,6 +637,13 @@ final class LibraryManager: ObservableObject {
         recentlyDeletedReadIds[readId].map { now.timeIntervalSince($0) < Self.settleWindow } ?? false
     }
 
+    /// False for a read this session deleted or saw finished moments ago. Hardcover's reads may still list it
+    /// as open, so the queue never adopts it as the open read.
+    func isUsableOpenRead(_ readId: Int, now: Date = .now) -> Bool {
+        if wasRecentlyDeleted(readId: readId, now: now) { return false }
+        return !(recentlyClosedReadIds[readId].map { now.timeIntervalSince($0) < Self.settleWindow } ?? false)
+    }
+
     /// True when this session removed the Owned-list or wishlist row moments ago.
     func wasRecentlyRemoved(listBookId: Int, now: Date = .now) -> Bool {
         recentlyRemovedListRowIds[listBookId].map { now.timeIntervalSince($0) < Self.settleWindow } ?? false
@@ -666,6 +678,7 @@ final class LibraryManager: ObservableObject {
         recentlySynced = recentlySynced.filter { now.timeIntervalSince($0.value) < window }
         recentlyDeletedUserBookIds = recentlyDeletedUserBookIds.filter { now.timeIntervalSince($0.value) < window }
         recentlyDeletedReadIds = recentlyDeletedReadIds.filter { now.timeIntervalSince($0.value) < window }
+        recentlyClosedReadIds = recentlyClosedReadIds.filter { now.timeIntervalSince($0.value) < window }
         recentlyRemovedListRowIds = recentlyRemovedListRowIds.filter { now.timeIntervalSince($0.value) < window }
         recentListAdds = recentListAdds.filter { now.timeIntervalSince($0.value) < window }
         recentListRemovals = recentListRemovals.filter { now.timeIntervalSince($0.value) < window }
@@ -704,11 +717,11 @@ final class LibraryManager: ObservableObject {
         books.removeAll { $0.id == bookId }
     }
 
-    /// Stores the id of a read that was just inserted. Finished reads leave no open read.
-    func applyReadInserted(bookId: Int, readId: Int, isOpen: Bool) {
+    /// Stores the id of the open read: the one Hardcover opened when the book became Currently Reading, or
+    /// one the queue opened. Queued progress updates target it.
+    func applyOpenReadAdopted(bookId: Int, readId: Int) {
         writeBackStamp += 1
         optimisticallyOpenedReads.remove(bookId)
-        guard isOpen else { return }
         setBook(bookId) { $0 = $0.with(openReadId: .some(readId)) }
     }
 
@@ -733,6 +746,9 @@ final class LibraryManager: ObservableObject {
     /// Clears the open read after it is finished on the server.
     func applyOpenReadClosed(bookId: Int) {
         writeBackStamp += 1
+        if let readId = openReadId(for: bookId) {
+            recentlyClosedReadIds[readId] = .now
+        }
         optimisticallyClosedReads.remove(bookId)
         setBook(bookId) { $0 = $0.with(openReadId: .some(nil)) }
     }

@@ -132,8 +132,7 @@ struct ReadHistoryView: View {
                 let statusId = suggestion == .markRead
                     ? ReadLifecyclePlanner.readStatusId
                     : ReadLifecyclePlanner.currentlyReadingStatusId
-                SyncManager.shared.enqueueSetStatus(bookId: book.id, statusId: statusId, editionId: currentBook.editionId)
-                libraryManager.upsertBook(currentBook.with(statusId: .some(statusId)))
+                ReadingProgressManager.shared.setStatus(book: currentBook, statusId: statusId)
             }
             Button("Keep Current Status", role: .cancel) {}
         } message: { suggestion in
@@ -167,7 +166,11 @@ struct ReadHistoryView: View {
         let finished = formatted(read.finished_at)
         switch (started, finished) {
         case let (start?, end?): return "\(start) to \(end)"
-        case let (start?, nil): return "Started \(start), in progress"
+        case let (start?, nil):
+            // Did Not Finish leaves the read open on Hardcover. It is not finished, and not in progress either.
+            return currentBook.statusId == ReadingStatus.didNotFinish.rawValue
+                ? "Started \(start), not finished"
+                : "Started \(start), in progress"
         case let (nil, end?): return "Finished \(end)"
         case (nil, nil): return "No dates recorded"
         }

@@ -194,14 +194,18 @@ final class MutationQueueTests: XCTestCase {
         XCTAssertEqual(LibraryManager.shared.userBookId(for: 3), 321)
     }
 
-    func testOpenReadOnTheServerIsReusedInsteadOfOpeningASecond() async throws {
+    func testALegacyOpenReadInsertReusesTheServerReadInsteadOfOpeningASecond() async throws {
         let service = TestHardcoverService()
         service.insertUserBookResult = makeUserBook(id: 555, bookId: 3)
         service.userBookDetailResult = makeUserBook(id: 555, bookId: 3, reads: [makeRead(id: 808, finished: nil)])
-        _ = try configured(service)
+        let context = try configured(service)
         LibraryManager.shared.addBookOptimistically(Book(from: makeBookModel(id: 3)).with(userBookId: .some(555)))
 
-        SyncManager.shared.enqueueInsertUserBookRead(bookId: 3, startedAt: "2026-10-01", progressPages: 12)
+        // Queued by an older build, which opened reads itself.
+        context.insert(PendingMutation(mutationType: "insert_user_book_read", payload: try JSONEncoder().encode(
+            MutationPayload(bookId: 3, progressPages: 12, startedAt: "2026-10-01")
+        )))
+        try context.save()
         await MutationQueue.shared.processQueue()
 
         XCTAssertTrue(service.insertReadCalls.isEmpty)
@@ -284,18 +288,20 @@ final class MutationQueueTests: XCTestCase {
         XCTAssertEqual(service.updateUserBookCalls.first?.rating, 4)
     }
 
-    func testReadInsertWritesBackReadIdForLaterUpdates() async throws {
+    func testTheReadHardcoverOpensIsWrittenBackForLaterUpdates() async throws {
         let service = TestHardcoverService()
         service.insertUserBookResult = makeUserBook(id: 555, bookId: 3)
-        service.insertReadResult = 808
+        // Not on Hardcover before the insert; afterwards it lists the read Hardcover opened.
+        service.userBookDetailSequence = [nil]
+        service.userBookDetailResult = makeUserBook(id: 555, bookId: 3, reads: [makeRead(id: 808, finished: nil)])
         _ = try configured(service)
 
         SyncManager.shared.enqueueSetStatus(bookId: 3, statusId: 2, editionId: nil)
-        SyncManager.shared.enqueueInsertUserBookRead(bookId: 3, startedAt: "2026-10-01")
         SyncManager.shared.enqueueUpdateUserBookRead(bookId: 3, progressPages: 40)
         await MutationQueue.shared.processQueue()
 
-        XCTAssertEqual(service.insertReadCalls.first?.userBookId, 555)
+        XCTAssertTrue(service.insertReadCalls.isEmpty)
+        XCTAssertEqual(LibraryManager.shared.openReadId(for: 3), 808)
         XCTAssertEqual(service.updateReadCalls.first?.id, 808)
         XCTAssertEqual(service.updateReadCalls.first?.read.progressPages, 40)
     }

@@ -55,6 +55,7 @@ final class SyncManager: ObservableObject {
     // MARK: - Library (user_books)
 
     /// Sets a book's status. Inserts the library entry when it does not exist yet, otherwise updates it.
+    /// Hardcover opens or finishes the book's read itself; use `ReadingProgressManager` so the local reads match.
     func enqueueSetStatus(bookId: Int, statusId: Int, editionId: Int? = nil) {
         let hasUserBook = LibraryManager.shared.userBookId(for: bookId) != nil
         let insertQueued = MutationQueue.shared.hasPending(type: "insert_user_book") { $0.bookId == bookId }
@@ -160,30 +161,11 @@ final class SyncManager: ObservableObject {
         }
     }
 
-    func enqueueInsertUserBookRead(
-        bookId: Int,
-        editionId: Int? = nil,
-        startedAt: String? = nil,
-        finishedAt: String? = nil,
-        progressPages: Int? = nil,
-        progressSeconds: Int? = nil
-    ) {
-        enqueue("insert_user_book_read", MutationPayload(
-            bookId: bookId,
-            editionId: editionId,
-            progressPages: progressPages,
-            progressSeconds: progressSeconds,
-            startedAt: startedAt,
-            finishedAt: finishedAt
-        ))
-    }
-
-    /// Updates the open read. Consecutive updates for one book are merged by the queue.
+    /// Progress (or the reading edition) on the open read. Hardcover opens the read when the book becomes
+    /// Currently Reading; the queue finds it when this runs. Consecutive updates for one book are merged.
     func enqueueUpdateUserBookRead(
         bookId: Int,
         editionId: Int? = nil,
-        startedAt: String? = nil,
-        finishedAt: String? = nil,
         progressPages: Int? = nil,
         progressSeconds: Int? = nil
     ) {
@@ -191,9 +173,7 @@ final class SyncManager: ObservableObject {
             bookId: bookId,
             editionId: editionId,
             progressPages: progressPages,
-            progressSeconds: progressSeconds,
-            startedAt: startedAt,
-            finishedAt: finishedAt
+            progressSeconds: progressSeconds
         ))
     }
 

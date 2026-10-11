@@ -2,30 +2,35 @@ import Foundation
 
 /// Applies the reading lifecycle to a book. `ReadLifecyclePlanner` decides the steps. This type queues
 /// each step and updates the local state straight away, so the UI does not wait for the network.
+///
+/// Hardcover opens, finishes and reopens reads itself when the status changes, so the local state mirrors
+/// what the server will do (`ReadLifecyclePlanner.serverReadEffect`) and the queue adopts the server's read.
 @MainActor
 final class ReadingProgressManager {
     static let shared = ReadingProgressManager()
 
     private init() {}
 
-    /// Starts reading: status becomes Currently Reading, and a read opens if none is open.
+    /// Starts reading: status becomes Currently Reading. Hardcover opens a read if none is open.
     func start(book: Book) {
-        let state = lifecycleState(for: book)
-        apply(ReadLifecyclePlanner.start(state: state, today: today()), book: book)
+        apply(ReadLifecyclePlanner.start(state: lifecycleState(for: book)), book: book)
     }
 
     /// Records progress on the open read. Percentages are converted to pages (or seconds for audiobooks).
     /// Throws `ReadLifecycleError.unknownTotal` when a percentage cannot be converted.
     func updateProgress(book: Book, update: ReadProgressUpdate) throws {
-        let state = lifecycleState(for: book)
-        let plan = try ReadLifecyclePlanner.updateProgress(update, state: state, today: today())
+        let plan = try ReadLifecyclePlanner.updateProgress(update, state: lifecycleState(for: book))
         apply(plan, book: book)
     }
 
-    /// Finishes the book: sets finished_at on the open read (or records a finished read), then status Read.
+    /// Finishes the book: status becomes Read. Hardcover finishes the open read with the full page count.
     func finish(book: Book) {
-        let state = lifecycleState(for: book)
-        apply(ReadLifecyclePlanner.finish(state: state, today: today()), book: book)
+        apply(ReadLifecyclePlanner.finish(state: lifecycleState(for: book)), book: book)
+    }
+
+    /// Sets any status through the same path, so the local reads mirror what Hardcover does.
+    func setStatus(book: Book, statusId: Int) {
+        apply([.setStatus(statusId)], book: book)
     }
 
     /// The facts the planner needs, using the library's latest copy of the book.
@@ -34,7 +39,6 @@ final class ReadingProgressManager {
         return ReadLifecycleState(
             statusId: current.statusId,
             hasOpenRead: LibraryManager.shared.hasOpenRead(bookId: book.id),
-            editionId: current.editionId,
             pageCount: current.effectivePageCount,
             audioSeconds: current.editionAudioSeconds,
             isAudiobook: current.isAudiobook
@@ -49,53 +53,46 @@ final class ReadingProgressManager {
             switch step {
             case .setStatus(let statusId):
                 let current = library.anyBook(withID: bookId) ?? book
+                let effect = ReadLifecyclePlanner.serverReadEffect(
+                    from: current.statusId,
+                    to: statusId,
+                    hasOpenRead: library.hasOpenRead(bookId: bookId)
+                )
                 SyncManager.shared.enqueueSetStatus(bookId: bookId, statusId: statusId, editionId: current.editionId)
                 library.upsertBook(current.with(statusId: .some(statusId)))
-
-            case .insertRead(let editionId, let startedAt, let finishedAt, let pages, let seconds):
-                SyncManager.shared.enqueueInsertUserBookRead(
-                    bookId: bookId,
-                    editionId: editionId,
-                    startedAt: startedAt,
-                    finishedAt: finishedAt,
-                    progressPages: pages,
-                    progressSeconds: seconds
-                )
-                if finishedAt == nil {
+                switch effect {
+                case .none:
+                    break
+                case .opensRead:
                     library.markReadOpenedLocally(bookId: bookId)
-                    // A new read starts from its own progress (often none), not the previous read's.
-                    library.updateBookProgressOptimistically(bookId: bookId, currentProgress: pages, progressSeconds: seconds)
-                } else {
+                    // A new read starts with no progress, not the previous read's.
+                    library.updateBookProgressOptimistically(bookId: bookId)
+                case .finishesOpenRead:
                     library.markReadClosedLocally(bookId: bookId)
-                    reflectProgress(bookId: bookId, pages: pages, seconds: seconds)
+                    // Hardcover sets the finished read's progress to the full page count.
+                    if let pages = current.effectivePageCount, pages > 0 {
+                        library.updateBookProgressOptimistically(
+                            bookId: bookId,
+                            currentProgress: pages,
+                            progressSeconds: current.progressSeconds
+                        )
+                    }
                 }
 
-            case .updateOpenRead(let startedAt, let finishedAt, let pages, let seconds):
+            case .updateOpenRead(let pages, let seconds):
                 SyncManager.shared.enqueueUpdateUserBookRead(
                     bookId: bookId,
-                    startedAt: startedAt,
-                    finishedAt: finishedAt,
                     progressPages: pages,
                     progressSeconds: seconds
                 )
-                if finishedAt != nil {
-                    library.markReadClosedLocally(bookId: bookId)
+                if pages != nil || seconds != nil {
+                    library.updateBookProgressOptimistically(
+                        bookId: bookId,
+                        currentProgress: pages,
+                        progressSeconds: seconds
+                    )
                 }
-                reflectProgress(bookId: bookId, pages: pages, seconds: seconds)
             }
         }
-    }
-
-    private func reflectProgress(bookId: Int, pages: Int?, seconds: Int?) {
-        guard pages != nil || seconds != nil else { return }
-        LibraryManager.shared.updateBookProgressOptimistically(
-            bookId: bookId,
-            currentProgress: pages,
-            progressSeconds: seconds
-        )
-    }
-
-    private func today() -> String {
-        HardcoverDateFormat.string(from: .now)
     }
 }

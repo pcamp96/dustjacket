@@ -264,18 +264,40 @@ final class OfflineQueueTests: XCTestCase {
 
     // MARK: - Reads
 
-    func testFinishingWhenTheServerHasAnOpenReadClosesItInsteadOfAddingOne() async throws {
+    func testALegacyFinishedReadInsertSendsNothing() async throws {
+        // Older builds queued a finished read after the Read status. Hardcover finishes the read itself
+        // when the status changes, so the row has nothing left to do.
         let service = TestHardcoverService()
-        service.userBookDetailResult = makeUserBook(id: 5, bookId: 3, reads: [makeRead(id: 808, finished: nil)])
-        _ = try configured(service)
-        LibraryManager.shared.addBookOptimistically(libraryBook(id: 3, userBookId: 5))
+        service.userBookDetailResult = makeUserBook(id: 5, bookId: 3, reads: [makeRead(id: 808, finished: "2026-10-10")], status: 3)
+        let context = try configured(service)
+        LibraryManager.shared.addBookOptimistically(libraryBook(id: 3, userBookId: 5, status: 3))
 
-        SyncManager.shared.enqueueInsertUserBookRead(bookId: 3, finishedAt: "2026-10-10")
+        context.insert(PendingMutation(mutationType: "insert_user_book_read", payload: try JSONEncoder().encode(
+            MutationPayload(bookId: 3, finishedAt: "2026-10-10")
+        )))
+        try context.save()
         await MutationQueue.shared.processQueue()
 
         XCTAssertTrue(service.insertReadCalls.isEmpty)
-        XCTAssertEqual(service.updateReadCalls.first?.id, 808)
-        XCTAssertEqual(service.updateReadCalls.first?.read.finishedAt, "2026-10-10")
+        XCTAssertTrue(service.updateReadCalls.isEmpty)
+        XCTAssertTrue(try persisted(context).isEmpty)
+    }
+
+    func testALegacyFinishUpdateWithNoOpenReadLeftSendsNothing() async throws {
+        let service = TestHardcoverService()
+        service.userBookDetailResult = makeUserBook(id: 5, bookId: 3, reads: [makeRead(id: 808, finished: "2026-10-10")], status: 3)
+        let context = try configured(service)
+        LibraryManager.shared.addBookOptimistically(libraryBook(id: 3, userBookId: 5, status: 3))
+
+        context.insert(PendingMutation(mutationType: "update_user_book_read", payload: try JSONEncoder().encode(
+            MutationPayload(bookId: 3, finishedAt: "2026-10-10")
+        )))
+        try context.save()
+        await MutationQueue.shared.processQueue()
+
+        XCTAssertTrue(service.insertReadCalls.isEmpty)
+        XCTAssertTrue(service.updateReadCalls.isEmpty)
+        XCTAssertTrue(try persisted(context).isEmpty)
     }
 
     func testAQueuedOpenReadIsStillKnownAfterARelaunch() throws {
@@ -293,8 +315,10 @@ final class OfflineQueueTests: XCTestCase {
 
         ReadingProgressManager.shared.finish(book: book)
         let readWrites = MutationQueue.shared.pendingReadWrites(bookId: 3)
-        XCTAssertEqual(readWrites.map(\.type), ["insert_user_book_read", "update_user_book_read"],
-                       "Finishing closes the queued read rather than adding a second, finished one")
+        XCTAssertEqual(readWrites.map(\.type), ["update_user_book", "update_user_book"],
+                       "Only status changes: Hardcover opens and finishes the read itself")
+        XCTAssertEqual(readWrites.map(\.payload.statusId), [2, 3])
+        XCTAssertFalse(MutationQueue.shared.hasPending(type: "insert_user_book_read"))
         XCTAssertFalse(LibraryManager.shared.hasOpenRead(bookId: 3))
     }
 

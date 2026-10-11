@@ -28,7 +28,7 @@
 
 - **Your collection, by edition.** Owned copies are stored as Hardcover owned editions, so a book can have a hardback and an ebook owned at once. Each copy shows its format, publisher, year and page count where Hardcover has them.
 - **A wishlist of specific editions.** Want a book, or a particular edition of it. Wanted editions live in a private Hardcover list named "Dustjacket Wishlist".
-- **Reading progress that follows the book.** Starting a book opens a read. Progress updates that open read and never adds another. Finishing sets the finish date. Re-reading after finishing starts a new read. Percentages convert to pages, or to listening time for audiobooks.
+- **Reading progress that follows the book.** Starting a book makes Hardcover open a read, and the app records progress on that read and never adds another. Finishing marks the book Read, and Hardcover sets the finish date. Re-reading after finishing starts a new read. Percentages convert to pages, or to listening time for audiobooks.
 - **Scanning.** Scan a barcode or a printed ISBN to find a book's edition, then mark it owned or wanted. Batch mode adds several copies in one pass, with undo for each.
 - **Browsing.** Home (currently reading, paused, recently added, want to read, goals), a Library with Owned, Wishlist and All segments, status, format and series filters, search and sorting, series views with owned, read and missing volumes, and a You tab with stats, goals, your lists and activity.
 - **Offline writes.** Changes are saved on the device first and sent to Hardcover when you are back online. Failed changes stay visible in Sync with Retry and Discard.

@@ -4,7 +4,8 @@ import Foundation
 /// Each action goes through the managers, so it updates the UI at once and is queued when offline.
 @MainActor
 enum BookActions {
-    /// Sets a status. Starting and finishing go through the reading lifecycle so reads stay consistent.
+    /// Sets a status through the reading lifecycle. Hardcover opens, finishes or keeps the book's read
+    /// itself when the status changes, and the lifecycle mirrors that locally.
     static func setStatus(_ book: Book, to status: ReadingStatus) {
         switch status {
         case .currentlyReading:
@@ -12,8 +13,7 @@ enum BookActions {
         case .read:
             ReadingProgressManager.shared.finish(book: book)
         default:
-            SyncManager.shared.enqueueSetStatus(bookId: book.id, statusId: status.rawValue, editionId: book.editionId)
-            LibraryManager.shared.upsertBook(book.with(statusId: .some(status.rawValue)))
+            ReadingProgressManager.shared.setStatus(book: book, statusId: status.rawValue)
         }
     }
 

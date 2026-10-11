@@ -123,9 +123,12 @@ final class TestHardcoverService: HardcoverServiceProtocol, @unchecked Sendable 
     var fetchUserBookDetailCalls: [Int] = []
     /// Makes detail reads fail, as when the device is offline.
     var fetchUserBookDetailError: Error?
+    /// Detail results returned once each, in order, before the fixed results. Simulates Hardcover's read lag.
+    var userBookDetailSequence: [HardcoverUserBook?] = []
     func fetchUserBookDetail(bookId: Int) async throws -> HardcoverUserBook? {
         fetchUserBookDetailCalls.append(bookId)
         if let fetchUserBookDetailError { throw fetchUserBookDetailError }
+        if !userBookDetailSequence.isEmpty { return userBookDetailSequence.removeFirst() }
         return userBookDetailByBookId[bookId] ?? userBookDetailResult
     }
 
@@ -357,6 +360,8 @@ func resetSharedState() {
     MutationQueue.shared.resetState(clearConfiguration: true)
     // Tests decide connectivity themselves rather than depending on the simulator's network.
     MutationQueue.shared.connectivityCheck = { true }
+    // Hardcover's read lag is simulated by the scripted service, so the look-ups for its read do not wait.
+    MutationQueue.shared.openReadLookupDelays = [0, 0]
     SyncManager.shared.resetState()
     DJListMigrationManager.shared.reset()
     GoalManager.shared.resetState(clearConfiguration: true)
@@ -393,11 +398,12 @@ func makeUserBook(
     id: Int = 1,
     bookId: Int = 1,
     title: String = "Book",
-    reads: [HardcoverUserBookRead]? = nil
+    reads: [HardcoverUserBookRead]? = nil,
+    status: Int = 2
 ) -> HardcoverUserBook {
     HardcoverUserBook(
         id: id,
-        status_id: 2,
+        status_id: status,
         rating: nil,
         created_at: nil,
         edition_id: nil,

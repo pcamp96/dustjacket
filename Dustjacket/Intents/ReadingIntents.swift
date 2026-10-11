@@ -1,7 +1,8 @@
 import AppIntents
 import Foundation
 
-/// Records how many pages the user has read. Updates the open read, or starts one, through the reading lifecycle.
+/// Records how many pages the user has read, through the reading lifecycle: the book becomes Currently Reading
+/// if needed (Hardcover opens the read) and the progress goes to the open read.
 struct UpdateProgressIntent: AppIntent {
     static let title: LocalizedStringResource = "Update Reading Progress"
     static let description = IntentDescription("Records the page you have reached in a book in your Dustjacket library.")
@@ -29,7 +30,7 @@ struct UpdateProgressIntent: AppIntent {
     }
 }
 
-/// Marks a library book as finished, which sets finished_at on the open read and status Read.
+/// Marks a library book as finished: status Read only. Hardcover finishes the open read itself.
 struct MarkAsFinishedIntent: AppIntent {
     static let title: LocalizedStringResource = "Mark Book as Finished"
     static let description = IntentDescription("Marks a book in your Dustjacket library as finished today.")

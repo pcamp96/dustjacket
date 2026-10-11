@@ -10,19 +10,23 @@ enum ReadProgressUpdate: Equatable, Sendable {
 /// The facts the lifecycle needs about one book at the moment the user acts.
 struct ReadLifecycleState: Equatable, Sendable {
     var statusId: Int?
-    /// True when an unfinished read exists, or one is queued.
+    /// True when an unfinished read exists, or one is expected once queued writes sync.
     var hasOpenRead: Bool
-    var editionId: Int?
     var pageCount: Int?
     var audioSeconds: Int?
     var isAudiobook: Bool
 }
 
 /// One change to make. The executor resolves the user_book and open-read ids at run time.
+///
+/// Hardcover manages reads itself when the status changes (docs/LIVE_RESULTS.md, "Hardcover manages reads
+/// itself"): Currently Reading opens a read (or reuses the open one), Read finishes the open read with the
+/// full page count, and Paused or Did Not Finish leave it open. So the lifecycle only ever sends the status
+/// and progress on the open read. It never inserts a read and never writes `finished_at`.
 enum ReadMutation: Equatable, Sendable {
     case setStatus(Int)
-    case insertRead(editionId: Int?, startedAt: String?, finishedAt: String?, progressPages: Int?, progressSeconds: Int?)
-    case updateOpenRead(startedAt: String?, finishedAt: String?, progressPages: Int?, progressSeconds: Int?)
+    /// Progress on the open read. The queue adopts the read Hardcover opened when the status changed.
+    case updateOpenRead(progressPages: Int?, progressSeconds: Int?)
 }
 
 enum ReadLifecycleError: Error, Equatable, Sendable {
@@ -30,59 +34,58 @@ enum ReadLifecycleError: Error, Equatable, Sendable {
     case unknownTotal
 }
 
-/// Pure rules for the reading lifecycle. Every plan puts the status change first, so a user_book exists
-/// before any read is written against it.
+/// Pure rules for the reading lifecycle. Every plan puts the status change first, so Hardcover has opened
+/// the read before any progress is written to it.
 ///
-/// - start: status becomes Currently Reading, and a read opens if none is open (a re-read after finishing opens a new one).
-/// - progress: updates the open read. It never inserts a second read while one is open.
-/// - finish: sets finished_at on the open read (or records a finished read if none was open), then status Read.
+/// - start: status becomes Currently Reading. Hardcover opens a read (a new one after finishing).
+/// - progress: updates the open read, setting Currently Reading first when needed.
+/// - finish: status becomes Read. Hardcover finishes the open read.
 enum ReadLifecyclePlanner {
     static let wantToReadStatusId = 1
     static let currentlyReadingStatusId = 2
     static let readStatusId = 3
 
-    static func start(state: ReadLifecycleState, today: String) -> [ReadMutation] {
-        var plan: [ReadMutation] = []
-        if state.statusId != currentlyReadingStatusId {
-            plan.append(.setStatus(currentlyReadingStatusId))
-        }
-        if !state.hasOpenRead {
-            plan.append(.insertRead(editionId: state.editionId, startedAt: today, finishedAt: nil, progressPages: nil, progressSeconds: nil))
-        }
-        return plan
+    static func start(state: ReadLifecycleState) -> [ReadMutation] {
+        state.statusId == currentlyReadingStatusId ? [] : [.setStatus(currentlyReadingStatusId)]
     }
 
-    static func updateProgress(_ update: ReadProgressUpdate, state: ReadLifecycleState, today: String) throws -> [ReadMutation] {
+    static func updateProgress(_ update: ReadProgressUpdate, state: ReadLifecycleState) throws -> [ReadMutation] {
         let fields = try progressFields(for: update, state: state)
         var plan: [ReadMutation] = []
         if state.statusId != currentlyReadingStatusId {
             plan.append(.setStatus(currentlyReadingStatusId))
         }
-        if state.hasOpenRead {
-            plan.append(.updateOpenRead(startedAt: nil, finishedAt: nil, progressPages: fields.pages, progressSeconds: fields.seconds))
-        } else {
-            plan.append(.insertRead(editionId: state.editionId, startedAt: today, finishedAt: nil, progressPages: fields.pages, progressSeconds: fields.seconds))
-        }
+        plan.append(.updateOpenRead(progressPages: fields.pages, progressSeconds: fields.seconds))
         return plan
     }
 
-    static func finish(state: ReadLifecycleState, today: String) -> [ReadMutation] {
-        // Already marked Read with nothing open: there is no read to close, and recording one would
-        // fabricate a finished read (inflating the counts and the stats).
-        if state.statusId == readStatusId && !state.hasOpenRead {
-            return []
+    /// Already Read: nothing to send. Repeated "Read" taps must not touch the reads (Hardcover would not
+    /// finish anything either, since the status does not change).
+    static func finish(state: ReadLifecycleState) -> [ReadMutation] {
+        state.statusId == readStatusId ? [] : [.setStatus(readStatusId)]
+    }
+
+    /// What Hardcover does to the reads when the status changes from `from` to `to`, mirrored locally so the
+    /// screen matches the server before the queue runs.
+    enum ServerReadEffect: Equatable, Sendable {
+        case none
+        /// A new open read, with no progress yet.
+        case opensRead
+        /// The open read is finished, with progress set to the full page count.
+        case finishesOpenRead
+    }
+
+    static func serverReadEffect(from: Int?, to: Int, hasOpenRead: Bool) -> ServerReadEffect {
+        guard from != to else { return .none }
+        switch to {
+        case currentlyReadingStatusId:
+            // Paused, Did Not Finish (or any status that left the read open) resume the same read.
+            return hasOpenRead ? .none : .opensRead
+        case readStatusId:
+            return hasOpenRead ? .finishesOpenRead : .none
+        default:
+            return .none
         }
-        var plan: [ReadMutation] = []
-        if state.statusId != readStatusId {
-            plan.append(.setStatus(readStatusId))
-        }
-        if state.hasOpenRead {
-            plan.append(.updateOpenRead(startedAt: nil, finishedAt: today, progressPages: nil, progressSeconds: nil))
-        } else {
-            // The start date is unknown (for example, a book read before it was added), so none is invented.
-            plan.append(.insertRead(editionId: state.editionId, startedAt: nil, finishedAt: today, progressPages: nil, progressSeconds: nil))
-        }
-        return plan
     }
 
     /// Converts a user-entered value into the unit Hardcover stores: pages for print and ebooks, seconds for audiobooks.

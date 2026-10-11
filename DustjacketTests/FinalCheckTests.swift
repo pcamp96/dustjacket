@@ -207,11 +207,13 @@ final class FinalCheckTests: XCTestCase {
         LibraryManager.shared.addBookOptimistically(newBook(id: 3, status: 2).with(userBookId: .some(5), openReadId: .some(7)))
 
         SyncManager.shared.enqueueDeleteRead(bookId: 3, readId: 7)
-        SyncManager.shared.enqueueInsertUserBookRead(bookId: 3, startedAt: "2026-10-10")
+        SyncManager.shared.enqueueUpdateUserBookRead(bookId: 3, progressPages: 10)
         await MutationQueue.shared.processQueue()
 
         XCTAssertEqual(service.deleteReadCalls, [7])
-        XCTAssertEqual(service.insertReadCalls.count, 1, "A new read is inserted")
+        XCTAssertTrue(service.updateReadCalls.isEmpty, "The deleted read is never updated")
+        XCTAssertEqual(service.insertReadCalls.count, 1, "The book is still Currently Reading, so a read is opened")
+        XCTAssertEqual(service.insertReadCalls.first?.read.progressPages, 10)
         XCTAssertEqual(LibraryManager.shared.openReadId(for: 3), 8)
     }
 
@@ -222,7 +224,7 @@ final class FinalCheckTests: XCTestCase {
         _ = try configured(service)
         LibraryManager.shared.addBookOptimistically(newBook(id: 3, status: 2).with(userBookId: .some(5)))
 
-        SyncManager.shared.enqueueInsertUserBookRead(bookId: 3, startedAt: "2026-10-10")
+        SyncManager.shared.enqueueUpdateUserBookRead(bookId: 3, progressPages: 10)
         await MutationQueue.shared.processQueue()
         XCTAssertEqual(service.insertReadCalls.count, 1)
 

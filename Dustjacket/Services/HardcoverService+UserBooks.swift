@@ -58,6 +58,13 @@ extension HardcoverService {
     // MARK: Library mutations
 
     func insertUserBook(bookId: Int, statusId: Int, editionId: Int? = nil) async throws -> HardcoverUserBook {
+        try await insertUserBook(bookId: bookId, statusId: statusId, editionId: editionId, privacySettingId: nil)
+    }
+
+    /// Adds a library entry. `privacySettingId` (1 Public, 2 Followers, 3 Private) sets its visibility from
+    /// the start (`UserBookCreateInput.privacy_setting_id`); nil keeps the account default. With status 2,
+    /// Hardcover also opens a read for the entry.
+    func insertUserBook(bookId: Int, statusId: Int, editionId: Int?, privacySettingId: Int?) async throws -> HardcoverUserBook {
         let query = """
         mutation InsertUserBook($object: UserBookCreateInput!) {
             insert_user_book(object: $object) {
@@ -72,6 +79,9 @@ extension HardcoverService {
         var object: [String: Any] = ["book_id": bookId, "status_id": statusId]
         if let editionId {
             object["edition_id"] = editionId
+        }
+        if let privacySettingId {
+            object["privacy_setting_id"] = privacySettingId
         }
         let response: HardcoverUserBookMutationResponse = try await client.execute(
             query: query,
