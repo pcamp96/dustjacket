@@ -162,7 +162,6 @@ struct HardcoverUserBook: Codable, Sendable {
     var review_has_spoilers: Bool? = nil
     var review_slate: HardcoverJSONValue? = nil
     var reviewed_at: String? = nil
-    var reading_format_id: Int? = nil
     var read_count: Int? = nil
     var first_started_reading_date: String? = nil
     var last_read_date: String? = nil

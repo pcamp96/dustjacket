@@ -27,13 +27,26 @@ final class WritePathTests: XCTestCase {
         } catch {}
     }
 
-    func testDeleteGoalUsesDeleteGoalsByPk() async throws {
-        // The schema has only `delete_goals_by_pk(id:)` and `delete_goals(where:)`.
-        let client = RecordingGraphQLClient(nextResult: Optional<HardcoverOptionalIDResponse>.none as Any)
+    func testDeleteGoalUsesLiveDeleteGoal() async throws {
+        // Live introspection (2026-10-10): `delete_goal(id:)` exists; `delete_goals_by_pk` does not.
+        let client = RecordingGraphQLClient(nextResult: Optional<HardcoverMutationResponse>.none as Any)
         try await HardcoverService(client: client).deleteGoal(id: 9)
 
-        XCTAssertEqual(client.lastResponseKeyPath, "delete_goals_by_pk")
-        XCTAssertTrue(client.lastQuery?.contains("delete_goals_by_pk(id: $id)") == true)
+        XCTAssertEqual(client.lastResponseKeyPath, "delete_goal")
+        XCTAssertTrue(client.lastQuery?.contains("delete_goal(id: $id)") == true)
+        XCTAssertFalse(client.lastQuery?.contains("delete_goals_by_pk") == true)
+    }
+
+    func testDeleteGoalSurfacesErrors() async {
+        let client = RecordingGraphQLClient(nextResult: Optional(HardcoverMutationResponse(id: nil, errors: ["Not yours"])) as Any)
+        do {
+            try await HardcoverService(client: client).deleteGoal(id: 9)
+            XCTFail("Expected an error")
+        } catch GraphQLClientError.graphQLErrors(let messages) {
+            XCTAssertEqual(messages, ["Not yours"])
+        } catch {
+            XCTFail("Unexpected \(error)")
+        }
     }
 
     func testInsertGoalWithoutAnIdThrows() async {

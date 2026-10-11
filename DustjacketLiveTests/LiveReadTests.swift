@@ -48,6 +48,69 @@ final class LiveReadTests: LiveTestCase {
         record("Library", "user_books \(all.count), with an open read \(withOpenRead), editions with empty edition_format \(editionFormatEmpty)")
     }
 
+    /// The combined first-page load (library, Owned list and wishlist under one `me`, one rate-limit token)
+    /// returns the same rows as the three separate paged loads.
+    func testLibrarySnapshotMatchesSeparateLoads() async throws {
+        let snapshot = try await service.fetchLibrarySnapshot(pageSize: HardcoverPagination.defaultPageSize)
+        let userBooks = try await service.fetchAllUserBooks(pageSize: HardcoverPagination.defaultPageSize)
+        let owned = try await service.fetchOwnedListEntries()
+        let wished = try await service.fetchWishlistEntries()
+        XCTAssertEqual(Set(snapshot.userBooks.map(\.id)), Set(userBooks.map(\.id)))
+        XCTAssertEqual(Set(snapshot.ownedRows.compactMap(\.id)), Set(owned.compactMap(\.id)))
+        XCTAssertEqual(Set(snapshot.wishRows.compactMap(\.id)), Set(wished.compactMap(\.id)))
+        record("Library snapshot", "user_books \(snapshot.userBooks.count), owned rows \(snapshot.ownedRows.count), wishlist rows \(snapshot.wishRows.count)")
+    }
+
+    /// The detail screen's user_book query (review, journal, notes, every read) and `getBookDetails` decode.
+    func testUserBookDetailDecodes() async throws {
+        let page = try await service.getUserBooks(statusId: nil, limit: 1, offset: 0)
+        guard let first = page.first else {
+            record("User book detail", "Library is empty; nothing to check")
+            return
+        }
+        let detail = try await service.fetchUserBookDetail(bookId: first.book.id)
+        XCTAssertEqual(detail?.id, first.id)
+        let book = try await service.getBookDetails(bookId: first.book.id)
+        XCTAssertEqual(book.id, first.book.id)
+        record("User book detail", "reads \(detail?.user_book_reads?.count ?? 0), journal entries \(detail?.reading_journals?.count ?? 0)")
+    }
+
+    /// The user's lists (the [DJ] detection read) decode.
+    func testUserListsDecode() async throws {
+        let lists = try await service.getUserLists()
+        let legacy = lists.filter { LegacyDJList.parse($0.name) != nil }.count
+        record("User lists", "\(lists.count) lists, \(legacy) [DJ] lists")
+    }
+
+    /// The filtered Owned-list and wishlist row lookups the queue runs before writing are accepted.
+    func testOwnedAndWishlistRowLookupsDecode() async throws {
+        let owned = try await service.fetchOwnedListEntries()
+        if let row = owned.first(where: { $0.edition_id != nil }), let editionId = row.edition_id {
+            let found = try await service.ownedListRowId(editionId: editionId)
+            XCTAssertEqual(found, row.id)
+        } else {
+            let none = try await service.ownedListRowId(editionId: 1)
+            XCTAssertNil(none)
+        }
+        let wishRow = try await service.wishlistRowId(bookId: 1, editionId: 1)
+        XCTAssertNil(wishRow)
+        record("Row lookups", "owned rows \(owned.count)")
+    }
+
+    /// The scanner's ISBN lookup decodes.
+    func testEditionByISBNDecodes() async throws {
+        let ids = try await searchBookIds(["Project Hail Mary"])
+        let bookId = try XCTUnwrap(ids.first)
+        let editions = try await service.getEditionsByBookId(bookId)
+        guard let isbn = editions.compactMap({ $0.isbn_13 }).first(where: { !$0.isEmpty }) else {
+            record("ISBN lookup", "No edition with an ISBN-13; nothing to check")
+            return
+        }
+        let found = try await service.getEditionByISBN(isbn)
+        XCTAssertFalse(found.isEmpty)
+        record("ISBN lookup", "\(found.count) editions for one ISBN-13")
+    }
+
     /// The finished-reads query used by Stats decodes.
     func testFinishedReadsForStatsDecode() async throws {
         let year = Calendar(identifier: .gregorian).component(.year, from: .now)

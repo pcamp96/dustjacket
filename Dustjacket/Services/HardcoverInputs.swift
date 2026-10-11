@@ -4,6 +4,9 @@ import Foundation
 
 /// Input for `insert_user_book_read`, `update_user_book_read`.
 ///
+/// Live `DatesReadInput` (2026-10-10) has no `reading_format_id` (the schema snapshot still lists it), so the
+/// app never sends one.
+///
 /// `DatesReadInput` has no percent field. Callers convert percentages to pages or seconds first
 /// (see `ReadProgress`). Only the fields that are set are sent. Use `clearing` to send an explicit null on update.
 struct HardcoverReadInput: Sendable, Equatable {
@@ -13,7 +16,6 @@ struct HardcoverReadInput: Sendable, Equatable {
         case finishedAt = "finished_at"
         case progressPages = "progress_pages"
         case progressSeconds = "progress_seconds"
-        case readingFormatId = "reading_format_id"
     }
 
     var editionId: Int?
@@ -21,7 +23,6 @@ struct HardcoverReadInput: Sendable, Equatable {
     var finishedAt: String?
     var progressPages: Int?
     var progressSeconds: Int?
-    var readingFormatId: Int?
     /// Fields to send as explicit nulls (for example, clearing `finished_at` when reopening a book).
     var clearing: Set<Field> = []
 
@@ -31,7 +32,6 @@ struct HardcoverReadInput: Sendable, Equatable {
         finishedAt: String? = nil,
         progressPages: Int? = nil,
         progressSeconds: Int? = nil,
-        readingFormatId: Int? = nil,
         clearing: Set<Field> = []
     ) {
         self.editionId = editionId
@@ -39,7 +39,6 @@ struct HardcoverReadInput: Sendable, Equatable {
         self.finishedAt = finishedAt
         self.progressPages = progressPages
         self.progressSeconds = progressSeconds
-        self.readingFormatId = readingFormatId
         self.clearing = clearing
     }
 
@@ -51,7 +50,6 @@ struct HardcoverReadInput: Sendable, Equatable {
         if let finishedAt { object[Field.finishedAt.rawValue] = finishedAt }
         if let progressPages { object[Field.progressPages.rawValue] = progressPages }
         if let progressSeconds { object[Field.progressSeconds.rawValue] = progressSeconds }
-        if let readingFormatId { object[Field.readingFormatId.rawValue] = readingFormatId }
         for field in clearing where object[field.rawValue] == nil {
             object[field.rawValue] = NSNull()
         }

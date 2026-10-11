@@ -88,8 +88,7 @@ final class HardcoverServiceTests: XCTestCase {
         let read = HardcoverReadInput(
             editionId: 70,
             startedAt: "2026-10-01",
-            progressPages: 120,
-            readingFormatId: 1
+            progressPages: 120
         )
 
         let id = try await service.insertUserBookRead(userBookId: 5, read: read)
@@ -103,6 +102,7 @@ final class HardcoverServiceTests: XCTestCase {
         XCTAssertEqual(sent?["progress_pages"] as? Int, 120)
         XCTAssertNil(sent?["progress"])
         XCTAssertNil(sent?["finished_at"])
+        XCTAssertNil(sent?["reading_format_id"], "Live DatesReadInput has no reading_format_id")
     }
 
     func testUpdateUserBookReadSendsExplicitNullForClearedFields() async throws {
@@ -242,5 +242,22 @@ final class HardcoverServiceTests: XCTestCase {
 
         XCTAssertEqual(response.id, 12)
         XCTAssertEqual(response.user_book?.id, 12)
+    }
+
+    /// Live: `field 'created_at' not found in type: 'goals_order_by'`. Goals are ordered by id instead.
+    func testGoalsQueryOrdersByAFieldGoalsOrderByHas() async throws {
+        let client = RecordingGraphQLClient(nextResult: [HardcoverMeGoals(goals: [])])
+        _ = try await HardcoverService(client: client).getUserGoals()
+        let query = try XCTUnwrap(client.lastQuery)
+        XCTAssertTrue(query.contains("goals(order_by: { id: desc })"))
+        XCTAssertFalse(query.contains("created_at"))
+    }
+
+    /// Live: `field 'reading_format_id' not found in type: 'user_books'` (the schema snapshot still lists it).
+    /// The detail query must not select it; the reading format comes from the edition.
+    func testUserBookDetailDoesNotSelectUserBookReadingFormat() {
+        let detail = HardcoverSelections.userBookDetail
+        let withoutEdition = detail.replacingOccurrences(of: HardcoverSelections.edition, with: "")
+        XCTAssertFalse(withoutEdition.contains("reading_format_id"))
     }
 }

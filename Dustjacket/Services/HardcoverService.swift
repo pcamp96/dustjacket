@@ -188,7 +188,6 @@ enum HardcoverSelections {
     review_has_spoilers
     reviewed_at
     review_slate
-    reading_format_id
     read_count
     first_started_reading_date
     last_read_date
@@ -460,11 +459,13 @@ final class HardcoverService: HardcoverServiceProtocol, @unchecked Sendable {
 
     // MARK: - Goals
 
+    /// Newest first. `goals_order_by` has no `created_at` (rejected live on 2026-10-10), so goals are
+    /// ordered by id, which increases with creation.
     func getUserGoals() async throws -> [HardcoverGoal] {
         let query = """
         {
             me {
-                goals(order_by: { created_at: desc }) {
+                goals(order_by: { id: desc }) {
                     id
                     goal
                     metric
@@ -519,22 +520,27 @@ final class HardcoverService: HardcoverServiceProtocol, @unchecked Sendable {
         return id
     }
 
-    /// Deletes a goal. The schema has only the Hasura `delete_goals_by_pk` (no `delete_goal`). A null
-    /// result means the goal is already gone, which counts as deleted.
+    /// Deletes a goal with `delete_goal(id:)` (returns `GoalIdType { id errors goal }`). The schema snapshot
+    /// listed only Hasura's `delete_goals_by_pk`, but the live server has no such mutation (checked by
+    /// introspection on 2026-10-10). A null result means the goal is already gone, which counts as deleted.
     func deleteGoal(id: Int) async throws {
         let query = """
         mutation DeleteGoal($id: Int!) {
-            delete_goals_by_pk(id: $id) {
+            delete_goal(id: $id) {
                 id
+                errors
             }
         }
         """
-        let _: HardcoverOptionalIDResponse? = try await client.execute(
+        let response: HardcoverMutationResponse? = try await client.execute(
             query: query,
             variables: ["id": id],
-            responseKeyPath: "delete_goals_by_pk",
-            responseType: HardcoverOptionalIDResponse?.self
+            responseKeyPath: "delete_goal",
+            responseType: HardcoverMutationResponse?.self
         )
+        if let errors = response?.errors, !errors.isEmpty {
+            throw GraphQLClientError.graphQLErrors(errors)
+        }
     }
 
     // MARK: - Reading journal
