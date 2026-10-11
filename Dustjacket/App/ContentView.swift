@@ -11,27 +11,40 @@ struct RootView: View {
     let hardcoverService: HardcoverServiceProtocol
 
     var body: some View {
-        if !isLoggedIn {
-            LoginView(
-                hardcoverService: hardcoverService,
-                onSuccess: { user in
-                    SessionCleanup.recordSignedInUser(user)
-                    currentUser = user
-                    isLoggedIn = true
-                }
-            )
-        } else {
-            ContentView(hardcoverService: hardcoverService, currentUser: currentUser)
-                .task {
-                    if currentUser == nil {
-                        currentUser = try? await hardcoverService.validateToken()
-                        // Installs from before the account id was stored learn it here.
-                        if let currentUser, SessionCleanup.signedInUserId == nil {
-                            SessionCleanup.recordSignedInUser(currentUser)
-                        }
+        ZStack {
+            if !isLoggedIn {
+                signIn
+                    .transition(.opacity)
+            } else {
+                content
+                    .transition(.opacity)
+            }
+        }
+        .motionAnimation(value: isLoggedIn)
+    }
+
+    private var signIn: some View {
+        LoginView(
+            hardcoverService: hardcoverService,
+            onSuccess: { user in
+                SessionCleanup.recordSignedInUser(user)
+                currentUser = user
+                isLoggedIn = true
+            }
+        )
+    }
+
+    private var content: some View {
+        ContentView(hardcoverService: hardcoverService, currentUser: currentUser)
+            .task {
+                if currentUser == nil {
+                    currentUser = try? await hardcoverService.validateToken()
+                    // Installs from before the account id was stored learn it here.
+                    if let currentUser, SessionCleanup.signedInUserId == nil {
+                        SessionCleanup.recordSignedInUser(currentUser)
                     }
                 }
-        }
+            }
     }
 }
 
@@ -75,20 +88,26 @@ struct ContentView: View {
                 }
             }
 
-            Tab("Search", systemImage: "magnifyingglass", value: AppTab.search, role: .search) {
-                NavigationStack {
-                    SearchView(hardcoverService: hardcoverService, currentUserId: currentUser?.id)
-                        .syncStatusToolbar()
-                }
-            }
-
             Tab("You", systemImage: "person.crop.circle", value: AppTab.you) {
                 NavigationStack {
                     YouView(user: currentUser, hardcoverService: hardcoverService)
                         .syncStatusToolbar()
                 }
             }
+
+            // Last, as the system places it: the separate search button at the trailing edge of the tab bar.
+            Tab("Search", systemImage: "magnifyingglass", value: AppTab.search, role: .search) {
+                NavigationStack {
+                    SearchView(hardcoverService: hardcoverService, currentUserId: currentUser?.id)
+                        .syncStatusToolbar()
+                }
+            }
         }
+        // Selecting Search activates its field, as in the App Store and Music. On iOS 27 this is also what gives the
+        // search tab its separate, prominent button (UITabBarController.prominentTabIdentifier: a search tab is
+        // prominent by default only when it activates search automatically). Without it, iOS 27 shows Search inline.
+        .tabViewSearchActivation(.searchTabSelection)
+        .toastHost()
         // The session expired: a persistent, non-blocking prompt above every tab. Queued changes are kept.
         .safeAreaInset(edge: .top, spacing: 0) {
             SessionExpiredBanner()
@@ -131,6 +150,7 @@ struct ContentView: View {
                         }
                     }
             }
+            .toastHost()
         }
         .sheet(isPresented: bookRequestBinding) {
             NavigationStack {
@@ -153,6 +173,7 @@ struct ContentView: View {
                     }
                 }
             }
+            .toastHost()
         }
         .fullScreenCover(isPresented: scannerRequestBinding) {
             NavigationStack {

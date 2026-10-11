@@ -86,20 +86,26 @@ struct DiscoverSections: View {
     var body: some View {
         Group {
             if !model.hasLoaded && model.isLoading {
-                Section("Discover") {
-                    HStack {
-                        Spacer()
-                        ProgressView("Loading Discover…")
-                        Spacer()
+                Section("Trending This Week") {
+                    WorkingRow(title: "Loading Discover…")
+                    ScrollView(.horizontal) {
+                        HStack(spacing: 14) {
+                            ForEach(0..<4, id: \.self) { _ in
+                                RoundedRectangle(cornerRadius: 8)
+                                    .fill(.quaternary)
+                                    .frame(width: 110, height: 165)
+                            }
+                        }
                     }
-                    .padding(.vertical, 8)
+                    .scrollDisabled(true)
+                    .accessibilityHidden(true)
                 }
             } else if model.loadFailed && model.trending.isEmpty && model.featured.isEmpty && model.popular.isEmpty {
                 Section("Discover") {
                     Label("Could not load Discover.", systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.secondary)
-                    Button("Try Again") {
-                        Task { await reload() }
+                    AsyncButton("Try Again", workingTitle: "Loading…", isWorking: model.isLoading) {
+                        await reload()
                     }
                 }
             }
@@ -139,6 +145,8 @@ struct DiscoverSections: View {
                 }
             }
         }
+        .motionAnimation(value: model.hasLoaded)
+        .motionAnimation(value: model.isLoading)
         .task { await model.loadIfNeeded(service: hardcoverService, currentUserId: currentUserId) }
     }
 

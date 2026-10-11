@@ -7,6 +7,8 @@ struct HomeView: View {
     @State private var progressBook: Book?
     @State private var progressError: String?
     @State private var successTick = 0
+    @State private var errorTick = 0
+    @Namespace private var zoom
 
     var body: some View {
         ScrollView {
@@ -15,6 +17,9 @@ struct HomeView: View {
         }
         .navigationTitle("Home")
         .navigationDestination(for: Book.self) { BookDetailView(book: $0) }
+        .bookZoomDestination(in: zoom)
+        .motionAnimation(value: libraryManager.isLoading && libraryManager.books.isEmpty)
+        .motionAnimation(value: libraryManager.books.isEmpty)
         .refreshable { await reload() }
         .task {
             if libraryManager.books.isEmpty {
@@ -33,8 +38,9 @@ struct HomeView: View {
                 currentSeconds: book.progressSeconds ?? 0,
                 onSave: { save($0, for: book) },
                 onMarkFinished: {
-                    ReadingProgressManager.shared.finish(book: book)
+                    Motion.withMotion { ReadingProgressManager.shared.finish(book: book) }
                     successTick += 1
+                    ToastCenter.shared.confirm("Marked as Read")
                 }
             )
             .presentationDetents([.medium])
@@ -49,6 +55,7 @@ struct HomeView: View {
             Text(progressError ?? "")
         }
         .sensoryFeedback(.success, trigger: successTick)
+        .sensoryFeedback(.error, trigger: errorTick)
     }
 
     // MARK: - Content
@@ -56,10 +63,11 @@ struct HomeView: View {
     @ViewBuilder
     private var content: some View {
         if libraryManager.isLoading && libraryManager.books.isEmpty {
-            ProgressView("Loading your library…")
-                .frame(maxWidth: .infinity, minHeight: 300)
+            loadingState
+                .transition(.opacity)
         } else if libraryManager.books.isEmpty {
             emptyState
+                .transition(.opacity)
         } else {
             VStack(alignment: .leading, spacing: 28) {
                 readingNowSection
@@ -68,7 +76,33 @@ struct HomeView: View {
                 carouselSection("Want to Read", books: books(withStatus: .wantToRead))
                 goalsSection
             }
+            .transition(.opacity)
         }
+    }
+
+    /// First load: a status line over placeholder cards in the shape of the real screen.
+    private var loadingState: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            WorkingRow(title: "Loading your library…", detail: "Large libraries can take a moment the first time.")
+                .padding(.horizontal)
+            RoundedRectangle(cornerRadius: 18)
+                .fill(.quaternary.opacity(0.4))
+                .frame(height: 190)
+                .padding(.horizontal)
+            Text("Recently Added")
+                .font(.title3.weight(.semibold))
+                .padding(.horizontal)
+                .redacted(reason: .placeholder)
+            HStack(spacing: 14) {
+                ForEach(0..<3, id: \.self) { _ in
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(.quaternary)
+                        .frame(width: 120, height: 180)
+                }
+            }
+            .padding(.horizontal)
+        }
+        .accessibilityElement(children: .combine)
     }
 
     @ViewBuilder
@@ -79,8 +113,10 @@ struct HomeView: View {
             } description: {
                 Text(error)
             } actions: {
-                Button("Try Again") { Task { await reload() } }
-                    .buttonStyle(.borderedProminent)
+                AsyncButton("Try Again", workingTitle: "Loading…", isWorking: libraryManager.isLoading) {
+                    await reload()
+                }
+                .buttonStyle(.borderedProminent)
             }
             .frame(minHeight: 400)
         } else {
@@ -104,6 +140,7 @@ struct HomeView: View {
                 HStack(spacing: 14) {
                     ForEach(reading) { book in
                         readingCard(book)
+                            .revealTransition()
                     }
                 }
                 .scrollTargetLayout()
@@ -115,9 +152,11 @@ struct HomeView: View {
 
     private func readingCard(_ book: Book) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            NavigationLink(value: book) {
+            let route = BookZoomRoute(book, in: "reading")
+            NavigationLink(value: route) {
                 HStack(alignment: .top, spacing: 14) {
                     BookCoverView(url: book.coverURL, width: 80, height: 120, cornerRadius: 8, accessibilityLabel: book.title)
+                        .bookZoomSource(route, in: zoom)
 
                     VStack(alignment: .leading, spacing: 6) {
                         Text(book.title)
@@ -134,11 +173,14 @@ struct HomeView: View {
 
                         if let fraction = book.progressFraction {
                             ProgressView(value: min(max(fraction, 0), 1))
+                                .motionAnimation(value: fraction)
                         }
 
                         Text(book.progressLabel ?? "Not started")
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                            .contentTransition(.numericText())
+                            .motionAnimation(value: book.progressLabel)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -169,9 +211,11 @@ struct HomeView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(alignment: .top, spacing: 14) {
                     ForEach(books) { book in
-                        NavigationLink(value: book) {
+                        let route = BookZoomRoute(book, in: title)
+                        NavigationLink(value: route) {
                             BookCardView(book: book)
                                 .frame(width: 120)
+                                .bookZoomSource(route, in: zoom)
                         }
                         .buttonStyle(.plain)
                     }
@@ -209,8 +253,10 @@ struct HomeView: View {
                             Text("\(Int(goal.progress ?? 0)) of \(goal.target)")
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
+                                .contentTransition(.numericText(value: goal.progress ?? 0))
                         }
-                        ProgressView(value: min(max(goal.progressPercent / 100, 0), 1))
+                        // Goal.progressPercent is already a 0–1 fraction.
+                        ProgressView(value: min(max(goal.progressPercent, 0), 1))
                     }
                     .padding()
                     .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 14))
@@ -245,9 +291,11 @@ struct HomeView: View {
         case .seconds(let seconds): mapped = .seconds(seconds)
         }
         do {
-            try ReadingProgressManager.shared.updateProgress(book: book, update: mapped)
+            try Motion.withMotion { try ReadingProgressManager.shared.updateProgress(book: book, update: mapped) }
             successTick += 1
+            ToastCenter.shared.confirm("Progress saved", systemImage: "book.pages.fill")
         } catch {
+            errorTick += 1
             progressError = "This book has no page count or audio length, so a percentage cannot be saved. Enter pages or time instead."
         }
     }

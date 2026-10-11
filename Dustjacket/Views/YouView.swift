@@ -46,6 +46,7 @@ struct YouView: View {
                     } label: {
                         LabeledContent {
                             Text("\(migration.legacyLists.count) found")
+                                .contentTransition(.numericText(value: Double(migration.legacyLists.count)))
                         } label: {
                             Label("Migrate [DJ] Lists", systemImage: "arrow.triangle.swap")
                         }
@@ -68,6 +69,7 @@ struct YouView: View {
             }
         }
         .navigationTitle("You")
+        .motionAnimation(value: migration.legacyLists.isEmpty)
         // This view is the root of the You stack. Lists and series pushed from here use this Book destination.
         .navigationDestination(for: Book.self) { BookDetailView(book: $0) }
         .task {
@@ -117,7 +119,7 @@ struct YouView: View {
     @ViewBuilder
     private var avatar: some View {
         if let imageURL = user?.cached_image?.url, let url = URL(string: imageURL) {
-            AsyncImage(url: url) { phase in
+            AsyncImage(url: url, transaction: Transaction(animation: .easeInOut(duration: 0.2))) { phase in
                 if let image = phase.image {
                     image.resizable().scaledToFill()
                 } else {

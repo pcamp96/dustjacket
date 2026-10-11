@@ -13,6 +13,7 @@ struct LibraryView: View {
     @State private var actionTick = 0
     @State private var showEditionNotice = false
     @State private var editionNoticeIsMultiple = false
+    @Namespace private var zoom
 
     private var layout: LibraryLayout { LibraryLayout(rawValue: layoutRaw) ?? .grid }
 
@@ -27,6 +28,15 @@ struct LibraryView: View {
             }
             .toolbar { toolbarContent }
             .navigationDestination(for: Book.self) { BookDetailView(book: $0) }
+            .bookZoomDestination(in: zoom)
+            // Scope, filters, sort and layout changes re-arrange the books instead of cutting.
+            .motionAnimation(value: scope)
+            .motionAnimation(value: format)
+            .motionAnimation(value: status)
+            .motionAnimation(value: series)
+            .motionAnimation(value: sort)
+            .motionAnimation(value: layoutRaw)
+            .motionAnimation(value: libraryManager.isLoading && libraryManager.books.isEmpty)
             .refreshable { await reload() }
             .task {
                 if libraryManager.books.isEmpty {
@@ -90,16 +100,21 @@ struct LibraryView: View {
     @ViewBuilder
     private var content: some View {
         if libraryManager.isLoading && libraryManager.books.isEmpty {
-            ProgressView("Loading your library…")
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            LoadingPlaceholder(title: "Loading your library…") {
+                SkeletonBookGrid()
+                    .padding(.horizontal)
+            }
+            .transition(.opacity)
         } else if let error = libraryManager.errorMessage, baseBooks.isEmpty {
             ContentUnavailableView {
                 Label("Could Not Load Library", systemImage: "wifi.exclamationmark")
             } description: {
                 Text(error)
             } actions: {
-                Button("Try Again") { Task { await reload() } }
-                    .buttonStyle(.borderedProminent)
+                AsyncButton("Try Again", workingTitle: "Loading…", isWorking: libraryManager.isLoading) {
+                    await reload()
+                }
+                .buttonStyle(.borderedProminent)
             }
         } else if baseBooks.isEmpty {
             emptyState
@@ -150,11 +165,14 @@ struct LibraryView: View {
                 ForEach(groups) { group in
                     Section {
                         ForEach(group.books) { book in
-                            NavigationLink(value: book) {
+                            let route = BookZoomRoute(book, in: "grid")
+                            NavigationLink(value: route) {
                                 BookCardView(book: book)
+                                    .bookZoomSource(route, in: zoom)
                             }
                             .buttonStyle(.plain)
                             .contextMenu { bookMenu(book) }
+                            .transition(.opacity)
                         }
                     } header: {
                         if let title = group.title {
@@ -194,9 +212,11 @@ struct LibraryView: View {
     }
 
     private func bookRow(_ book: Book) -> some View {
-        NavigationLink(value: book) {
+        let route = BookZoomRoute(book, in: "list")
+        return NavigationLink(value: route) {
             HStack(spacing: 12) {
                 BookCoverView(url: book.coverURL, width: 44, height: 66, cornerRadius: 4, accessibilityLabel: book.title)
+                    .bookZoomSource(route, in: zoom)
 
                 VStack(alignment: .leading, spacing: 3) {
                     Text(book.title)
@@ -222,14 +242,18 @@ struct LibraryView: View {
         .contextMenu { bookMenu(book) }
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
             Button {
-                apply { BookActions.setStatus(book, to: .currentlyReading) }
+                apply(ReadingStatus.currentlyReading.confirmation, systemImage: "book") {
+                    BookActions.setStatus(book, to: .currentlyReading)
+                }
             } label: {
                 Label("Start Reading", systemImage: "book")
             }
             .tint(.orange)
 
             Button {
-                apply { BookActions.setStatus(book, to: .read) }
+                apply(ReadingStatus.read.confirmation, systemImage: "checkmark.circle.fill") {
+                    BookActions.setStatus(book, to: .read)
+                }
             } label: {
                 Label("Mark as Read", systemImage: "checkmark")
             }
@@ -267,7 +291,7 @@ struct LibraryView: View {
         Menu("Status", systemImage: "list.bullet") {
             ForEach(ReadingStatus.allCases) { status in
                 Button {
-                    apply { BookActions.setStatus(book, to: status) }
+                    apply(status.confirmation, systemImage: status.icon) { BookActions.setStatus(book, to: status) }
                 } label: {
                     Label(status.label, systemImage: status.icon)
                 }
@@ -294,17 +318,24 @@ struct LibraryView: View {
     }
 
     private func toggleOwned(_ book: Book) {
-        handle(BookActions.toggleOwned(book))
+        let wasOwned = BookActions.isOwnedEdition(of: book)
+        let result = Motion.withMotion { BookActions.toggleOwned(book) }
+        handle(result, done: wasOwned ? "Removed from your copies" : "Added to your copies",
+               systemImage: wasOwned ? "minus.circle.fill" : "checkmark.circle.fill")
     }
 
     private func toggleWanted(_ book: Book) {
-        handle(BookActions.toggleWanted(book))
+        let wasWanted = BookActions.isWantedEdition(of: book)
+        let result = Motion.withMotion { BookActions.toggleWanted(book) }
+        handle(result, done: wasWanted ? "Removed from your wishlist" : "Added to your wishlist",
+               systemImage: wasWanted ? "heart.slash.fill" : "heart.fill")
     }
 
-    private func handle(_ result: BookActions.ToggleResult) {
+    private func handle(_ result: BookActions.ToggleResult, done message: String, systemImage: String) {
         switch result {
         case .done:
             actionTick += 1
+            ToastCenter.shared.confirm(message, systemImage: systemImage)
         case .needsEdition:
             editionNoticeIsMultiple = false
             showEditionNotice = true
@@ -314,9 +345,10 @@ struct LibraryView: View {
         }
     }
 
-    private func apply(_ action: () -> Void) {
-        action()
+    private func apply(_ message: String, systemImage: String, _ action: () -> Void) {
+        Motion.withMotion { action() }
         actionTick += 1
+        ToastCenter.shared.confirm(message, systemImage: systemImage)
     }
 
     private func detailLine(for book: Book) -> String {
@@ -347,11 +379,11 @@ struct LibraryView: View {
             Button {
                 layoutRaw = layout == .grid ? LibraryLayout.list.rawValue : LibraryLayout.grid.rawValue
             } label: {
-                if layout == .grid {
-                    Label("Show as List", systemImage: "list.bullet")
-                } else {
-                    Label("Show as Grid", systemImage: "square.grid.2x2")
-                }
+                Label(
+                    layout == .grid ? "Show as List" : "Show as Grid",
+                    systemImage: layout == .grid ? "list.bullet" : "square.grid.2x2"
+                )
+                .contentTransition(.symbolEffect(.replace))
             }
 
             filterMenu
@@ -393,6 +425,7 @@ struct LibraryView: View {
             }
         } label: {
             Label("Filter", systemImage: isFiltered ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                .contentTransition(.symbolEffect(.replace))
         }
     }
 

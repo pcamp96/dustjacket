@@ -7,7 +7,11 @@ struct GoalsView: View {
     var body: some View {
         Group {
             if goalManager.isLoading && goalManager.goals.isEmpty {
-                ProgressView("Loading goals...")
+                List {
+                    WorkingRow(title: "Loading goals…")
+                    SkeletonBookRows(count: 3)
+                }
+                .transition(.opacity)
             } else if goalManager.goals.isEmpty {
                 VStack(spacing: 20) {
                     ContentUnavailableView(
@@ -20,6 +24,7 @@ struct GoalsView: View {
                     }
                     .buttonStyle(.borderedProminent)
                 }
+                .transition(.opacity)
             } else {
                 List {
                     if !goalManager.activeGoals.isEmpty {
@@ -30,7 +35,10 @@ struct GoalsView: View {
                             .onDelete { indexSet in
                                 let goalsToDelete = indexSet.map { goalManager.activeGoals[$0] }
                                 for goal in goalsToDelete {
-                                    Task { await goalManager.deleteGoal(id: goal.id) }
+                                    Task {
+                                        await goalManager.deleteGoal(id: goal.id)
+                                        ToastCenter.shared.confirm("Goal deleted", systemImage: "trash.fill")
+                                    }
                                 }
                             }
                         }
@@ -47,25 +55,32 @@ struct GoalsView: View {
             }
         }
         .navigationTitle("Goals")
+        .motionAnimation(value: goalManager.goals.map(\.id))
+        .motionAnimation(value: goalManager.isLoading && goalManager.goals.isEmpty)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
                     showCreateSheet = true
                 } label: {
-                    Image(systemName: "plus")
+                    Label("New Goal", systemImage: "plus")
                 }
             }
         }
         .sheet(isPresented: $showCreateSheet) {
-            GoalEditorSheet { metric, target, startDate, endDate, description in
-                Task {
-                    await goalManager.createGoal(
-                        metric: metric, target: target,
-                        startDate: startDate, endDate: endDate,
-                        description: description
-                    )
+            // The editor's title and Cancel/Create buttons live in a navigation bar, so it needs its own stack.
+            NavigationStack {
+                GoalEditorSheet { metric, target, startDate, endDate, description in
+                    Task {
+                        await goalManager.createGoal(
+                            metric: metric, target: target,
+                            startDate: startDate, endDate: endDate,
+                            description: description
+                        )
+                        ToastCenter.shared.confirm("Goal created", systemImage: "target")
+                    }
                 }
             }
+            .presentationDetents([.medium, .large])
         }
         .task {
             await goalManager.fetchGoals()
@@ -82,12 +97,13 @@ struct GoalsView: View {
                 Circle()
                     .stroke(.quaternary, lineWidth: 4)
                 Circle()
-                    .trim(from: 0, to: goal.progressPercent)
+                    .trim(from: 0, to: min(max(goal.progressPercent, 0), 1))
                     .stroke(goal.isCompleted ? .green : .accentColor, style: StrokeStyle(lineWidth: 4, lineCap: .round))
                     .rotationEffect(.degrees(-90))
 
                 Text("\(Int(goal.progressPercent * 100))%")
                     .font(.caption2.bold())
+                    .contentTransition(.numericText(value: goal.progressPercent))
             }
             .frame(width: 44, height: 44)
 

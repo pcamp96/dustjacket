@@ -16,6 +16,7 @@ struct ReadHistoryView: View {
     @State private var isAddingRead = false
     @State private var readPendingDelete: HardcoverUserBookRead?
     @State private var statusSuggestion: StatusSuggestion?
+    @State private var savedTick = 0
 
     /// A status change offered after an edit left the status out of step with the reads.
     private enum StatusSuggestion: Identifiable {
@@ -43,6 +44,7 @@ struct ReadHistoryView: View {
                     if read.id < 0 {
                         // Added on this device and not yet on Hardcover. It has no id to edit or delete yet.
                         readRow(read, waitingToSync: true)
+                            .revealTransition()
                     } else {
                         readRow(read, waitingToSync: false)
                             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
@@ -87,6 +89,8 @@ struct ReadHistoryView: View {
             }
         }
         .refreshable { await onReload() }
+        .motionAnimation(value: model.reads.map(\.id))
+        .sensoryFeedback(.success, trigger: savedTick)
         .sheet(item: $editingRead) { read in
             ReadEditSheet(
                 read: read,
@@ -103,29 +107,30 @@ struct ReadHistoryView: View {
                 onSave: { input in addPastRead(input) }
             )
         }
-        .confirmationDialog(
-            "Delete this read?",
+        // Started from a swipe action or context menu, which leave no control to anchor a dialog to: a centred alert.
+        .alert(
+            "Delete This Read?",
             isPresented: Binding(
                 get: { readPendingDelete != nil },
                 set: { if !$0 { readPendingDelete = nil } }
-            ),
-            titleVisibility: .visible
+            )
         ) {
             Button("Delete Read", role: .destructive) {
                 if let read = readPendingDelete {
                     delete(read)
                 }
             }
+            Button("Cancel", role: .cancel) {}
         } message: {
             Text("This removes the read's dates and progress from your Hardcover account.")
         }
-        .confirmationDialog(
-            statusSuggestion == .markRead ? "Mark the book as Read?" : "Mark the book as Currently Reading?",
+        // Offered after an edit sheet closes, so nothing on screen triggered it: a centred alert.
+        .alert(
+            statusSuggestion == .markRead ? "Mark the Book as Read?" : "Mark the Book as Currently Reading?",
             isPresented: Binding(
                 get: { statusSuggestion != nil },
                 set: { if !$0 { statusSuggestion = nil } }
             ),
-            titleVisibility: .visible,
             presenting: statusSuggestion
         ) { suggestion in
             Button(suggestion == .markRead ? "Mark as Read" : "Mark as Currently Reading") {
@@ -133,6 +138,8 @@ struct ReadHistoryView: View {
                     ? ReadLifecyclePlanner.readStatusId
                     : ReadLifecyclePlanner.currentlyReadingStatusId
                 ReadingProgressManager.shared.setStatus(book: currentBook, statusId: statusId)
+                savedTick += 1
+                ToastCenter.shared.confirm(suggestion == .markRead ? "Marked as Read" : "Marked as Currently Reading")
             }
             Button("Keep Current Status", role: .cancel) {}
         } message: { suggestion in
@@ -206,6 +213,8 @@ struct ReadHistoryView: View {
                 progressSeconds: input.progressSeconds
             )
         }
+        savedTick += 1
+        ToastCenter.shared.confirm("Read updated", systemImage: "calendar")
         statusSuggestion = Self.suggestion(
             wasOpen: wasOpen,
             nowFinished: input.finishedAt != nil,
@@ -216,13 +225,17 @@ struct ReadHistoryView: View {
 
     private func addPastRead(_ input: HardcoverReadInput) {
         SyncManager.shared.enqueueAddPastRead(bookId: book.id, editionId: currentBook.editionId, input: input)
-        model.refreshQueuedOverlays(bookId: book.id)
+        Motion.withMotion { model.refreshQueuedOverlays(bookId: book.id) }
+        savedTick += 1
+        ToastCenter.shared.confirm("Past read added", systemImage: "calendar.badge.plus")
     }
 
     private func delete(_ read: HardcoverUserBookRead) {
         readPendingDelete = nil
         SyncManager.shared.enqueueDeleteRead(bookId: book.id, readId: read.id)
-        model.applyReadDeleted(bookId: book.id, readId: read.id)
+        Motion.withMotion { model.applyReadDeleted(bookId: book.id, readId: read.id) }
+        savedTick += 1
+        ToastCenter.shared.confirm("Read deleted", systemImage: "trash.fill")
     }
 
     /// Whether an edit left the status out of step with the reads, and which status to offer.

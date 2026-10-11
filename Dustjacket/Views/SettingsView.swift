@@ -17,6 +17,7 @@ struct SettingsView: View {
     @AppStorage(PrivacyDefaults.journalPrivacyKey) private var journalPrivacy = 1
     @ObservedObject private var syncManager = SyncManager.shared
     @State private var showSignOutConfirmation = false
+    @State private var isSigningOut = false
 
     var body: some View {
         List {
@@ -27,8 +28,12 @@ struct SettingsView: View {
                     LegacyListMigrationView()
                 } label: {
                     LabeledContent {
-                        if !migration.legacyLists.isEmpty {
+                        if migration.isDetecting && migration.legacyLists.isEmpty {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else if !migration.legacyLists.isEmpty {
                             Text("\(migration.legacyLists.count) found")
+                                .contentTransition(.numericText(value: Double(migration.legacyLists.count)))
                         }
                     } label: {
                         Label("Migrate [DJ] Lists", systemImage: "arrow.triangle.swap")
@@ -68,24 +73,40 @@ struct SettingsView: View {
                 Button(role: .destructive) {
                     showSignOutConfirmation = true
                 } label: {
-                    Label("Sign Out", systemImage: "rectangle.portrait.and.arrow.right")
+                    HStack(spacing: 8) {
+                        Label(isSigningOut ? "Signing Out…" : "Sign Out", systemImage: "rectangle.portrait.and.arrow.right")
+                            .contentTransition(.opacity)
+                        if isSigningOut {
+                            Spacer()
+                            ProgressView()
+                        }
+                    }
+                }
+                .disabled(isSigningOut)
+                // A two-choice destructive confirmation is an alert. Unlike a confirmation dialog, it does not anchor
+                // as a popover to the view it is attached to (on iOS 26 that pointed at the wrong row).
+                .alert("Sign Out?", isPresented: $showSignOutConfirmation) {
+                    Button("Sign Out", role: .destructive) {
+                        Task { await signOut() }
+                    }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text(signOutMessage)
                 }
             }
         }
         .navigationTitle("Settings")
         .task { await migration.detectLegacyListsIfNeeded() }
-        .confirmationDialog("Sign Out?", isPresented: $showSignOutConfirmation, titleVisibility: .visible) {
-            Button("Sign Out", role: .destructive) {
-                Task {
-                    // Revoke on Hardcover (best effort) and clear the Keychain, then clear local data.
-                    await AuthSession.shared.signOut()
-                    SessionCleanup.signOut(context: modelContext)
-                }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text(signOutMessage)
-        }
+        .motionAnimation(value: isSigningOut)
+        .motionAnimation(value: migration.legacyLists.count)
+    }
+
+    private func signOut() async {
+        isSigningOut = true
+        // Revoke on Hardcover (best effort) and clear the Keychain, then clear local data.
+        await AuthSession.shared.signOut()
+        SessionCleanup.signOut(context: modelContext)
+        isSigningOut = false
     }
 
     private var signOutMessage: String {

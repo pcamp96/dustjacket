@@ -33,13 +33,28 @@ struct ListDetailView: View {
     var body: some View {
         Group {
             if isLoading && books.isEmpty {
-                ProgressView("Loading list…")
+                List {
+                    WorkingRow(title: "Loading list…")
+                    SkeletonBookRows()
+                }
+                .transition(.opacity)
             } else if books.isEmpty {
-                ContentUnavailableView(
-                    loadFailed ? "Could Not Load List" : "Empty List",
-                    systemImage: loadFailed ? "exclamationmark.triangle" : "list.bullet",
-                    description: Text(loadFailed ? "Check your connection and try again." : "This list has no books yet.")
-                )
+                ContentUnavailableView {
+                    Label(
+                        loadFailed ? "Could Not Load List" : "Empty List",
+                        systemImage: loadFailed ? "exclamationmark.triangle" : "list.bullet"
+                    )
+                } description: {
+                    Text(loadFailed ? "Check your connection and try again." : "This list has no books yet.")
+                } actions: {
+                    if loadFailed {
+                        AsyncButton("Try Again", workingTitle: "Loading…", isWorking: isLoading) {
+                            await load()
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                }
+                .transition(.opacity)
             } else {
                 List {
                     if let subtitle {
@@ -63,6 +78,8 @@ struct ListDetailView: View {
         }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
+        .motionAnimation(value: isLoading)
+        .motionAnimation(value: books.count)
         .task { await load() }
         .refreshable { await load() }
     }

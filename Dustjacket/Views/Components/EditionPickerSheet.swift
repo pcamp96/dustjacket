@@ -41,13 +41,23 @@ struct EditionPickerSheet: View {
         NavigationStack {
             Group {
                 if isLoading {
-                    ProgressView("Loading editions")
+                    List {
+                        WorkingRow(title: "Loading editions…")
+                        SkeletonBookRows(count: 5)
+                    }
+                    .transition(.opacity)
                 } else if let loadError {
-                    ContentUnavailableView(
-                        "Couldn’t Load Editions",
-                        systemImage: "wifi.exclamationmark",
-                        description: Text(loadError)
-                    )
+                    ContentUnavailableView {
+                        Label("Couldn’t Load Editions", systemImage: "wifi.exclamationmark")
+                    } description: {
+                        Text(loadError)
+                    } actions: {
+                        AsyncButton("Try Again", workingTitle: "Loading…") {
+                            await loadEditions()
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                    .transition(.opacity)
                 } else if editions.isEmpty {
                     ContentUnavailableView(
                         "No Editions Found",
@@ -60,6 +70,8 @@ struct EditionPickerSheet: View {
             }
             .navigationTitle(purpose.title)
             .navigationBarTitleDisplayMode(.inline)
+            .motionAnimation(value: isLoading)
+            .motionAnimation(value: filter)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
@@ -196,6 +208,10 @@ struct EditionPickerSheet: View {
     }
 
     private func loadEditions() async {
+        if loadError != nil {
+            loadError = nil
+            isLoading = true
+        }
         defer { isLoading = false }
         do {
             let hcEditions = try await hardcoverService.getEditionsByBookId(bookId)

@@ -27,16 +27,28 @@ struct SearchView: View {
                 resultsContent
             }
 
-            if isSearching {
-                HStack {
-                    Spacer()
-                    ProgressView()
-                    Spacer()
+            if isSearching && results.isEmpty && !hasISBNLookupState {
+                Section {
+                    WorkingRow(title: looksLikeISBN(query) ? "Looking up ISBN…" : "Searching Hardcover…")
                 }
-                .listRowSeparator(.hidden)
+                .transition(.opacity)
             }
         }
         .listStyle(.insetGrouped)
+        .motionAnimation(value: isBrowsing)
+        .motionAnimation(value: isSearching)
+        .motionAnimation(value: results.map(\.id))
+        .motionAnimation(value: hasISBNLookupState)
+        .motionAnimation(value: recents.queries)
+        .toolbar {
+            // A refining search keeps the old results on screen, so the spinner moves to the navigation bar.
+            if isSearching && (!results.isEmpty || hasISBNLookupState) {
+                ToolbarItem(placement: .topBarLeading) {
+                    ProgressView()
+                        .accessibilityLabel("Searching")
+                }
+            }
+        }
         .searchable(text: $query, prompt: "Books, authors, or ISBN")
         .navigationDestination(for: Book.self) { BookDetailView(book: $0) }
         .navigationDestination(for: PublicListRoute.self) { route in
@@ -113,8 +125,10 @@ struct SearchView: View {
                     Text("Recent Searches")
                     Spacer()
                     Button("Clear") {
-                        recents.clear()
-                        recents.save()
+                        Motion.withMotion {
+                            recents.clear()
+                            recents.save()
+                        }
                     }
                     .font(.caption)
                     .textCase(nil)
@@ -269,13 +283,11 @@ struct SearchView: View {
                     .foregroundStyle(.red)
             }
 
-            Button("Check Again") {
-                Task {
-                    guard let outcome = await EditionImportManager.shared.checkPendingImport(pending.isbn) else {
-                        return
-                    }
-                    applyISBNLookupOutcome(outcome)
+            AsyncButton("Check Again", workingTitle: "Checking Hardcover…") {
+                guard let outcome = await EditionImportManager.shared.checkPendingImport(pending.isbn) else {
+                    return
                 }
+                applyISBNLookupOutcome(outcome)
             }
             .buttonStyle(.borderedProminent)
         }
@@ -313,10 +325,8 @@ struct SearchView: View {
         let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
-        // Detect if the query looks like an ISBN
         let digitsOnly = trimmed.filter(\.isNumber)
-        let looksLikeISBN = (digitsOnly.count == 10 || digitsOnly.count == 13)
-            && digitsOnly.count == trimmed.replacingOccurrences(of: "-", with: "").replacingOccurrences(of: " ", with: "").count
+        let looksLikeISBN = looksLikeISBN(trimmed)
 
         isSearching = true
         searchError = nil
@@ -387,6 +397,14 @@ struct SearchView: View {
             missingImportDraft = nil
             pendingImport = pending
         }
+    }
+
+    /// True when the query is a 10 or 13 digit ISBN (hyphens and spaces allowed).
+    private func looksLikeISBN(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let digitsOnly = trimmed.filter(\.isNumber)
+        return (digitsOnly.count == 10 || digitsOnly.count == 13)
+            && digitsOnly.count == trimmed.replacingOccurrences(of: "-", with: "").replacingOccurrences(of: " ", with: "").count
     }
 
     private func isCurrentQuery(_ expected: String) -> Bool {

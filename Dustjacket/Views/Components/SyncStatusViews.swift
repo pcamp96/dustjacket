@@ -7,13 +7,22 @@ struct SyncStatusSection: View {
     var body: some View {
         Section {
             LabeledContent("Pending Writes") {
-                Text("\(syncManager.pendingCount)")
-                    .monospacedDigit()
+                HStack(spacing: 6) {
+                    if syncManager.pendingCount > 0 && !syncManager.isPausedForAuthorization {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .transition(.opacity)
+                    }
+                    Text("\(syncManager.pendingCount)")
+                        .monospacedDigit()
+                        .contentTransition(.numericText(value: Double(syncManager.pendingCount)))
+                }
             }
 
             LabeledContent("Failed Writes") {
                 Text("\(syncManager.failedCount)")
                     .monospacedDigit()
+                    .contentTransition(.numericText(value: Double(syncManager.failedCount)))
                     .foregroundStyle(syncManager.failedCount == 0 ? Color.secondary : Color.red)
             }
 
@@ -45,25 +54,29 @@ struct SyncStatusSection: View {
                     }
                     .accessibilityElement(children: .combine)
                     HStack {
-                        Button("Retry") {
-                            Task { await syncManager.retryFailed(id: failed.id) }
+                        AsyncButton("Retry", workingTitle: "Retrying…") {
+                            await syncManager.retryFailed(id: failed.id)
                         }
                         .buttonStyle(.bordered)
                         .accessibilityLabel("Retry \(failed.summary)")
                         Button("Discard", role: .destructive) {
-                            syncManager.discardFailed(id: failed.id)
+                            Motion.withMotion { syncManager.discardFailed(id: failed.id) }
                         }
                         .buttonStyle(.bordered)
                         .accessibilityLabel("Discard \(failed.summary)")
                     }
                     .font(.caption)
                 }
+                .revealTransition()
             }
         } header: {
             Text("Sync")
         } footer: {
             syncFooter
         }
+        .motionAnimation(value: syncManager.pendingCount)
+        .motionAnimation(value: syncManager.failedMutations.map(\.id))
+        .motionAnimation(value: syncManager.isPausedForAuthorization)
     }
 
     @ViewBuilder
@@ -101,6 +114,7 @@ struct SyncStatusSheet: View {
 /// Adds a small toolbar item while writes are pending or failed. Tapping it shows the sync sheet.
 struct SyncStatusToolbarModifier: ViewModifier {
     @ObservedObject private var syncManager = SyncManager.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showSheet = false
 
     func body(content: Content) -> some View {
@@ -112,6 +126,7 @@ struct SyncStatusToolbarModifier: ViewModifier {
                             showSheet = true
                         } label: {
                             Label("Sign in again", systemImage: "person.crop.circle.badge.exclamationmark")
+                                .symbolEffect(.wiggle, options: .nonRepeating)
                         }
                         .tint(.orange)
                         .accessibilityLabel("Syncing paused: sign in to Hardcover again")
@@ -123,6 +138,7 @@ struct SyncStatusToolbarModifier: ViewModifier {
                             showSheet = true
                         } label: {
                             Label("Sync problems", systemImage: "exclamationmark.arrow.trianglehead.2.clockwise.rotate.90")
+                                .symbolEffect(.bounce, value: syncManager.failedCount)
                         }
                         .tint(.red)
                         .accessibilityLabel("Sync problems: \(syncManager.failedCount) failed")
@@ -133,7 +149,9 @@ struct SyncStatusToolbarModifier: ViewModifier {
                         Button {
                             showSheet = true
                         } label: {
+                            // Turns while changes are being sent, so the user can see they are on their way.
                             Label("Syncing", systemImage: "arrow.triangle.2.circlepath")
+                                .symbolEffect(.rotate, options: .repeating, isActive: !reduceMotion)
                         }
                         .accessibilityLabel("Syncing \(syncManager.pendingCount) pending changes")
                     }
@@ -141,6 +159,7 @@ struct SyncStatusToolbarModifier: ViewModifier {
             }
             .sheet(isPresented: $showSheet) {
                 SyncStatusSheet()
+                    .presentationDetents([.medium, .large])
             }
     }
 }

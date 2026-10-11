@@ -31,6 +31,10 @@ struct BookDetailView: View {
 
     @State private var alertTitle = "Something Went Wrong"
     @State private var alertMessage: String?
+    /// Bumped on every saved change, for success haptics.
+    @State private var savedTick = 0
+    @State private var errorTick = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(book: Book) {
         _fallbackBook = State(initialValue: book)
@@ -85,10 +89,24 @@ struct BookDetailView: View {
                     Label(loadError, systemImage: "exclamationmark.triangle")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
+                    AsyncButton("Try Again", workingTitle: "Loading…", isWorking: model.isLoading) {
+                        await model.load(bookId: fallbackBook.id, service: service)
+                    }
                 }
+                .revealTransition()
             }
         }
         .listStyle(.insetGrouped)
+        // Sections that depend on the server load (reading, review, journal) fade in as it arrives.
+        .motionAnimation(value: model.hasLoaded)
+        .motionAnimation(value: model.loadError)
+        .motionAnimation(value: inLibrary)
+        .motionAnimation(value: book.statusId)
+        .motionAnimation(value: model.reads.count)
+        .motionAnimation(value: model.journal.count)
+        .motionAnimation(value: libraryManager.ownedEditions(for: book.id).count + libraryManager.wishedEditions(for: book.id).count)
+        .sensoryFeedback(.success, trigger: savedTick)
+        .sensoryFeedback(.error, trigger: errorTick)
         .navigationTitle(book.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -124,17 +142,6 @@ struct BookDetailView: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(alertMessage ?? "")
-        }
-        .confirmationDialog(
-            "Remove \(book.title) from your library?",
-            isPresented: $confirmRemove,
-            titleVisibility: .visible
-        ) {
-            Button("Remove from Library", role: .destructive) {
-                removeFromLibrary()
-            }
-        } message: {
-            Text("This deletes this book's status, reads, review and journal on Hardcover.")
         }
         .sheet(isPresented: $showProgressSheet) {
             ProgressUpdateSheet(
@@ -297,14 +304,29 @@ struct BookDetailView: View {
                 }
             } label: {
                 LabeledContent("Status") {
-                    Label(
-                        book.statusLabel ?? "Not in Library",
-                        systemImage: book.statusId.flatMap { ReadingStatus(rawValue: $0)?.icon } ?? "plus.circle"
-                    )
+                    Label {
+                        Text(book.statusLabel ?? "Not in Library")
+                            .contentTransition(.opacity)
+                    } icon: {
+                        Image(systemName: book.statusId.flatMap { ReadingStatus(rawValue: $0)?.icon } ?? "plus.circle")
+                            .contentTransition(.symbolEffect(.replace))
+                    }
                     .labelStyle(.titleAndIcon)
                 }
             }
             .accessibilityHint("Changes the reading status")
+            // Anchored to the control that asks for it, so the dialog points at the Status row.
+            .confirmationDialog(
+                "Remove \(book.title) from your library?",
+                isPresented: $confirmRemove,
+                titleVisibility: .visible
+            ) {
+                Button("Remove from Library", role: .destructive) {
+                    removeFromLibrary()
+                }
+            } message: {
+                Text("This deletes this book's status, reads, review and journal on Hardcover.")
+            }
         }
     }
 
@@ -328,12 +350,14 @@ struct BookDetailView: View {
                     if let fraction = book.progressFraction {
                         ProgressView(value: min(max(fraction, 0), 1))
                             .tint(.orange)
+                            .motionAnimation(value: fraction)
                             .accessibilityLabel("Reading progress")
                             .accessibilityValue("\(Int((min(max(fraction, 0), 1) * 100).rounded())) percent")
                     }
                     Text(book.progressLabel ?? "No progress recorded")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                        .contentTransition(.numericText())
                 }
                 .padding(.vertical, 2)
 
@@ -356,6 +380,7 @@ struct BookDetailView: View {
                 } label: {
                     LabeledContent {
                         Text("\(model.reads.count)")
+                            .contentTransition(.numericText(value: Double(model.reads.count)))
                     } label: {
                         Label("Read History", systemImage: "calendar")
                     }
@@ -376,17 +401,13 @@ struct BookDetailView: View {
                     Text(HalfStarRating.accessibilityText(rating))
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                        .contentTransition(.numericText(value: rating))
                         .accessibilityHidden(true)
                 }
             }
-        } header: {
-            Text("Rating")
-        } footer: {
-            if !inLibrary {
-                Text("Add this book to your library to rate it.")
-            }
-        }
-        .confirmationDialog(
+            .motionAnimation(Motion.quick, value: book.rating)
+            // Anchored to the stars, the control that asked for it.
+            .confirmationDialog(
             "Rate This Book?",
             isPresented: Binding(get: { pendingRating != nil }, set: { if !$0 { pendingRating = nil } }),
             titleVisibility: .visible,
@@ -395,12 +416,21 @@ struct BookDetailView: View {
             Button("Rate") {
                 pendingRating = nil
                 ReadingProgressManager.shared.rate(book: book, rating: rating)
+                savedTick += 1
+                ToastCenter.shared.confirm("Rated and marked as Read", systemImage: "star.fill")
             }
             Button("Cancel", role: .cancel) {
                 pendingRating = nil
             }
         } message: { rating in
             Text(ReadLifecyclePlanner.ratingConfirmation(rating: rating, statusId: book.statusId) ?? "")
+        }
+        } header: {
+            Text("Rating")
+        } footer: {
+            if !inLibrary {
+                Text("Add this book to your library to rate it.")
+            }
         }
     }
 
@@ -418,6 +448,7 @@ struct BookDetailView: View {
 
             ForEach(owned) { entry in
                 copyRow(entry, label: "Owned", tint: .green)
+                    .revealTransition()
                     .swipeActions(edge: .trailing) {
                         Button(role: .destructive) {
                             copyPendingRemoval = PendingCopyRemoval(entry: entry, kind: .owned)
@@ -429,6 +460,7 @@ struct BookDetailView: View {
 
             ForEach(wanted) { entry in
                 copyRow(entry, label: "Wanted", tint: .pink)
+                    .revealTransition()
                     .swipeActions(edge: .trailing) {
                         Button(role: .destructive) {
                             copyPendingRemoval = PendingCopyRemoval(entry: entry, kind: .wish)
@@ -456,24 +488,31 @@ struct BookDetailView: View {
         } footer: {
             Text("Owned and wanted editions are saved to your Hardcover lists, so they follow your account.")
         }
-        // Removing a copy edits the user's Hardcover list, so it needs an explicit confirmation.
-        .confirmationDialog(
-            "Remove this copy?",
+        // Removing a copy edits the user's Hardcover list, so it needs an explicit confirmation. It is started from a
+        // swipe action, which has no control left to anchor a dialog to, so it is a centred alert.
+        .alert(
+            "Remove This Copy?",
             isPresented: Binding(
                 get: { copyPendingRemoval != nil },
                 set: { if !$0 { copyPendingRemoval = nil } }
             ),
-            titleVisibility: .visible,
             presenting: copyPendingRemoval
         ) { removal in
             Button("Remove", role: .destructive) {
-                switch removal.kind {
-                case .owned:
-                    libraryManager.setEditionOwned(removal.entry, owned: false)
-                case .wish:
-                    libraryManager.setEditionWanted(removal.entry, wanted: false)
+                Motion.withMotion {
+                    switch removal.kind {
+                    case .owned:
+                        libraryManager.setEditionOwned(removal.entry, owned: false)
+                    case .wish:
+                        libraryManager.setEditionWanted(removal.entry, wanted: false)
+                    }
                 }
                 copyPendingRemoval = nil
+                savedTick += 1
+                ToastCenter.shared.confirm(
+                    removal.kind == .owned ? "Removed from your copies" : "Removed from your wishlist",
+                    systemImage: "minus.circle.fill"
+                )
             }
             Button("Cancel", role: .cancel) {
                 copyPendingRemoval = nil
@@ -511,9 +550,12 @@ struct BookDetailView: View {
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(tint)
                 if entry.listBookId == nil {
-                    Text("Syncing")
+                    // Saved on this device, waiting for Hardcover.
+                    Label("Syncing", systemImage: "arrow.triangle.2.circlepath")
+                        .labelStyle(.titleAndIcon)
                         .font(.caption2)
                         .foregroundStyle(.tertiary)
+                        .transition(.opacity)
                 }
             }
         }
@@ -524,7 +566,11 @@ struct BookDetailView: View {
 
     private var editionSection: some View {
         Section {
-            LabeledContent("Reading edition", value: readingEditionText)
+            LabeledContent("Reading edition") {
+                Text(readingEditionText)
+                    .contentTransition(.opacity)
+            }
+            .motionAnimation(value: readingEditionText)
 
             if let pages = book.effectivePageCount, !book.isAudiobook {
                 LabeledContent("Pages", value: "\(pages)")
@@ -565,7 +611,11 @@ struct BookDetailView: View {
 
     private var reviewSection: some View {
         Section {
-            if model.reviewText.isEmpty {
+            if !model.hasLoaded {
+                Text("A short placeholder review that is still loading from Hardcover.")
+                    .redacted(reason: .placeholder)
+                    .accessibilityHidden(true)
+            } else if model.reviewText.isEmpty {
                 Text("No review yet")
                     .foregroundStyle(.secondary)
             } else {
@@ -589,7 +639,11 @@ struct BookDetailView: View {
             Text("Review")
         } footer: {
             if !model.hasLoaded {
-                Text("Loading your existing review")
+                HStack(spacing: 6) {
+                    ProgressView()
+                        .controlSize(.mini)
+                    Text("Loading your existing review…")
+                }
             } else if !model.canEditUserText {
                 Text("Your review could not be loaded. Pull to retry before editing it.")
             }
@@ -598,7 +652,11 @@ struct BookDetailView: View {
 
     private var journalSection: some View {
         Section {
-            if model.journal.isEmpty {
+            if !model.hasLoaded {
+                Label("Started reading · a placeholder entry", systemImage: "book")
+                    .redacted(reason: .placeholder)
+                    .accessibilityHidden(true)
+            } else if model.journal.isEmpty {
                 Text("No journal entries yet")
                     .foregroundStyle(.secondary)
             }
@@ -625,6 +683,7 @@ struct BookDetailView: View {
                     }
                 }
                 .accessibilityElement(children: .combine)
+                .revealTransition()
             }
 
             Button {
@@ -648,7 +707,11 @@ struct BookDetailView: View {
             }
             .disabled(!model.canEditUserText)
 
-            if model.privateNotes.isEmpty {
+            if !model.hasLoaded {
+                Text("Private notes placeholder")
+                    .redacted(reason: .placeholder)
+                    .accessibilityHidden(true)
+            } else if model.privateNotes.isEmpty {
                 Text("No private notes")
                     .foregroundStyle(.secondary)
             } else {
@@ -687,7 +750,7 @@ struct BookDetailView: View {
                     .font(.body)
                     .lineLimit(isSynopsisExpanded ? nil : 5)
                 Button(isSynopsisExpanded ? "Show Less" : "Read More") {
-                    withAnimation(.snappy) { isSynopsisExpanded.toggle() }
+                    withAnimation(Motion.animation(.snappy, reduceMotion: reduceMotion)) { isSynopsisExpanded.toggle() }
                 }
                 .font(.subheadline)
             }
@@ -698,7 +761,10 @@ struct BookDetailView: View {
 
     /// Starting, finishing and re-reading go through the reading lifecycle. Other statuses are set directly.
     private func setStatus(_ status: ReadingStatus) {
-        BookActions.setStatus(book, to: status)
+        guard book.statusId != status.rawValue else { return }
+        Motion.withMotion { BookActions.setStatus(book, to: status) }
+        savedTick += 1
+        ToastCenter.shared.confirm(status.confirmation, systemImage: status.icon)
     }
 
     /// Removes the book from the library. An add that has not synced yet is cancelled instead.
@@ -715,6 +781,8 @@ struct BookDetailView: View {
             openReadId: .some(nil)
         )
         model.markRemovedFromLibrary()
+        savedTick += 1
+        ToastCenter.shared.confirm("Removed from your library", systemImage: "trash.fill")
     }
 
     /// Sets the rating. 0 clears it. Rating a Want to Read or Currently Reading book makes Hardcover mark it
@@ -726,6 +794,7 @@ struct BookDetailView: View {
             return
         }
         ReadingProgressManager.shared.rate(book: book, rating: rating)
+        savedTick += 1
     }
 
     private func selectReadingEdition(_ edition: Edition) {
@@ -751,6 +820,8 @@ struct BookDetailView: View {
             editionFormat: edition.format?.rawValue,
             editionAudioSeconds: edition.format == .audiobook ? edition.audioSeconds : nil
         )
+        savedTick += 1
+        ToastCenter.shared.confirm("Reading edition changed", systemImage: "books.vertical.fill")
     }
 
     /// Adds an edition to the Owned list or the wishlist, shown under "Your Copies".
@@ -763,11 +834,18 @@ struct BookDetailView: View {
             pageCount: edition.pageCount,
             coverURL: edition.coverURL
         )
-        if owned {
-            libraryManager.setEditionOwned(entry, owned: true, book: book)
-        } else {
-            libraryManager.setEditionWanted(entry, wanted: true, book: book)
+        Motion.withMotion {
+            if owned {
+                libraryManager.setEditionOwned(entry, owned: true, book: book)
+            } else {
+                libraryManager.setEditionWanted(entry, wanted: true, book: book)
+            }
         }
+        savedTick += 1
+        ToastCenter.shared.confirm(
+            owned ? "Added to your copies" : "Added to your wishlist",
+            systemImage: owned ? "checkmark.circle.fill" : "heart.fill"
+        )
     }
 
     /// Saves progress through the reading lifecycle. It updates the open read and never adds a second one.
@@ -781,7 +859,10 @@ struct BookDetailView: View {
 
         do {
             try ReadingProgressManager.shared.updateProgress(book: book, update: progress)
+            savedTick += 1
+            ToastCenter.shared.confirm("Progress saved", systemImage: "book.pages.fill")
         } catch {
+            errorTick += 1
             alertTitle = "Cannot Save Progress"
             alertMessage = "This book has no page count or audio length, so a percentage cannot be saved. Enter pages or time instead."
         }
@@ -792,30 +873,38 @@ struct BookDetailView: View {
         guard inLibrary else { return }
         SyncManager.shared.enqueueUpdateUserBookReview(bookId: book.id, reviewText: text, hasSpoilers: hasSpoilers)
         model.applyReview(text: text, hasSpoilers: hasSpoilers)
+        savedTick += 1
+        ToastCenter.shared.confirm("Review saved", systemImage: "square.and.pencil")
     }
 
     private func addJournalEntry(event: String, text: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let entry = trimmed.isEmpty ? nil : trimmed
         SyncManager.shared.enqueueInsertReadingJournal(bookId: book.id, event: event, entry: entry, privacySettingId: PrivacyDefaults.journalPrivacyId)
-        model.refreshQueuedOverlays(bookId: book.id)
+        Motion.withMotion { model.refreshQueuedOverlays(bookId: book.id) }
+        savedTick += 1
+        ToastCenter.shared.confirm("Journal entry added", systemImage: "text.book.closed.fill")
     }
 
     /// Queued, so notes saved offline (or before the book's add has synced) are kept and sent later.
     private func saveNotes(_ text: String) {
         guard inLibrary else {
+            errorTick += 1
             alertTitle = "Couldn’t Save Notes"
             alertMessage = "Add this book to your library first."
             return
         }
         SyncManager.shared.enqueueUpdatePrivacy(bookId: book.id, privateNotes: text)
         model.applyNotes(text, privacySettingId: nil)
+        savedTick += 1
+        ToastCenter.shared.confirm("Notes saved", systemImage: "lock.fill")
     }
 
     private func savePrivacy(_ privacySettingId: Int) {
         guard inLibrary, privacySettingId != model.privacySettingId else { return }
         SyncManager.shared.enqueueUpdatePrivacy(bookId: book.id, privacySettingId: privacySettingId)
         model.applyNotes(nil, privacySettingId: privacySettingId)
+        savedTick += 1
     }
 
     // MARK: - Helpers

@@ -15,13 +15,23 @@ struct AllListsView: View {
     var body: some View {
         Group {
             if isLoading && lists.isEmpty {
-                ProgressView("Loading lists…")
+                List {
+                    WorkingRow(title: "Loading lists…")
+                    SkeletonBookRows(count: 4)
+                }
+                .transition(.opacity)
             } else if loadFailed && lists.isEmpty {
-                ContentUnavailableView(
-                    "Could Not Load Lists",
-                    systemImage: "exclamationmark.triangle",
-                    description: Text("Check your connection and pull to refresh.")
-                )
+                ContentUnavailableView {
+                    Label("Could Not Load Lists", systemImage: "exclamationmark.triangle")
+                } description: {
+                    Text("Check your connection and try again.")
+                } actions: {
+                    AsyncButton("Try Again", workingTitle: "Loading…", isWorking: isLoading) {
+                        await loadLists()
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+                .transition(.opacity)
             } else if visibleLists.isEmpty {
                 ContentUnavailableView(
                     "No Lists",
@@ -56,6 +66,8 @@ struct AllListsView: View {
             }
         }
         .navigationTitle("Lists")
+        .motionAnimation(value: isLoading)
+        .motionAnimation(value: lists.count)
         .task { await loadLists() }
         .refreshable { await loadLists() }
     }

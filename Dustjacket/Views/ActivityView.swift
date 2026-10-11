@@ -6,13 +6,29 @@ struct ActivityView: View {
     var body: some View {
         Group {
             if activityManager.isLoading && activityManager.activities.isEmpty {
-                ProgressView("Loading activity…")
+                List {
+                    WorkingRow(title: "Loading activity…")
+                    SkeletonBookRows()
+                }
+                .listStyle(.plain)
+                .transition(.opacity)
             } else if activityManager.activities.isEmpty {
-                ContentUnavailableView(
-                    activityManager.errorMessage == nil ? "No Activity Yet" : "Could Not Load Activity",
-                    systemImage: activityManager.errorMessage == nil ? "clock.arrow.circlepath" : "exclamationmark.triangle",
-                    description: Text(activityManager.errorMessage ?? "Your recent library changes will appear here as you add and read books.")
-                )
+                ContentUnavailableView {
+                    Label(
+                        activityManager.errorMessage == nil ? "No Activity Yet" : "Could Not Load Activity",
+                        systemImage: activityManager.errorMessage == nil ? "clock.arrow.circlepath" : "exclamationmark.triangle"
+                    )
+                } description: {
+                    Text(activityManager.errorMessage ?? "Your recent library changes will appear here as you add and read books.")
+                } actions: {
+                    if activityManager.errorMessage != nil {
+                        AsyncButton("Try Again", workingTitle: "Loading…", isWorking: activityManager.isLoading) {
+                            await activityManager.fetchActivities()
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                }
+                .transition(.opacity)
             } else {
                 List(activityManager.activities) { activity in
                     HStack(spacing: 12) {
@@ -41,6 +57,8 @@ struct ActivityView: View {
             }
         }
         .navigationTitle("Activity")
+        .motionAnimation(value: activityManager.isLoading && activityManager.activities.isEmpty)
+        .motionAnimation(value: activityManager.activities.count)
         .task {
             await activityManager.fetchActivities()
         }

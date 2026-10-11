@@ -85,12 +85,17 @@ struct SeriesDetailView: View {
                 if let catalogueError {
                     Text("Could not load the full series list. \(catalogueError)")
                 } else if catalogue == nil && seriesId != nil {
-                    Text("Loading the full series list…")
+                    HStack(spacing: 6) {
+                        ProgressView()
+                            .controlSize(.mini)
+                        Text("Loading the full series list…")
+                    }
                 }
             }
         }
         .navigationTitle(name)
         .navigationBarTitleDisplayMode(.inline)
+        .motionAnimation(value: volumes.map(\.book.id))
         .task(id: seriesId) {
             await loadCatalogue()
         }

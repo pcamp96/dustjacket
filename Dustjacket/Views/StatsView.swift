@@ -14,8 +14,9 @@ struct StatsView: View {
 
     var body: some View {
         Group {
-            if isLoading && finishedReads.isEmpty && !loadFailed {
+            if isLoading && finishedReads.isEmpty && !loadFailed && libraryManager.books.isEmpty {
                 ProgressView("Loading stats…")
+                    .transition(.opacity)
             } else if libraryManager.books.isEmpty && !libraryManager.isLoading {
                 ContentUnavailableView(
                     "No Stats Yet",
@@ -28,6 +29,17 @@ struct StatsView: View {
         }
         .navigationTitle("Stats")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            // Library stats show at once. This year's finishes load from Hardcover, shown by a spinner here.
+            if isLoading {
+                ToolbarItem(placement: .topBarTrailing) {
+                    ProgressView()
+                        .accessibilityLabel("Loading this year's reads")
+                }
+            }
+        }
+        .motionAnimation(value: finishedReads.count)
+        .motionAnimation(value: isLoading)
         .task { await load() }
         .refreshable { await load() }
     }
@@ -52,7 +64,9 @@ struct StatsView: View {
             }
 
             Section {
-                if loadFailed && finishedReads.isEmpty {
+                if isLoading && finishedReads.isEmpty {
+                    WorkingRow(title: "Loading this year's reads…")
+                } else if loadFailed && finishedReads.isEmpty {
                     Label("Could not load this year's finished reads. Pull to refresh.", systemImage: "exclamationmark.triangle")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)

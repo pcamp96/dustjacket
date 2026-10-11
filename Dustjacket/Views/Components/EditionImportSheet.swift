@@ -58,10 +58,11 @@ struct EditionImportSheet: View {
 
                 if let errorMessage {
                     Section {
-                        Text(errorMessage)
+                        Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
                             .font(.caption)
                             .foregroundStyle(.red)
                     }
+                    .revealTransition()
                 }
             }
             .navigationTitle("Import Edition")
@@ -84,9 +85,15 @@ struct EditionImportSheet: View {
                         }
                     }
                     .disabled(isSubmitting)
+                    .accessibilityLabel(isSubmitting ? "Importing" : "Import")
                 }
             }
+            .disabled(isSubmitting)
+            .motionAnimation(value: errorMessage)
+            .motionAnimation(Motion.quick, value: isSubmitting)
+            .sensoryFeedback(.error, trigger: errorMessage) { _, new in new != nil }
         }
+        .interactiveDismissDisabled(isSubmitting)
     }
 
     private func submit() async {
@@ -107,6 +114,8 @@ struct EditionImportSheet: View {
         do {
             let outcome = try await EditionImportManager.shared.submitImport(draft)
             onComplete(outcome)
+            ToastCenter.shared.show(Toast(message: "Sent to Hardcover", systemImage: "square.and.arrow.up.fill",
+                                          detail: "Import submitted for \(initialDraft.isbn)"))
             dismiss()
         } catch {
             errorMessage = error.localizedDescription

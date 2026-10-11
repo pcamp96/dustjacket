@@ -23,6 +23,8 @@ struct LoginView: View {
                         Image(systemName: "book.closed.fill")
                             .font(.system(size: 56))
                             .foregroundStyle(.tint)
+                            // A gentle pulse while Hardcover's page is open, so the screen never looks stuck.
+                            .symbolEffect(.pulse, isActive: isSigningIn)
                             .accessibilityHidden(true)
                         Text("Dustjacket")
                             .font(.system(.largeTitle, design: .serif, weight: .bold))
@@ -40,20 +42,24 @@ struct LoginView: View {
                     if let notice {
                         Label(notice, systemImage: "info.circle")
                             .font(.footnote)
+                            .revealTransition()
                     }
                     Button {
                         Task { await signInWithHardcover() }
                     } label: {
-                        HStack {
+                        HStack(spacing: 8) {
                             Spacer()
                             if isSigningIn {
                                 ProgressView()
-                            } else {
-                                Text("Sign in with Hardcover").bold()
+                                    .transition(.opacity)
                             }
+                            Text(isSigningIn ? "Signing in…" : "Sign in with Hardcover")
+                                .bold()
+                                .contentTransition(.opacity)
                             Spacer()
                         }
                         .padding(.vertical, 4)
+                        .motionAnimation(Motion.quick, value: isSigningIn)
                     }
                     .buttonStyle(.glassProminent)
                     .disabled(isSigningIn)
@@ -64,6 +70,7 @@ struct LoginView: View {
                         Label(oauthError, systemImage: "exclamationmark.triangle.fill")
                             .font(.footnote)
                             .foregroundStyle(.red)
+                            .revealTransition()
                     }
                 } footer: {
                     Text("Opens Hardcover so you can approve Dustjacket. Your sign-in is stored in the iOS Keychain on this device.")
@@ -72,6 +79,8 @@ struct LoginView: View {
             }
             .navigationTitle("Welcome")
             .navigationBarTitleDisplayMode(.inline)
+            .motionAnimation(value: oauthError)
+            .motionAnimation(value: notice)
             .sensoryFeedback(.error, trigger: failureCount)
             .onAppear {
                 if let stored = SessionCleanup.authNotice {

@@ -8,6 +8,7 @@ struct ScanResultView: View {
 
     @ObservedObject private var libraryManager = LibraryManager.shared
     @State private var didRecord = false
+    @State private var recordedOwned = true
 
     private var libraryBook: Book? {
         libraryManager.anyBook(withID: edition.bookId)
@@ -53,6 +54,7 @@ struct ScanResultView: View {
                             isOwned ? "In Your Copies" : "I Own This Edition",
                             systemImage: isOwned ? "checkmark.circle.fill" : "checkmark.circle"
                         )
+                        .contentTransition(.symbolEffect(.replace))
                         .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
@@ -66,6 +68,7 @@ struct ScanResultView: View {
                             isWanted ? "On Your Wishlist" : "Want This Edition",
                             systemImage: isWanted ? "heart.fill" : "heart"
                         )
+                        .contentTransition(.symbolEffect(.replace))
                         .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.bordered)
@@ -82,6 +85,10 @@ struct ScanResultView: View {
             .padding(.vertical, 24)
             .padding(.horizontal)
         }
+        .motionAnimation(Motion.quick, value: didRecord)
+        .motionAnimation(Motion.quick, value: isOwned)
+        .motionAnimation(Motion.quick, value: isWanted)
+        .sensoryFeedback(.success, trigger: didRecord) { _, new in new }
     }
 
     private var editionFacts: some View {
@@ -119,9 +126,15 @@ struct ScanResultView: View {
         }
 
         if didRecord {
-            Label("Saved to your Hardcover lists", systemImage: "checkmark")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.green)
+            Label {
+                Text(recordedOwned ? "Added to your copies" : "Added to your wishlist")
+            } icon: {
+                Image(systemName: "checkmark.circle.fill")
+                    .symbolEffect(.bounce, value: didRecord)
+            }
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(.green)
+            .revealTransition()
         }
     }
 
@@ -134,6 +147,7 @@ struct ScanResultView: View {
         } else {
             libraryManager.setEditionWanted(entry, wanted: true, book: book)
         }
+        recordedOwned = owned
         didRecord = true
         Task {
             try? await Task.sleep(for: .seconds(1.2))

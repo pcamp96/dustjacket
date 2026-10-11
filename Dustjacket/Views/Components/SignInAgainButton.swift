@@ -154,13 +154,17 @@ struct SignInAgainButton: View {
         Button {
             Task { await signInAgain() }
         } label: {
-            HStack {
+            HStack(spacing: 8) {
                 if state.isRunning {
                     ProgressView()
+                        .transition(.opacity)
                 }
-                Text("Sign in with Hardcover").bold()
+                Text(state.isRunning ? "Signing in…" : "Sign in with Hardcover")
+                    .bold()
+                    .contentTransition(.opacity)
             }
             .frame(maxWidth: .infinity)
+            .motionAnimation(Motion.quick, value: state.isRunning)
         }
     }
 
@@ -179,7 +183,8 @@ struct SignInAgainButton: View {
             )
             switch outcome {
             case .resumed:
-                break
+                ToastCenter.shared.show(Toast(message: "Signed in again", systemImage: "checkmark.circle.fill",
+                                              detail: "Syncing your changes"))
             case .differentAccount(let username):
                 differentAccount = username
                 failureCount += 1
@@ -195,6 +200,8 @@ struct SignInAgainButton: View {
     private func accept(_ candidate: SessionReauthentication.Candidate) async {
         do {
             try await SessionReauthentication.accept(candidate)
+            ToastCenter.shared.show(Toast(message: "Signed in again", systemImage: "checkmark.circle.fill",
+                                          detail: "Syncing your changes"))
         } catch {
             errorMessage = "The new sign-in could not be saved to the Keychain. Try again."
             failureCount += 1
@@ -205,27 +212,51 @@ struct SignInAgainButton: View {
 // MARK: - Banner
 
 /// The persistent, non-blocking prompt shown above every tab while the session needs signing in again.
+/// It slides down from the top when the session expires and slides away once the user has signed in again.
 struct SessionExpiredBanner: View {
     @ObservedObject private var syncManager = SyncManager.shared
 
     var body: some View {
-        if syncManager.isPausedForAuthorization {
-            VStack(alignment: .leading, spacing: 10) {
-                Label {
-                    Text(SessionReauthentication.promptMessage(pendingCount: syncManager.pendingCount))
-                        .font(.subheadline)
-                        .fixedSize(horizontal: false, vertical: true)
-                } icon: {
-                    Image(systemName: "person.crop.circle.badge.exclamationmark")
-                        .foregroundStyle(.orange)
-                }
-                SignInAgainButton()
+        VStack(spacing: 0) {
+            if syncManager.isPausedForAuthorization {
+                SessionExpiredBannerContent(pendingCount: syncManager.pendingCount)
+                    .revealTransition(edge: .top)
             }
-            .padding(14)
-            .glassEffect(.regular, in: .rect(cornerRadius: 20))
-            .padding(.horizontal)
-            .padding(.bottom, 4)
-            .accessibilityElement(children: .contain)
         }
+        .motionAnimation(value: syncManager.isPausedForAuthorization)
+    }
+}
+
+/// The banner's content, separate from `SyncManager` so it can be previewed.
+struct SessionExpiredBannerContent: View {
+    let pendingCount: Int
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label {
+                Text(SessionReauthentication.promptMessage(pendingCount: pendingCount))
+                    .font(.subheadline)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .contentTransition(.numericText(value: Double(pendingCount)))
+            } icon: {
+                Image(systemName: "person.crop.circle.badge.exclamationmark")
+                    .foregroundStyle(.orange)
+                    .symbolEffect(.wiggle, options: .nonRepeating)
+            }
+            SignInAgainButton()
+        }
+        .padding(14)
+        .glassEffect(.regular, in: .rect(cornerRadius: 20))
+        .padding(.horizontal)
+        .padding(.bottom, 4)
+        .motionAnimation(Motion.quick, value: pendingCount)
+        .accessibilityElement(children: .contain)
+    }
+}
+
+#Preview("Session expired banner") {
+    VStack {
+        SessionExpiredBannerContent(pendingCount: 3)
+        Spacer()
     }
 }

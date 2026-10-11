@@ -21,28 +21,33 @@ struct ScannerView: View {
 
             if manager.scanState == .lookingUp {
                 lookingUpCapsule
+                    .revealTransition(edge: .bottom)
             }
 
             if manager.scanState == .missingImport {
                 missingImportCard
+                    .revealTransition(edge: .bottom)
             }
 
             if manager.scanState == .pendingImport {
                 pendingImportCard
+                    .revealTransition(edge: .bottom)
             }
 
             if let message = manager.batchNote ?? manager.errorMessage, manager.scanState == .scanning {
-                Text(message)
+                Label(message, systemImage: manager.errorMessage != nil ? "exclamationmark.triangle.fill" : "info.circle")
                     .font(.caption)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
                     .glassEffect(.regular, in: Capsule())
                     .padding(.bottom, manager.isBatchMode ? 200 : 24)
-                    .transition(.opacity)
+                    .id(message)
+                    .revealTransition(edge: .bottom)
             }
 
             if manager.isBatchMode {
                 batchTray
+                    .revealTransition(edge: .bottom)
             }
         }
         .navigationTitle("Scan")
@@ -59,6 +64,7 @@ struct ScannerView: View {
                         manager.isBatchMode ? "Batch On" : "Batch",
                         systemImage: "square.stack.3d.up.fill"
                     )
+                    .symbolEffect(.bounce, value: manager.isBatchMode)
                 }
                 .tint(manager.isBatchMode ? .orange : nil)
                 .accessibilityHint("Adds each scanned owned edition to a tray")
@@ -83,8 +89,13 @@ struct ScannerView: View {
             }
         }
         .sensoryFeedback(.success, trigger: manager.batchTick)
-        .animation(.snappy, value: manager.scanState)
-        .animation(.snappy, value: manager.batchItems.count)
+        .sensoryFeedback(.error, trigger: manager.errorMessage) { _, new in new != nil }
+        .sensoryFeedback(.impact(weight: .light), trigger: manager.scanState) { _, new in new == .lookingUp }
+        .motionAnimation(.snappy, value: manager.scanState)
+        .motionAnimation(.snappy, value: manager.batchItems.count)
+        .motionAnimation(.snappy, value: manager.isBatchMode)
+        .motionAnimation(.snappy, value: manager.batchNote ?? manager.errorMessage)
+        .toastHost()
     }
 
     private var resultSheetBinding: Binding<Bool> {
@@ -150,8 +161,8 @@ struct ScannerView: View {
                         .multilineTextAlignment(.center)
                 }
             }
-            Button("Check Again") {
-                Task { await manager.refreshPendingImport() }
+            AsyncButton("Check Again", workingTitle: "Checking Hardcover…") {
+                await manager.refreshPendingImport()
             }
             .buttonStyle(.borderedProminent)
             Button("Scan Again") {
@@ -192,8 +203,14 @@ struct ScannerView: View {
     private var batchTray: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Label("\(manager.batchItems.count) added", systemImage: "checkmark.circle")
-                    .font(.headline)
+                Label {
+                    Text("\(manager.batchItems.count) added")
+                        .contentTransition(.numericText(value: Double(manager.batchItems.count)))
+                } icon: {
+                    Image(systemName: "checkmark.circle")
+                        .symbolEffect(.bounce, value: manager.batchItems.count)
+                }
+                .font(.headline)
                 Spacer()
                 Button("Done") {
                     manager.setBatchMode(false)
