@@ -16,6 +16,7 @@
 		0686CEC4F6399C0B922A623D /* KeychainManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E8055AD9BB001EA22E00B23 /* KeychainManager.swift */; };
 		0D16104395A05B2E8E2CD81B /* BookEntity.swift in Sources */ = {isa = PBXBuildFile; fileRef = E926401C1EE3DA01D4590B8A /* BookEntity.swift */; };
 		0FFAABED915486F02880BDCE /* ReplaceTokenView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2938BE892701E904FCDB1733 /* ReplaceTokenView.swift */; };
+		150883FA4E81AC2D82326156 /* FinalCheckTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 16E6910B7FEC9948F7A30E07 /* FinalCheckTests.swift */; };
 		16D14D5532DE56EFE41C1684 /* SessionCleanupTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D1D82D184A6284E2358D8AB /* SessionCleanupTests.swift */; };
 		19523019FD28C9A9699102E7 /* LibraryManagerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 059BADA384535C22A24B0B1B /* LibraryManagerTests.swift */; };
 		19D0181F18582A03E3F85DBF /* DJListMigrationPlannerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9DB74393D19BF62D33A8F8D6 /* DJListMigrationPlannerTests.swift */; };
@@ -179,6 +180,7 @@
 		1154C5308CB79016B482B68A /* AppLogger.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppLogger.swift; sourceTree = "<group>"; };
 		13194C268374FC6A6577C6BC /* DustjacketApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DustjacketApp.swift; sourceTree = "<group>"; };
 		147714384F9DEA6E857F14C5 /* WidgetSnapshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetSnapshot.swift; sourceTree = "<group>"; };
+		16E6910B7FEC9948F7A30E07 /* FinalCheckTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FinalCheckTests.swift; sourceTree = "<group>"; };
 		19AC499825E3C441EFED07B9 /* DeepLinkTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeepLinkTests.swift; sourceTree = "<group>"; };
 		1AF28625130212B62C83D2AA /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		1DF810995C2C4F0675B6F13C /* DJListMigrationPlanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DJListMigrationPlanner.swift; sourceTree = "<group>"; };
@@ -418,6 +420,7 @@
 				A52FF2A36D556187C78E1822 /* BookDetailSupportTests.swift */,
 				19AC499825E3C441EFED07B9 /* DeepLinkTests.swift */,
 				9DB74393D19BF62D33A8F8D6 /* DJListMigrationPlannerTests.swift */,
+				16E6910B7FEC9948F7A30E07 /* FinalCheckTests.swift */,
 				4B6D50ECE8503D99F8260C31 /* HardcoverServiceTests.swift */,
 				70606BE6BF8414111C7BD34D /* IntentSupportTests.swift */,
 				FADFE617218AB4C0AA15C0D6 /* ISBNLookupServiceTests.swift */,
@@ -700,6 +703,7 @@
 				5DA3FBE1804ABF42B89FAC63 /* BookDetailSupportTests.swift in Sources */,
 				19D0181F18582A03E3F85DBF /* DJListMigrationPlannerTests.swift in Sources */,
 				900EEACED2679A3483EBF822 /* DeepLinkTests.swift in Sources */,
+				150883FA4E81AC2D82326156 /* FinalCheckTests.swift in Sources */,
 				1ED3D9C9A0D9A56D5A78B40B /* HardcoverServiceTests.swift in Sources */,
 				CFBE5C5BF28392E0B3BEC44E /* ISBNLookupServiceTests.swift in Sources */,
 				928543DE2DB515DF265B29B6 /* IntentSupportTests.swift in Sources */,

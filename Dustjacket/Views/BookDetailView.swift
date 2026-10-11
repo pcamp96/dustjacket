@@ -342,7 +342,7 @@ struct BookDetailView: View {
                 }
             }
 
-            if inLibrary, !model.reads.isEmpty || model.loadSucceeded {
+            if inLibrary, !model.reads.isEmpty || model.canEditUserText {
                 NavigationLink {
                     ReadHistoryView(
                         model: model,

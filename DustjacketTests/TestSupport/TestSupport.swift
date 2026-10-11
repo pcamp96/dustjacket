@@ -121,8 +121,11 @@ final class TestHardcoverService: HardcoverServiceProtocol, @unchecked Sendable 
     /// Detail results by book id. Falls back to `userBookDetailResult`.
     var userBookDetailByBookId: [Int: HardcoverUserBook] = [:]
     var fetchUserBookDetailCalls: [Int] = []
+    /// Makes detail reads fail, as when the device is offline.
+    var fetchUserBookDetailError: Error?
     func fetchUserBookDetail(bookId: Int) async throws -> HardcoverUserBook? {
         fetchUserBookDetailCalls.append(bookId)
+        if let fetchUserBookDetailError { throw fetchUserBookDetailError }
         return userBookDetailByBookId[bookId] ?? userBookDetailResult
     }
 

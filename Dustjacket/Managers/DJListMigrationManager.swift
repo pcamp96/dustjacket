@@ -48,6 +48,9 @@ final class DJListMigrationManager: ObservableObject {
     private var plannedSources: [Int: Set<Int>] = [:]
     /// Edition formats seen in the preview, used to show migrated rows before Hardcover's reads catch up.
     private var plannedFormats: [EditionKey: BookFormat] = [:]
+    /// Bumped by `reset()` (sign-out). Work started in an older session stops at its next check and
+    /// touches nothing, so the old account's plan is never sent with the next account's token.
+    private var generation = 0
 
     private init() {}
 
@@ -101,6 +104,7 @@ final class DJListMigrationManager: ObservableObject {
     /// Builds the preview: which editions will be owned, which will be wishlisted, and which books will be set to Want to Read.
     func prepareMigration() async {
         guard let service else { return }
+        let prepareGeneration = generation
         phase = .loading
         failures = []
         verified = false
@@ -142,6 +146,8 @@ final class DJListMigrationManager: ObservableObject {
                 }
             }
 
+            // Signed out meanwhile: the preview would describe the next account's library.
+            guard prepareGeneration == generation else { return }
             let library = LibraryManager.shared
             var books: [Int: MigrationBook] = [:]
             for bookId in bookIds {
@@ -179,6 +185,7 @@ final class DJListMigrationManager: ObservableObject {
             verified = plan.isEmpty
             phase = plan.isEmpty ? .finished : .ready
         } catch {
+            guard prepareGeneration == generation else { return }
             phase = .failed(error.localizedDescription)
         }
     }
@@ -190,6 +197,9 @@ final class DJListMigrationManager: ObservableObject {
     func runMigration() async {
         guard phase == .ready, let service else { return }
         let library = LibraryManager.shared
+        let runGeneration = generation
+        /// False once the user signed out. The queue and the library then belong to the next session.
+        func isCurrent() -> Bool { runGeneration == generation }
         phase = .running
         completed = 0
         total = plan.actions.count
@@ -200,6 +210,7 @@ final class DJListMigrationManager: ObservableObject {
         // paused meanwhile, so a queued `edition_owned` cannot toggle an edition between the server check
         // below and the migration's own call.
         await MutationQueue.shared.suspend()
+        guard isCurrent() else { return }
 
         // edition_owned is a toggle, and wishlist rows can duplicate. Read both from the server once,
         // then skip anything already there.
@@ -211,17 +222,21 @@ final class DJListMigrationManager: ObservableObject {
                 row.edition_id.map { EditionKey(bookId: row.book_id, editionId: $0) }
             })
         } catch {
+            guard isCurrent() else { return }
             await MutationQueue.shared.resume()
             phase = .failed("Couldn't read your Owned list and wishlist from Hardcover. Nothing was changed. \(error.localizedDescription)")
             return
         }
 
         for action in plan.actions {
+            // Signed out meanwhile: stop. Sign-out already reset the queue, so it is not resumed here.
+            guard isCurrent() else { return }
             do {
                 switch action {
                 case .markOwned(let key, _):
                     if !ownedOnServer.contains(key.editionId) {
                         let rowId = try await service.markEditionOwned(editionId: key.editionId)
+                        guard isCurrent() else { return }
                         ownedOnServer.insert(key.editionId)
                         library.recordDirectListRowAdded(kind: .owned, entry: EditionListEntry(
                             bookId: key.bookId, editionId: key.editionId, listBookId: rowId, format: plannedFormats[key]
@@ -231,7 +246,9 @@ final class DJListMigrationManager: ObservableObject {
                 case .addToWishlist(let key, _):
                     if !wishedOnServer.contains(key) {
                         let listId = try await service.findOrCreateWishlistListId()
+                        guard isCurrent() else { return }
                         let rowId = try await service.addEditionToList(bookId: key.bookId, editionId: key.editionId, listId: listId)
+                        guard isCurrent() else { return }
                         wishedOnServer.insert(key)
                         library.recordDirectListRowAdded(kind: .wish, entry: EditionListEntry(
                             bookId: key.bookId, editionId: key.editionId, listBookId: rowId, format: plannedFormats[key]
@@ -242,7 +259,9 @@ final class DJListMigrationManager: ObservableObject {
                     // The entry may exist on Hardcover even when the local library does not show it.
                     if library.userBookId(for: bookId) == nil,
                        try await service.fetchUserBookDetail(bookId: bookId) == nil {
+                        guard isCurrent() else { return }
                         let userBook = try await service.insertUserBook(bookId: bookId, statusId: ReadLifecyclePlanner.wantToReadStatusId, editionId: nil)
+                        guard isCurrent() else { return }
                         // Shown at once, and kept through the settle window while Hardcover's reads catch up.
                         library.applyUserBookInserted(bookId: bookId, userBook: userBook)
                         library.noteUserBookWriteSynced(bookId: bookId)
@@ -250,12 +269,16 @@ final class DJListMigrationManager: ObservableObject {
                 }
                 completed += 1
             } catch {
+                guard isCurrent() else { return }
                 failures.append(Failure(description: Self.describe(action), message: error.localizedDescription))
             }
         }
 
+        guard isCurrent() else { return }
         await MutationQueue.shared.resume()
+        guard isCurrent() else { return }
         await library.refreshAll()
+        guard isCurrent() else { return }
         verified = failures.isEmpty
         phase = .finished
     }
@@ -293,6 +316,7 @@ final class DJListMigrationManager: ObservableObject {
     }
 
     func reset() {
+        generation += 1
         phase = .idle
         plan = DJListMigrationPlan()
         completed = 0

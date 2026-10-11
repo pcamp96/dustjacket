@@ -32,6 +32,8 @@ final class CachedBook {
     var privacySettingId: Int?
     var reviewText: String?
     var reviewHasSpoilers: Bool?
+    /// The book's reads (JSON `[HardcoverUserBookRead]`), so read history can be seen and edited offline.
+    var readsData: Data?
     var detailCachedAt: Date?
     var lastSynced: Date
 

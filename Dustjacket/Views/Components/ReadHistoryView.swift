@@ -192,7 +192,7 @@ struct ReadHistoryView: View {
 
     private func save(_ input: HardcoverReadInput, for read: HardcoverUserBookRead) {
         SyncManager.shared.enqueueEditRead(bookId: book.id, readId: read.id, input: input)
-        model.refreshQueuedOverlays(bookId: book.id)
+        model.applyReadEdit(bookId: book.id, readId: read.id, input: input)
 
         let wasOpen = read.finished_at == nil
         let isOpenRead = wasOpen && (currentBook.openReadId == nil || currentBook.openReadId == read.id)
@@ -219,7 +219,7 @@ struct ReadHistoryView: View {
     private func delete(_ read: HardcoverUserBookRead) {
         readPendingDelete = nil
         SyncManager.shared.enqueueDeleteRead(bookId: book.id, readId: read.id)
-        model.refreshQueuedOverlays(bookId: book.id)
+        model.applyReadDeleted(bookId: book.id, readId: read.id)
     }
 
     /// Whether an edit left the status out of step with the reads, and which status to offer.
