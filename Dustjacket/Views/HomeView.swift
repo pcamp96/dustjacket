@@ -26,6 +26,7 @@ struct HomeView: View {
             ProgressUpdateSheet(
                 bookTitle: book.title,
                 totalPages: book.effectivePageCount,
+                totalSeconds: book.editionAudioSeconds,
                 isAudiobook: book.isAudiobook,
                 currentPage: book.currentProgress ?? 0,
                 currentPercent: book.progressPercent ?? 0,

@@ -1,5 +1,7 @@
 import SwiftUI
 
+/// The Search tab. Browsing shows the scan button and recent searches. Typing shows Hardcover results,
+/// or the edition for an ISBN, including the missing-ISBN import flow.
 struct SearchView: View {
     let hardcoverService: HardcoverServiceProtocol
 
@@ -13,75 +15,15 @@ struct SearchView: View {
     @State private var searchError: String?
     @State private var searchTask: Task<Void, Never>?
     @State private var importSheetDraft: MissingEditionDraft?
+    @State private var showScanner = false
+    @State private var recents = RecentSearches.load()
 
     var body: some View {
         List {
-            if !hasSearched && results.isEmpty && !hasISBNLookupState {
-                ContentUnavailableView(
-                    "Search Hardcover",
-                    systemImage: "magnifyingglass",
-                    description: Text("Search by title, author, or ISBN.")
-                )
-                .listRowSeparator(.hidden)
-            } else if hasSearched && results.isEmpty && !isSearching && !hasISBNLookupState {
-                VStack(spacing: 8) {
-                    ContentUnavailableView.search(text: query)
-                    if let searchError {
-                        Text(searchError)
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                            .padding(.horizontal)
-                    }
-                }
-                .listRowSeparator(.hidden)
+            if isBrowsing {
+                browseContent
             } else {
-                if let edition = editionResult {
-                    NavigationLink {
-                        BookDetailView(book: Book(from: edition))
-                    } label: {
-                        editionResultRow(edition)
-                    }
-                }
-
-                if let pendingImport {
-                    pendingImportRow(pendingImport)
-                }
-
-                if let missingImportDraft {
-                    missingImportRow(missingImportDraft)
-                }
-
-                // Text search results
-                ForEach(results, id: \.id) { result in
-                    NavigationLink {
-                        BookDetailView(book: Book(
-                            id: result.id ?? 0,
-                            title: result.title ?? "Unknown",
-                            authorNames: result.authorNames,
-                            coverURL: result.imageURL,
-                            slug: result.slug,
-                            pageCount: nil,
-                            isbn13: nil,
-                            seriesID: nil,
-                            seriesName: nil,
-                            seriesPosition: nil,
-                            statusId: nil,
-                            rating: nil,
-                            userBookId: nil,
-                            currentProgress: nil,
-                            progressPercent: nil,
-                            progressSeconds: nil,
-                            editionId: nil,
-                            editionPageCount: nil,
-                            editionFormat: nil,
-                            editionAudioSeconds: nil,
-                            openReadId: nil,
-                            lastReadAt: nil
-                        ))
-                    } label: {
-                        searchResultRow(result)
-                    }
-                }
+                resultsContent
             }
 
             if isSearching {
@@ -93,8 +35,23 @@ struct SearchView: View {
                 .listRowSeparator(.hidden)
             }
         }
-        .listStyle(.plain)
-        .searchable(text: $query, prompt: "Books, authors, ISBN...")
+        .listStyle(.insetGrouped)
+        .searchable(text: $query, prompt: "Books, authors, or ISBN")
+        .navigationDestination(for: Book.self) { BookDetailView(book: $0) }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    showScanner = true
+                } label: {
+                    Label("Scan Barcode", systemImage: "barcode.viewfinder")
+                }
+            }
+        }
+        .fullScreenCover(isPresented: $showScanner) {
+            NavigationStack {
+                ScannerView(hardcoverService: hardcoverService)
+            }
+        }
         .sheet(item: $importSheetDraft) { draft in
             EditionImportSheet(initialDraft: draft) { outcome in
                 applyISBNLookupOutcome(outcome)
@@ -108,29 +65,107 @@ struct SearchView: View {
         }
     }
 
+    private var isBrowsing: Bool {
+        query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !hasISBNLookupState
+    }
+
+    // MARK: - Browsing
+
+    @ViewBuilder
+    private var browseContent: some View {
+        Section {
+            Button {
+                showScanner = true
+            } label: {
+                Label("Scan a Barcode", systemImage: "barcode.viewfinder")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .listRowBackground(Color.clear)
+            .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+        } footer: {
+            Text("Scan the barcode on the back of a book. You can also type an ISBN into search.")
+        }
+
+        if recents.queries.isEmpty {
+            ContentUnavailableView(
+                "Search Hardcover",
+                systemImage: "magnifyingglass",
+                description: Text("Search by title, author, or ISBN.")
+            )
+            .listRowBackground(Color.clear)
+        } else {
+            Section {
+                ForEach(recents.queries, id: \.self) { recent in
+                    Button {
+                        query = recent
+                    } label: {
+                        Label(recent, systemImage: "clock.arrow.circlepath")
+                            .foregroundStyle(.primary)
+                    }
+                }
+            } header: {
+                HStack {
+                    Text("Recent Searches")
+                    Spacer()
+                    Button("Clear") {
+                        recents.clear()
+                        recents.save()
+                    }
+                    .font(.caption)
+                    .textCase(nil)
+                }
+            }
+        }
+    }
+
+    // MARK: - Results
+
+    @ViewBuilder
+    private var resultsContent: some View {
+        if hasSearched && results.isEmpty && !isSearching && !hasISBNLookupState {
+            VStack(spacing: 8) {
+                ContentUnavailableView.search(text: query)
+                if let searchError {
+                    Text(searchError)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .padding(.horizontal)
+                }
+            }
+            .listRowSeparator(.hidden)
+        } else {
+            if let edition = editionResult {
+                NavigationLink(value: Book(from: edition)) {
+                    editionResultRow(edition)
+                }
+            }
+
+            if let pendingImport {
+                pendingImportRow(pendingImport)
+            }
+
+            if let missingImportDraft {
+                missingImportRow(missingImportDraft)
+            }
+
+            Section {
+                ForEach(results, id: \.id) { result in
+                    NavigationLink(value: Book(searchResult: result)) {
+                        searchResultRow(result)
+                    }
+                }
+            }
+        }
+    }
+
     private func searchResultRow(_ result: HardcoverSearchResult) -> some View {
         HStack(spacing: 12) {
-            if let imageURL = result.imageURL, let url = URL(string: imageURL) {
-                AsyncImage(url: url) { image in
-                    image
-                        .resizable()
-                        .scaledToFill()
-                } placeholder: {
-                    RoundedRectangle(cornerRadius: 4)
-                        .fill(.quaternary)
-                }
-                .frame(width: 44, height: 66)
-                .clipShape(RoundedRectangle(cornerRadius: 4))
-            } else {
-                RoundedRectangle(cornerRadius: 4)
-                    .fill(.quaternary)
-                    .frame(width: 44, height: 66)
-                    .overlay {
-                        Image(systemName: "book.closed.fill")
-                            .font(.caption)
-                            .foregroundStyle(.tertiary)
-                    }
-            }
+            BookCoverView(url: result.imageURL, width: 44, height: 66, cornerRadius: 4)
+                .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(result.title ?? "Unknown Title")
@@ -150,24 +185,8 @@ struct SearchView: View {
 
     private func editionResultRow(_ edition: Edition) -> some View {
         HStack(spacing: 12) {
-            if let coverURL = edition.coverURL, let url = URL(string: coverURL) {
-                AsyncImage(url: url) { image in
-                    image.resizable().scaledToFill()
-                } placeholder: {
-                    RoundedRectangle(cornerRadius: 4).fill(.quaternary)
-                }
-                .frame(width: 44, height: 66)
-                .clipShape(RoundedRectangle(cornerRadius: 4))
-            } else {
-                RoundedRectangle(cornerRadius: 4)
-                    .fill(.quaternary)
-                    .frame(width: 44, height: 66)
-                    .overlay {
-                        Image(systemName: "book.closed.fill")
-                            .font(.caption)
-                            .foregroundStyle(.tertiary)
-                    }
-            }
+            BookCoverView(url: edition.coverURL, width: 44, height: 66, cornerRadius: 4)
+                .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(edition.bookTitle ?? edition.title ?? "Unknown")
@@ -184,7 +203,7 @@ struct SearchView: View {
                     if let format = edition.format {
                         Label(format.rawValue, systemImage: format.icon)
                     }
-                    if let isbn = edition.isbn13 {
+                    if let isbn = edition.displayISBN {
                         Text(isbn)
                     }
                     if let pages = edition.pageCount {
@@ -311,6 +330,7 @@ struct SearchView: View {
                 results = []
                 hasSearched = true
                 isSearching = false
+                recordRecentSearch(trimmed)
                 return
             } catch {
                 guard !Task.isCancelled, isCurrentQuery(trimmed) else { return }
@@ -327,6 +347,9 @@ struct SearchView: View {
             guard !Task.isCancelled, isCurrentQuery(trimmed) else { return }
             results = foundResults
             hasSearched = true
+            if !foundResults.isEmpty {
+                recordRecentSearch(trimmed)
+            }
         } catch {
             guard !Task.isCancelled, isCurrentQuery(trimmed) else { return }
             hasSearched = true
@@ -334,6 +357,12 @@ struct SearchView: View {
             searchError = error.localizedDescription
         }
         isSearching = false
+    }
+
+    /// Remembers queries that found something, so the browse view can offer them again.
+    private func recordRecentSearch(_ text: String) {
+        recents.record(text)
+        recents.save()
     }
 
     private func applyISBNLookupOutcome(_ outcome: ISBNLookupOutcome) {

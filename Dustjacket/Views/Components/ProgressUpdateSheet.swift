@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 enum ProgressMode: String, CaseIterable {
     case pages = "Pages"
@@ -6,42 +7,33 @@ enum ProgressMode: String, CaseIterable {
     case percent = "Percent"
 }
 
-/// The result of a progress update — one of three types
+/// A progress value as the user entered it. Percentages are converted to pages or seconds before they are saved.
 enum ProgressUpdate {
     case pages(Int)
     case percent(Double)
     case seconds(Int)
 }
 
+/// Enters progress for the open read. Offers only the units the book can support: pages or time, and percent when a total is known.
 struct ProgressUpdateSheet: View {
     let bookTitle: String
     let totalPages: Int?
+    let totalSeconds: Int?
     let isAudiobook: Bool
-    let initialPages: Int
-    let initialPercent: Double
-    let initialSeconds: Int
     var onSave: (ProgressUpdate) -> Void
     var onMarkFinished: (() -> Void)?
 
     @Environment(\.dismiss) private var dismiss
     @State private var mode: ProgressMode
-    @State private var currentPage: Int
-    @State private var currentPercent: Double
+    @State private var pages: Int
+    @State private var percent: Double
     @State private var hours: Int
     @State private var minutes: Int
-
-    /// Available modes based on whether this is an audiobook
-    var availableModes: [ProgressMode] {
-        if isAudiobook {
-            return [.time, .percent]
-        } else {
-            return [.pages, .percent]
-        }
-    }
 
     init(
         bookTitle: String,
         totalPages: Int?,
+        totalSeconds: Int? = nil,
         isAudiobook: Bool = false,
         currentPage: Int = 0,
         currentPercent: Double = 0,
@@ -51,95 +43,78 @@ struct ProgressUpdateSheet: View {
     ) {
         self.bookTitle = bookTitle
         self.totalPages = totalPages
+        self.totalSeconds = totalSeconds
         self.isAudiobook = isAudiobook
-        self.initialPages = currentPage
-        self.initialPercent = currentPercent
-        self.initialSeconds = currentSeconds
         self.onSave = onSave
         self.onMarkFinished = onMarkFinished
 
-        // Default mode based on format
-        let defaultMode: ProgressMode
+        let hasTotal = isAudiobook ? totalSeconds != nil : totalPages != nil
+        let initialMode: ProgressMode
         if isAudiobook {
-            defaultMode = currentSeconds > 0 ? .time : .percent
+            initialMode = currentSeconds > 0 || !hasTotal ? .time : .percent
+        } else if currentPage > 0 || !hasTotal {
+            initialMode = .pages
         } else {
-            if currentPage > 0 && totalPages != nil {
-                defaultMode = .pages
-            } else if currentPercent > 0 {
-                defaultMode = .percent
-            } else if totalPages != nil {
-                defaultMode = .pages
-            } else {
-                defaultMode = .percent
-            }
+            initialMode = .percent
         }
 
-        _mode = State(initialValue: defaultMode)
-        _currentPage = State(initialValue: currentPage)
-        _currentPercent = State(initialValue: currentPercent > 0 ? currentPercent : 0)
+        _mode = State(initialValue: initialMode)
+        _pages = State(initialValue: currentPage)
+        _percent = State(initialValue: min(max(currentPercent, 0), 100))
         _hours = State(initialValue: currentSeconds / 3600)
         _minutes = State(initialValue: (currentSeconds % 3600) / 60)
     }
 
+    /// Percent needs a known total. Without one, the sheet offers only pages or time.
+    private var availableModes: [ProgressMode] {
+        if isAudiobook {
+            return totalSeconds != nil ? [.time, .percent] : [.time]
+        }
+        return totalPages != nil ? [.pages, .percent] : [.pages]
+    }
+
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 24) {
-                    // Mode picker
-                    Picker("Progress Type", selection: $mode) {
-                        ForEach(availableModes, id: \.self) { m in
-                            Text(m.rawValue).tag(m)
+            Form {
+                Section {
+                    Picker("Progress type", selection: $mode) {
+                        ForEach(availableModes, id: \.self) { option in
+                            Text(option.rawValue).tag(option)
                         }
                     }
                     .pickerStyle(.segmented)
-                    .padding(.top, 8)
+                    .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                }
 
-                    // Progress display
-                    progressHeader
+                Section {
+                    inputForMode
+                } footer: {
+                    Text(footerText)
+                }
 
-                    // Input for selected mode
-                    switch mode {
-                    case .pages:
-                        pagesInput
-                    case .time:
-                        timeInput
-                    case .percent:
-                        percentInput
+                Section {
+                    Button {
+                        save(currentUpdate)
+                    } label: {
+                        Text("Save Progress")
+                            .frame(maxWidth: .infinity)
+                            .fontWeight(.semibold)
                     }
+                    .disabled(!canSave)
 
-                    Spacer(minLength: 24)
-
-                    // Actions
-                    VStack(spacing: 12) {
+                    if let onMarkFinished {
                         Button {
-                            onSave(currentUpdate)
+                            onMarkFinished()
+                            UINotificationFeedbackGenerator().notificationOccurred(.success)
                             dismiss()
                         } label: {
-                            Text("Save Progress")
-                                .fontWeight(.semibold)
-                                .foregroundStyle(.white)
+                            Label("Mark as Finished", systemImage: "checkmark.circle")
                                 .frame(maxWidth: .infinity)
-                                .padding(.vertical, 14)
-                                .background(Color.accentColor)
-                                .clipShape(RoundedRectangle(cornerRadius: 12))
-                        }
-
-                        if let onMarkFinished {
-                            Button {
-                                onMarkFinished()
-                                dismiss()
-                            } label: {
-                                Label("Mark as Finished", systemImage: "checkmark.circle")
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 12)
-                            }
-                            .buttonStyle(.bordered)
                         }
                     }
                 }
-                .padding()
             }
-            .navigationTitle("Update Progress")
+            .navigationTitle(bookTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -147,235 +122,85 @@ struct ProgressUpdateSheet: View {
                 }
             }
         }
-        .presentationDetents([.medium])
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
     }
 
-    // MARK: - Progress Header
+    // MARK: - Inputs
 
     @ViewBuilder
-    private var progressHeader: some View {
-        VStack(spacing: 8) {
-            if let fraction = displayFraction {
-                ProgressView(value: fraction)
-                    .tint(.accentColor)
-                Text("\(Int(fraction * 100))%")
-                    .font(.title2.bold())
-            }
-
-            Text(displayLabel)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-        }
-        .padding(.top)
-    }
-
-    // MARK: - Pages Input
-
-    private var pagesInput: some View {
-        VStack(spacing: 12) {
-            Text("Current Page")
-                .font(.subheadline.bold())
-
-            HStack(spacing: 16) {
-                Button {
-                    currentPage = max(0, currentPage - 10)
-                } label: {
-                    Image(systemName: "minus.circle.fill")
-                        .font(.title2)
-                }
-                .disabled(currentPage <= 0)
-
-                TextField("Page", value: $currentPage, format: .number)
-                    .textFieldStyle(.roundedBorder)
+    private var inputForMode: some View {
+        switch mode {
+        case .pages:
+            LabeledContent("Current page") {
+                TextField("Page", value: $pages, format: .number)
                     .keyboardType(.numberPad)
-                    .frame(width: 80)
-                    .multilineTextAlignment(.center)
-
-                Button {
-                    let max = totalPages ?? 10000
-                    currentPage = min(max, currentPage + 10)
-                } label: {
-                    Image(systemName: "plus.circle.fill")
-                        .font(.title2)
-                }
+                    .multilineTextAlignment(.trailing)
+                    .accessibilityLabel("Current page")
             }
-
-            // Quick jump buttons
-            if let total = totalPages, total > 0 {
-                HStack(spacing: 8) {
-                    ForEach([25, 50, 75, 100], id: \.self) { pct in
-                        Button("\(pct)%") {
-                            currentPage = Int(Double(total) * Double(pct) / 100.0)
-                        }
-                        .buttonStyle(.bordered)
-                        .font(.caption)
-                    }
+        case .time:
+            HStack {
+                Stepper("Hours \(hours)", value: $hours, in: 0...99)
+                Stepper("Minutes \(minutes)", value: $minutes, in: 0...59)
+            }
+            LabeledContent("Listened") {
+                Text(String(format: "%d h %02d m", hours, minutes))
+                    .monospacedDigit()
+            }
+        case .percent:
+            VStack(alignment: .leading, spacing: 8) {
+                LabeledContent("Complete") {
+                    Text("\(Int(percent.rounded()))%")
+                        .monospacedDigit()
                 }
+                Slider(value: $percent, in: 0...100, step: 1)
+                    .accessibilityLabel("Percent complete")
+                    .accessibilityValue("\(Int(percent.rounded())) percent")
             }
         }
     }
 
-    // MARK: - Time Input
-
-    private var timeInput: some View {
-        VStack(spacing: 12) {
-            Text("Time Listened")
-                .font(.subheadline.bold())
-
-            HStack(spacing: 4) {
-                HStack(spacing: 16) {
-                    Button {
-                        if hours > 0 { hours -= 1 }
-                    } label: {
-                        Image(systemName: "minus.circle.fill")
-                            .font(.title2)
-                    }
-                    .disabled(hours <= 0)
-
-                    VStack(spacing: 2) {
-                        TextField("0", value: $hours, format: .number)
-                            .textFieldStyle(.roundedBorder)
-                            .keyboardType(.numberPad)
-                            .frame(width: 60)
-                            .multilineTextAlignment(.center)
-                        Text("hours")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-
-                    Button {
-                        hours += 1
-                    } label: {
-                        Image(systemName: "plus.circle.fill")
-                            .font(.title2)
-                    }
-                }
-
-                Text(":")
-                    .font(.title2)
-                    .padding(.horizontal, 4)
-                    .padding(.bottom, 14)
-
-                HStack(spacing: 16) {
-                    Button {
-                        if minutes >= 5 {
-                            minutes -= 5
-                        } else if hours > 0 {
-                            hours -= 1
-                            minutes = 55
-                        }
-                    } label: {
-                        Image(systemName: "minus.circle.fill")
-                            .font(.title2)
-                    }
-                    .disabled(hours == 0 && minutes < 5)
-
-                    VStack(spacing: 2) {
-                        TextField("0", value: $minutes, format: .number)
-                            .textFieldStyle(.roundedBorder)
-                            .keyboardType(.numberPad)
-                            .frame(width: 60)
-                            .multilineTextAlignment(.center)
-                        Text("min")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-
-                    Button {
-                        if minutes < 55 {
-                            minutes += 5
-                        } else {
-                            minutes = 0
-                            hours += 1
-                        }
-                    } label: {
-                        Image(systemName: "plus.circle.fill")
-                            .font(.title2)
-                    }
-                }
+    private var footerText: String {
+        switch mode {
+        case .pages:
+            if let totalPages { return "Of \(totalPages) pages" }
+            return "Page count unknown for this edition."
+        case .time:
+            if let totalSeconds {
+                let total = totalSeconds / 60
+                return "Audio length \(total / 60) h \(total % 60) m"
             }
+            return "Audio length unknown for this edition."
+        case .percent:
+            if isAudiobook, let totalSeconds {
+                return "Converted to listening time using the \(totalSeconds / 3600) h audio length."
+            }
+            if let totalPages {
+                return "Converted to pages using the \(totalPages)-page count."
+            }
+            return ""
         }
     }
 
-    // MARK: - Percent Input
-
-    private var percentInput: some View {
-        VStack(spacing: 12) {
-            Text("Percentage Complete")
-                .font(.subheadline.bold())
-
-            HStack(spacing: 16) {
-                Button {
-                    currentPercent = max(0, currentPercent - 5)
-                } label: {
-                    Image(systemName: "minus.circle.fill")
-                        .font(.title2)
-                }
-                .disabled(currentPercent <= 0)
-
-                TextField("0", value: $currentPercent, format: .number)
-                    .textFieldStyle(.roundedBorder)
-                    .keyboardType(.decimalPad)
-                    .frame(width: 80)
-                    .multilineTextAlignment(.center)
-
-                Button {
-                    currentPercent = min(100, currentPercent + 5)
-                } label: {
-                    Image(systemName: "plus.circle.fill")
-                        .font(.title2)
-                }
-            }
-
-            // Quick jump buttons
-            HStack(spacing: 8) {
-                ForEach([25, 50, 75, 100], id: \.self) { pct in
-                    Button("\(pct)%") {
-                        currentPercent = Double(pct)
-                    }
-                    .buttonStyle(.bordered)
-                    .font(.caption)
-                }
-            }
+    private var canSave: Bool {
+        switch mode {
+        case .pages: return pages >= 0
+        case .time: return hours > 0 || minutes > 0
+        case .percent: return true
         }
     }
-
-    // MARK: - Computed
 
     private var currentUpdate: ProgressUpdate {
         switch mode {
-        case .pages:
-            return .pages(currentPage)
-        case .time:
-            return .seconds(hours * 3600 + minutes * 60)
-        case .percent:
-            return .percent(currentPercent)
+        case .pages: return .pages(pages)
+        case .percent: return .percent(percent)
+        case .time: return .seconds(hours * 3600 + minutes * 60)
         }
     }
 
-    private var displayFraction: Double? {
-        switch mode {
-        case .pages:
-            guard let total = totalPages, total > 0 else { return nil }
-            return Double(currentPage) / Double(total)
-        case .time:
-            return nil // No total duration known
-        case .percent:
-            return currentPercent / 100.0
-        }
-    }
-
-    private var displayLabel: String {
-        switch mode {
-        case .pages:
-            if let total = totalPages {
-                return "\(currentPage) of \(total) pages"
-            }
-            return "Page \(currentPage)"
-        case .time:
-            return "\(hours)h \(minutes)m listened"
-        case .percent:
-            return "\(Int(currentPercent))% complete"
-        }
+    private func save(_ update: ProgressUpdate) {
+        onSave(update)
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        dismiss()
     }
 }

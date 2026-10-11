@@ -47,7 +47,6 @@ struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var selectedTab: AppTab = .home
-    @State private var showScanner = false
     @State private var showMigrationPrompt = false
     @State private var showMigrationSheet = false
 
@@ -68,26 +67,6 @@ struct ContentView: View {
             Tab("Search", systemImage: "magnifyingglass", value: AppTab.search, role: .search) {
                 NavigationStack {
                     SearchView(hardcoverService: hardcoverService)
-                        .navigationTitle("Search")
-                        .toolbar {
-                            ToolbarItem(placement: .topBarTrailing) {
-                                Button {
-                                    showScanner = true
-                                } label: {
-                                    Label("Scan Barcode", systemImage: "barcode.viewfinder")
-                                }
-                            }
-                        }
-                }
-                .sheet(isPresented: $showScanner) {
-                    NavigationStack {
-                        ScannerView(hardcoverService: hardcoverService)
-                            .toolbar {
-                                ToolbarItem(placement: .cancellationAction) {
-                                    Button("Close") { showScanner = false }
-                                }
-                            }
-                    }
                 }
             }
 

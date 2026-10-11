@@ -9,6 +9,8 @@ protocol HardcoverServiceProtocol: Sendable {
     // Search and books
     func searchBooks(query: String, page: Int, perPage: Int) async throws -> [HardcoverSearchResult]
     func getBookDetails(bookId: Int) async throws -> Book
+    /// The book's description (synopsis), or nil when Hardcover has none.
+    func getBookDescription(bookId: Int) async throws -> String?
     func getEditionByISBN(_ isbn: String) async throws -> [HardcoverEdition]
     func upsertBookByISBN(_ isbn: String) async throws -> ISBNImportSubmissionResult
     func getEditionsByBookId(_ bookId: Int) async throws -> [HardcoverEdition]
@@ -114,6 +116,12 @@ enum HardcoverSelections {
         finished_at
     }
     book { \(book) }
+    """
+
+    /// Book fields plus the synopsis. Used by the book detail screen only, so library pages stay small.
+    static let bookWithDescription = """
+    \(book)
+    description
     """
 
     /// Fields for the book detail screen: review, journal, notes, ownership and every read.
@@ -576,6 +584,26 @@ final class HardcoverService: HardcoverServiceProtocol, @unchecked Sendable {
     }
 
     // MARK: - Private helpers
+
+    func getBookDescription(bookId: Int) async throws -> String? {
+        let query = """
+        query BookDescription($bookId: Int!) {
+            books(where: { id: { _eq: $bookId } }, limit: 1) {
+                \(HardcoverSelections.bookWithDescription)
+            }
+        }
+        """
+        let books: [HardcoverBook] = try await client.execute(
+            query: query,
+            variables: ["bookId": bookId],
+            responseKeyPath: "books",
+            responseType: [HardcoverBook].self
+        )
+        guard let text = books.first?.description?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else {
+            return nil
+        }
+        return text
+    }
 
     private func getBookById(_ bookId: Int) async throws -> HardcoverBook {
         let query = """

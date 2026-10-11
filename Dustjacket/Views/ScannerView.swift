@@ -1,9 +1,12 @@
 import SwiftUI
 import VisionKit
 
+/// Full-screen barcode scanner, opened from Search. Single scans open a result sheet. Batch mode adds each
+/// owned edition to a tray that can be undone one item at a time.
 struct ScannerView: View {
     @StateObject private var manager: ScannerManager
     @State private var importSheetDraft: MissingEditionDraft?
+    @Environment(\.dismiss) private var dismiss
     let hardcoverService: HardcoverServiceProtocol
 
     init(hardcoverService: HardcoverServiceProtocol) {
@@ -12,159 +15,238 @@ struct ScannerView: View {
     }
 
     var body: some View {
-        ZStack {
-            switch manager.scanState {
-            case .scanning:
-                scannerSurface
+        ZStack(alignment: .bottom) {
+            scannerSurface
+                .ignoresSafeArea()
 
-            case .lookingUp:
-                ZStack {
-                    Color.black.ignoresSafeArea()
-
-                    VStack(spacing: 16) {
-                        ProgressView()
-                            .scaleEffect(1.5)
-                        Text("Looking up \(manager.lastScannedISBN ?? "book")...")
-                            .font(.headline)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
-            case .found:
-                if let book = manager.foundBook {
-                    BookDetailView(book: book)
-                        .safeAreaInset(edge: .top) {
-                            HStack {
-                                Button {
-                                    manager.reset()
-                                } label: {
-                                    Label("Scan Again", systemImage: "barcode.viewfinder")
-                                        .font(.subheadline.weight(.semibold))
-                                }
-                                .buttonStyle(.borderedProminent)
-
-                                Spacer()
-
-                                if let isbn = manager.lastScannedISBN {
-                                    Text(isbn)
-                                        .font(.caption.monospacedDigit())
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                            .padding(.horizontal)
-                            .padding(.vertical, 10)
-                            .background(.ultraThinMaterial)
-                        }
-                }
-
-            case .missingImport:
-                VStack(spacing: 20) {
-                    Image(systemName: "square.and.arrow.down")
-                        .font(.system(size: 48))
-                        .foregroundStyle(.secondary)
-                    Text("Edition Missing From Hardcover")
-                        .font(.title3.bold())
-                    Text("This ISBN isn't on Hardcover yet. Import it first so Dustjacket can keep the book tied to a real edition.")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal)
-
-                    if let isbn = manager.lastScannedISBN {
-                        Text(isbn)
-                            .font(.callout.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-
-                    Button("Import Missing Edition") {
-                        importSheetDraft = manager.missingImportDraft
-                    }
-                    .buttonStyle(.borderedProminent)
-
-                    Button("Scan Again") {
-                        manager.reset()
-                    }
-                    .buttonStyle(.bordered)
-                }
-                .padding(.horizontal, 24)
-
-            case .pendingImport:
-                VStack(spacing: 20) {
-                    Image(systemName: "clock.arrow.circlepath")
-                        .font(.system(size: 48))
-                        .foregroundStyle(.secondary)
-                    Text("Edition Import Pending")
-                        .font(.title3.bold())
-                    Text("Hardcover is still processing this ISBN. Dustjacket will keep checking for the finished edition.")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal)
-
-                    if let pending = manager.pendingImport {
-                        Text(pending.isbn)
-                            .font(.callout.monospacedDigit())
-                            .foregroundStyle(.secondary)
-
-                        if let lastError = pending.lastError, !lastError.isEmpty {
-                            Text(lastError)
-                                .font(.caption)
-                                .foregroundStyle(.red)
-                                .multilineTextAlignment(.center)
-                                .padding(.horizontal)
-                        }
-                    }
-
-                    Button("Check Again") {
-                        Task {
-                            await manager.refreshPendingImport()
-                        }
-                    }
-                    .buttonStyle(.borderedProminent)
-
-                    Button("Scan Again") {
-                        manager.reset()
-                    }
-                    .buttonStyle(.bordered)
-                }
-                .padding(.horizontal, 24)
+            if manager.scanState == .lookingUp {
+                lookingUpCapsule
             }
-        }
-        .sheet(item: $importSheetDraft) { draft in
-            EditionImportSheet(initialDraft: draft) { outcome in
-                manager.errorMessage = nil
 
-                switch outcome {
-                case .found(let edition):
-                    manager.foundBook = Book(from: edition)
-                    manager.missingImportDraft = nil
-                    manager.pendingImport = nil
-                    manager.scanState = .found
-                case .missing(let updatedDraft):
-                    manager.foundBook = nil
-                    manager.missingImportDraft = updatedDraft
-                    manager.pendingImport = nil
-                    manager.scanState = .missingImport
-                case .pending(let pending):
-                    manager.foundBook = nil
-                    manager.missingImportDraft = nil
-                    manager.pendingImport = pending
-                    manager.scanState = .pendingImport
-                }
+            if manager.scanState == .missingImport {
+                missingImportCard
             }
-        }
-        .overlay(alignment: .bottom) {
-            if let errorMessage = manager.errorMessage,
-               manager.scanState == .scanning || manager.scanState == .missingImport || manager.scanState == .pendingImport {
-                Text(errorMessage)
+
+            if manager.scanState == .pendingImport {
+                pendingImportCard
+            }
+
+            if let message = manager.batchNote ?? manager.errorMessage, manager.scanState == .scanning {
+                Text(message)
                     .font(.caption)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
                     .background(.ultraThinMaterial, in: Capsule())
-                    .padding(.bottom, 24)
+                    .padding(.bottom, manager.isBatchMode ? 200 : 24)
+                    .transition(.opacity)
+            }
+
+            if manager.isBatchMode {
+                batchTray
             }
         }
+        .navigationTitle("Scan")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Close") { dismiss() }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    manager.setBatchMode(!manager.isBatchMode)
+                } label: {
+                    Label(
+                        manager.isBatchMode ? "Batch On" : "Batch",
+                        systemImage: "square.stack.3d.up.fill"
+                    )
+                }
+                .tint(manager.isBatchMode ? .orange : nil)
+                .accessibilityHint("Adds each scanned owned edition to a tray")
+            }
+        }
+        .sheet(isPresented: resultSheetBinding) {
+            if let edition = manager.foundEdition {
+                NavigationStack {
+                    ScanResultView(edition: edition) {
+                        manager.resumeScanning()
+                    }
+                    .navigationTitle("Scanned Edition")
+                    .navigationBarTitleDisplayMode(.inline)
+                }
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+            }
+        }
+        .sheet(item: $importSheetDraft) { draft in
+            EditionImportSheet(initialDraft: draft) { outcome in
+                manager.apply(outcome)
+            }
+        }
+        .sensoryFeedback(.success, trigger: manager.batchTick)
         .animation(.snappy, value: manager.scanState)
+        .animation(.snappy, value: manager.batchItems.count)
+    }
+
+    private var resultSheetBinding: Binding<Bool> {
+        Binding(
+            get: { manager.scanState == .found && manager.foundEdition != nil },
+            set: { presented in
+                if !presented { manager.resumeScanning() }
+            }
+        )
+    }
+
+    // MARK: - Overlays
+
+    private var lookingUpCapsule: some View {
+        Label {
+            Text("Looking up \(manager.lastScannedISBN ?? "book")")
+        } icon: {
+            ProgressView()
+        }
+        .font(.subheadline.weight(.medium))
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .background(.regularMaterial, in: Capsule())
+        .padding(.bottom, 40)
+    }
+
+    private var missingImportCard: some View {
+        overlayCard(
+            systemImage: "square.and.arrow.down",
+            title: "Edition Missing From Hardcover",
+            message: "This ISBN isn’t on Hardcover yet. Import it first so Dustjacket can keep the book tied to a real edition."
+        ) {
+            if let isbn = manager.lastScannedISBN {
+                Text(isbn)
+                    .font(.callout.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            Button("Import Missing Edition") {
+                importSheetDraft = manager.missingImportDraft
+            }
+            .buttonStyle(.borderedProminent)
+            Button("Scan Again") {
+                manager.reset()
+            }
+            .buttonStyle(.bordered)
+        }
+    }
+
+    private var pendingImportCard: some View {
+        overlayCard(
+            systemImage: "clock.arrow.circlepath",
+            title: "Edition Import Pending",
+            message: "Hardcover is still processing this ISBN. Dustjacket will keep checking for the finished edition."
+        ) {
+            if let pending = manager.pendingImport {
+                Text(pending.isbn)
+                    .font(.callout.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                if let lastError = pending.lastError, !lastError.isEmpty {
+                    Text(lastError)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .multilineTextAlignment(.center)
+                }
+            }
+            Button("Check Again") {
+                Task { await manager.refreshPendingImport() }
+            }
+            .buttonStyle(.borderedProminent)
+            Button("Scan Again") {
+                manager.reset()
+            }
+            .buttonStyle(.bordered)
+        }
+    }
+
+    private func overlayCard<Content: View>(
+        systemImage: String,
+        title: String,
+        message: String,
+        @ViewBuilder actions: () -> Content
+    ) -> some View {
+        VStack(spacing: 14) {
+            Image(systemName: systemImage)
+                .font(.system(size: 40))
+                .foregroundStyle(.secondary)
+            Text(title)
+                .font(.title3.bold())
+                .multilineTextAlignment(.center)
+            Text(message)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            actions()
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
+        .padding(.horizontal, 20)
+        .padding(.bottom, 40)
+    }
+
+    // MARK: - Batch tray
+
+    private var batchTray: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("\(manager.batchItems.count) added", systemImage: "checkmark.circle")
+                    .font(.headline)
+                Spacer()
+                Button("Done") {
+                    manager.setBatchMode(false)
+                }
+                .fontWeight(.semibold)
+            }
+
+            if manager.batchItems.isEmpty {
+                Text("Scan owned editions to add them here. Tap undo on any item to remove it.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(alignment: .top, spacing: 12) {
+                        ForEach(manager.batchItems) { item in
+                            batchCell(item)
+                        }
+                    }
+                    .padding(.vertical, 6)
+                }
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
+        .padding(.horizontal, 12)
+        .padding(.bottom, 12)
+    }
+
+    private func batchCell(_ item: BatchScanItem) -> some View {
+        VStack(spacing: 6) {
+            BookCoverView(url: item.coverURL, width: 56, height: 84, cornerRadius: 6)
+                .overlay(alignment: .topTrailing) {
+                    Button {
+                        manager.undoBatchItem(item.id)
+                    } label: {
+                        Image(systemName: "arrow.uturn.backward.circle.fill")
+                            .font(.title3)
+                            .symbolRenderingMode(.palette)
+                            .foregroundStyle(.white, .red)
+                    }
+                    .buttonStyle(.plain)
+                    .offset(x: 10, y: -10)
+                    .accessibilityLabel("Undo \(item.title)")
+                }
+
+            Text(item.title)
+                .font(.caption2)
+                .lineLimit(2)
+                .multilineTextAlignment(.center)
+                .frame(width: 70)
+        }
+        .transition(.scale.combined(with: .opacity))
     }
 
     @ViewBuilder
@@ -183,7 +265,6 @@ struct ScannerView: View {
                 }
             )
             .id(manager.scannerSessionID)
-            .ignoresSafeArea()
             .overlay {
                 scannerOverlay
             }
@@ -214,6 +295,7 @@ struct ScannerView: View {
 
             Spacer()
         }
+        .allowsHitTesting(false)
     }
 }
 

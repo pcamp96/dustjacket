@@ -50,6 +50,8 @@ struct HardcoverBook: Codable, Sendable {
     let cached_contributors: HardcoverCachedContributors?
     let contributions: [HardcoverContribution]?
     let book_series: [HardcoverBookSeries]?
+    /// Synopsis. Only requested by `HardcoverSelections.bookWithDescription`, so it is nil elsewhere.
+    var description: String? = nil
 }
 
 struct HardcoverCachedContributors: Codable, Sendable {
@@ -270,6 +272,14 @@ struct HardcoverSearchResult: Sendable {
     let slug: String?
     let imageURL: String?
     let authorNames: [String]
+
+    init(id: Int?, title: String?, slug: String?, imageURL: String?, authorNames: [String]) {
+        self.id = id
+        self.title = title
+        self.slug = slug
+        self.imageURL = imageURL
+        self.authorNames = authorNames
+    }
 
     init(from doc: HardcoverSearchDocument) {
         self.id = doc.id.flatMap { Int($0) }

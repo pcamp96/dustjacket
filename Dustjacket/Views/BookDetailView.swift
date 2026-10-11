@@ -1,375 +1,654 @@
 import SwiftUI
 
+/// The book screen. Library state comes from `LibraryManager`, and server-side details (review, journal,
+/// reads, notes, synopsis) come from `BookDetailModel`, which loads before any editor opens.
 struct BookDetailView: View {
-    @State private var book: Book
     @ObservedObject private var libraryManager = LibraryManager.shared
+    /// The book as the screen was opened. Library state takes precedence once the book is in the library.
+    @State private var fallbackBook: Book
+    @State private var model = BookDetailModel()
     @State private var isHydrating = false
+    @State private var isSynopsisExpanded = false
+
     @State private var showProgressSheet = false
     @State private var showReviewEditor = false
     @State private var showJournalEditor = false
-    @State private var showEditionPicker = false
-    @State private var reviewText: String = ""
-    @State private var journalEntries: [ReadingJournal] = []
-    @State private var progressErrorMessage: String?
+    @State private var showNotesEditor = false
+    @State private var showReadingEditionPicker = false
+    @State private var showOwnedPicker = false
+    @State private var showWantedPicker = false
+    @State private var confirmRemove = false
+
+    @State private var alertTitle = "Something Went Wrong"
+    @State private var alertMessage: String?
 
     init(book: Book) {
-        _book = State(initialValue: book)
+        _fallbackBook = State(initialValue: book)
+    }
+
+    private var book: Book {
+        libraryManager.anyBook(withID: fallbackBook.id) ?? fallbackBook
+    }
+
+    private var service: HardcoverServiceProtocol? {
+        libraryManager.hardcoverService
+    }
+
+    private var inLibrary: Bool {
+        book.userBookId != nil
+    }
+
+    private var ownedEditionIds: Set<Int> {
+        Set(libraryManager.ownedEditions(for: book.id).map(\.editionId))
+    }
+
+    private var wantedEditionIds: Set<Int> {
+        Set(libraryManager.wishedEditions(for: book.id).map(\.editionId))
     }
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 20) {
-                // Cover
-                BookCoverView(url: book.coverURL, width: 180, height: 270, cornerRadius: 12)
-                    .shadow(radius: 8, y: 4)
+        List {
+            headerSection
+            statusSection
 
-                // Title & Author
-                VStack(spacing: 6) {
-                    Text(book.title)
-                        .font(.system(.title2, design: .serif, weight: .bold))
-                        .multilineTextAlignment(.center)
+            if book.statusId == ReadLifecyclePlanner.currentlyReadingStatusId || !model.reads.isEmpty {
+                readingSection
+            }
 
-                    if !book.authorNames.isEmpty {
-                        Text(book.displayAuthor)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .padding(.horizontal)
+            ratingSection
+            copiesSection
+            editionSection
 
-                // Series badge
-                if let seriesName = book.seriesName {
-                    HStack(spacing: 4) {
-                        Image(systemName: "books.vertical")
-                            .font(.caption)
-                        Text(seriesName)
-                        if let position = book.seriesPosition {
-                            Text("#\(position, specifier: "%.0f")")
-                                .fontWeight(.bold)
-                        }
-                    }
-                    .font(.caption)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(.quaternary)
-                    .clipShape(Capsule())
-                }
+            if inLibrary {
+                reviewSection
+                journalSection
+                notesSection
+            }
 
-                // Edition selector
-                HStack {
-                    if book.isAudiobook {
-                        if let fmt = book.editionFormat {
-                            Label(fmt, systemImage: "headphones")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    } else if let pages = book.effectivePageCount {
-                        Label("\(pages) pages", systemImage: "doc.text")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
+            synopsisSection
 
-                    Button {
-                        showEditionPicker = true
-                    } label: {
-                        Label(book.editionId != nil ? "Change Edition" : "Select Edition", systemImage: "books.vertical")
-                            .font(.caption)
-                    }
-                }
-
-                // Star Rating (only when book is in library)
-                if book.userBookId != nil {
-                    VStack(spacing: 4) {
-                        Text("Your Rating")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        StarRatingView(rating: book.rating ?? 0) { newRating in
-                            updateRating(newRating)
-                        }
-                    }
-                }
-
-                // Reading Progress (only when currently reading)
-                if book.statusId == 2 {
-                    VStack(spacing: 8) {
-                        if let fraction = book.progressFraction {
-                            ProgressView(value: fraction)
-                                .tint(.orange)
-                        }
-
-                        HStack {
-                            Text(book.progressLabel ?? "No progress recorded")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Button("Update") {
-                                showProgressSheet = true
-                            }
-                            .font(.caption)
-                        }
-                    }
-                    .padding()
-                    .background(.quaternary.opacity(0.5))
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                    .padding(.horizontal)
-                }
-
-                // Reading Status Picker
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Reading Status")
-                        .font(.subheadline.bold())
-                        .padding(.horizontal)
-
-                    StatusPickerView(
-                        currentStatusId: book.statusId,
-                        userBookId: book.userBookId,
-                        bookId: book.id,
-                        onStatusChanged: { newStatusId in
-                            changeStatus(to: newStatusId)
-                        },
-                        onRemove: {
-                            removeFromLibrary()
-                        }
-                    )
-                    .padding(.horizontal)
-                }
-
-                // Format Collection (Owned / Want per format)
-                FormatCollectionView(bookId: book.id, book: book, libraryManager: libraryManager)
-                    .padding()
-                    .background(.quaternary.opacity(0.5))
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                    .padding(.horizontal)
-
-                // Metadata
-                VStack(spacing: 12) {
-                    if book.isAudiobook {
-                        if let secs = book.progressSeconds, secs > 0 {
-                            let h = secs / 3600
-                            let m = (secs % 3600) / 60
-                            metadataRow(label: "Length", value: "\(h)h \(m)m")
-                        }
-                    } else if let pages = book.effectivePageCount {
-                        metadataRow(label: "Pages", value: "\(pages)")
-                    } else if let pages = book.pageCount {
-                        metadataRow(label: "Pages", value: "\(pages)")
-                    }
-                }
-                .padding()
-                .background(.quaternary.opacity(0.5))
-                .clipShape(RoundedRectangle(cornerRadius: 12))
-                .padding(.horizontal)
-
-                // Review section (only when book is in library)
-                if book.userBookId != nil {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Text("Review")
-                                .font(.subheadline.bold())
-                            Spacer()
-                            Button(reviewText.isEmpty ? "Write Review" : "Edit") {
-                                showReviewEditor = true
-                            }
-                            .font(.caption)
-                        }
-
-                        if !reviewText.isEmpty {
-                            Text(reviewText)
-                                .font(.body)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(5)
-                        }
-                    }
-                    .padding()
-                    .background(.quaternary.opacity(0.5))
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                    .padding(.horizontal)
-                }
-
-                // Reading Journal (only when book is in library)
-                if book.userBookId != nil {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Text("Journal")
-                                .font(.subheadline.bold())
-                            Spacer()
-                            Button("Add Entry") {
-                                showJournalEditor = true
-                            }
-                            .font(.caption)
-                        }
-
-                        if journalEntries.isEmpty {
-                            Text("No journal entries yet")
-                                .font(.caption)
-                                .foregroundStyle(.tertiary)
-                        } else {
-                            ForEach(journalEntries) { entry in
-                                HStack(spacing: 8) {
-                                    Image(systemName: entry.eventIcon)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                    VStack(alignment: .leading, spacing: 1) {
-                                        Text(entry.eventLabel)
-                                            .font(.caption.bold())
-                                        if let text = entry.entry, !text.isEmpty {
-                                            Text(text)
-                                                .font(.caption)
-                                                .foregroundStyle(.secondary)
-                                                .lineLimit(2)
-                                        }
-                                    }
-                                    Spacer()
-                                    if let date = entry.actionAt {
-                                        Text(date.prefix(10))
-                                            .font(.caption2)
-                                            .foregroundStyle(.tertiary)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    .padding()
-                    .background(.quaternary.opacity(0.5))
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                    .padding(.horizontal)
-                }
-
-                // Hardcover link
-                if let url = book.hardcoverURL {
-                    Link(destination: url) {
-                        Label("View on Hardcover", systemImage: "safari")
-                            .font(.subheadline)
-                    }
-                    .padding(.top, 8)
+            if let loadError = model.loadError {
+                Section {
+                    Label(loadError, systemImage: "exclamationmark.triangle")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
             }
-            .padding(.vertical)
         }
+        .listStyle(.insetGrouped)
         .navigationTitle(book.title)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if let url = book.hardcoverURL {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Link(destination: url) {
+                            Label("View on Hardcover", systemImage: "safari")
+                        }
+                        ShareLink(item: url) {
+                            Label("Share", systemImage: "square.and.arrow.up")
+                        }
+                    } label: {
+                        Label("More", systemImage: "ellipsis.circle")
+                    }
+                }
+            }
+        }
+        .task(id: fallbackBook.id) {
+            await hydrateBookDetailsIfNeeded()
+            await model.load(bookId: fallbackBook.id, service: service)
+        }
+        .refreshable {
+            await model.load(bookId: fallbackBook.id, service: service)
+        }
         .alert(
-            "Cannot Save Progress",
+            alertTitle,
             isPresented: Binding(
-                get: { progressErrorMessage != nil },
-                set: { if !$0 { progressErrorMessage = nil } }
+                get: { alertMessage != nil },
+                set: { if !$0 { alertMessage = nil } }
             )
         ) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text(progressErrorMessage ?? "")
+            Text(alertMessage ?? "")
         }
-        .task(id: book.id) {
-            await hydrateBookDetailsIfNeeded()
-        }
-        .sheet(isPresented: $showEditionPicker) {
-            if let service = LibraryManager.shared.hardcoverService {
-                EditionPickerSheet(
-                    bookId: book.id,
-                    bookTitle: book.title,
-                    currentEditionId: book.editionId,
-                    hardcoverService: service,
-                    onSelect: { edition in
-                        selectEdition(edition)
-                    }
-                )
+        .confirmationDialog(
+            "Remove \(book.title) from your library?",
+            isPresented: $confirmRemove,
+            titleVisibility: .visible
+        ) {
+            Button("Remove from Library", role: .destructive) {
+                removeFromLibrary()
             }
-        }
-        .sheet(isPresented: $showJournalEditor) {
-            JournalEditorSheet(bookTitle: book.title) { event, text in
-                let entry = ReadingJournal(
-                    id: Int.random(in: 100000...999999),
-                    bookId: book.id,
-                    event: event,
-                    entry: text.isEmpty ? nil : text,
-                    actionAt: ISO8601DateFormatter().string(from: Date()),
-                    createdAt: nil
-                )
-                journalEntries.insert(entry, at: 0)
-                SyncManager.shared.enqueueInsertReadingJournal(
-                    bookId: book.id,
-                    event: event,
-                    entry: text.isEmpty ? nil : text,
-                    privacySettingId: 1
-                )
-            }
-        }
-        .sheet(isPresented: $showReviewEditor) {
-            ReviewEditorView(
-                bookTitle: book.title,
-                reviewText: reviewText,
-                onSave: { text, hasSpoilers in
-                    reviewText = text
-                    if book.userBookId != nil {
-                        SyncManager.shared.enqueueUpdateUserBookReview(
-                            bookId: book.id,
-                            reviewText: text,
-                            hasSpoilers: hasSpoilers
-                        )
-                    }
-                }
-            )
+        } message: {
+            Text("This deletes this book's status, reads, review and journal on Hardcover.")
         }
         .sheet(isPresented: $showProgressSheet) {
             ProgressUpdateSheet(
                 bookTitle: book.title,
                 totalPages: book.effectivePageCount,
+                totalSeconds: book.editionAudioSeconds,
                 isAudiobook: book.isAudiobook,
                 currentPage: book.currentProgress ?? 0,
                 currentPercent: book.progressPercent ?? 0,
                 currentSeconds: book.progressSeconds ?? 0,
-                onSave: { update in
-                    updateProgress(update)
-                },
-                onMarkFinished: {
-                    changeStatus(to: 3) // Mark as Read
-                }
+                onSave: { updateProgress($0) },
+                onMarkFinished: { setStatus(.read) }
             )
+        }
+        .sheet(isPresented: $showReviewEditor) {
+            ReviewEditorView(
+                bookTitle: book.title,
+                reviewText: model.reviewText,
+                hasSpoilers: model.reviewHasSpoilers,
+                onSave: { text, spoilers in saveReview(text: text, hasSpoilers: spoilers) }
+            )
+        }
+        .sheet(isPresented: $showJournalEditor) {
+            JournalEditorSheet(bookTitle: book.title) { event, text in
+                addJournalEntry(event: event, text: text)
+            }
+        }
+        .sheet(isPresented: $showNotesEditor) {
+            PrivateNotesSheet(bookTitle: book.title, initialText: model.privateNotes) { text in
+                saveNotes(text)
+            }
+        }
+        .sheet(isPresented: $showReadingEditionPicker) {
+            if let service {
+                EditionPickerSheet(
+                    bookId: book.id,
+                    bookTitle: book.title,
+                    purpose: .readingEdition,
+                    currentEditionId: book.editionId,
+                    ownedEditionIds: ownedEditionIds,
+                    wantedEditionIds: wantedEditionIds,
+                    hardcoverService: service,
+                    onSelect: { selectReadingEdition($0) }
+                )
+            }
+        }
+        .sheet(isPresented: $showOwnedPicker) {
+            if let service {
+                EditionPickerSheet(
+                    bookId: book.id,
+                    bookTitle: book.title,
+                    purpose: .ownedCopy,
+                    currentEditionId: book.editionId,
+                    ownedEditionIds: ownedEditionIds,
+                    wantedEditionIds: wantedEditionIds,
+                    hardcoverService: service,
+                    onSelect: { addCopy($0, owned: true) }
+                )
+            }
+        }
+        .sheet(isPresented: $showWantedPicker) {
+            if let service {
+                EditionPickerSheet(
+                    bookId: book.id,
+                    bookTitle: book.title,
+                    purpose: .wantedEdition,
+                    currentEditionId: book.editionId,
+                    ownedEditionIds: ownedEditionIds,
+                    wantedEditionIds: wantedEditionIds,
+                    hardcoverService: service,
+                    onSelect: { addCopy($0, owned: false) }
+                )
+            }
+        }
+    }
+
+    // MARK: - Header
+
+    private var headerSection: some View {
+        Section {
+            VStack(spacing: 12) {
+                BookCoverView(url: book.coverURL, width: 150, height: 225, cornerRadius: 10)
+                    .shadow(radius: 6, y: 3)
+
+                Text(book.title)
+                    .font(.system(.title2, design: .serif, weight: .bold))
+                    .multilineTextAlignment(.center)
+
+                if !book.authorNames.isEmpty {
+                    Text(book.displayAuthor)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+
+                if let seriesName = book.seriesName {
+                    NavigationLink {
+                        SeriesDetailView(name: seriesName, seriesId: book.seriesID)
+                    } label: {
+                        Label {
+                            Text(seriesLabel(name: seriesName))
+                        } icon: {
+                            Image(systemName: "books.vertical")
+                        }
+                        .font(.caption.weight(.medium))
+                    }
+                    .buttonStyle(.bordered)
+                    .clipShape(Capsule())
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+            .listRowBackground(Color.clear)
+        }
+    }
+
+    private func seriesLabel(name: String) -> String {
+        guard let position = book.seriesPosition else { return name }
+        return "\(name) #\(position.formatted(.number.precision(.fractionLength(0...1))))"
+    }
+
+    // MARK: - Status
+
+    private var statusSection: some View {
+        Section {
+            Menu {
+                Picker("Status", selection: statusBinding) {
+                    ForEach(ReadingStatus.allCases) { status in
+                        Label(status.label, systemImage: status.icon).tag(status.rawValue)
+                    }
+                }
+
+                if inLibrary {
+                    Divider()
+                    Button("Remove from Library", systemImage: "trash", role: .destructive) {
+                        confirmRemove = true
+                    }
+                }
+            } label: {
+                LabeledContent("Status") {
+                    Label(
+                        book.statusLabel ?? "Not in Library",
+                        systemImage: book.statusId.flatMap { ReadingStatus(rawValue: $0)?.icon } ?? "plus.circle"
+                    )
+                    .labelStyle(.titleAndIcon)
+                }
+            }
+            .accessibilityHint("Changes the reading status")
+        }
+    }
+
+    private var statusBinding: Binding<Int> {
+        Binding(
+            get: { book.statusId ?? 0 },
+            set: { newValue in
+                if let status = ReadingStatus(rawValue: newValue) {
+                    setStatus(status)
+                }
+            }
+        )
+    }
+
+    // MARK: - Reading
+
+    private var readingSection: some View {
+        Section("Reading") {
+            if book.statusId == ReadLifecyclePlanner.currentlyReadingStatusId {
+                VStack(alignment: .leading, spacing: 8) {
+                    if let fraction = book.progressFraction {
+                        ProgressView(value: min(max(fraction, 0), 1))
+                            .tint(.orange)
+                            .accessibilityLabel("Reading progress")
+                            .accessibilityValue("\(Int((min(max(fraction, 0), 1) * 100).rounded())) percent")
+                    }
+                    Text(book.progressLabel ?? "No progress recorded")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 2)
+
+                Button {
+                    showProgressSheet = true
+                } label: {
+                    Label("Update Progress", systemImage: "book.pages")
+                }
+            }
+
+            if let service, !model.reads.isEmpty {
+                NavigationLink {
+                    ReadHistoryView(
+                        model: model,
+                        isAudiobook: book.isAudiobook,
+                        hardcoverService: service,
+                        onChanged: {
+                            await model.load(bookId: book.id, service: service)
+                            await libraryManager.fetchLibrary(refresh: true)
+                        }
+                    )
+                } label: {
+                    LabeledContent {
+                        Text("\(model.reads.count)")
+                    } label: {
+                        Label("Read History", systemImage: "calendar")
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Rating
+
+    private var ratingSection: some View {
+        Section {
+            HStack {
+                HalfStarRatingView(rating: book.rating) { updateRating($0) }
+                    .disabled(!inLibrary)
+                Spacer()
+                if let rating = book.rating, rating > 0 {
+                    Text(HalfStarRating.accessibilityText(rating))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                }
+            }
+        } header: {
+            Text("Rating")
+        } footer: {
+            if !inLibrary {
+                Text("Add this book to your library to rate it.")
+            }
+        }
+    }
+
+    // MARK: - Copies
+
+    private var copiesSection: some View {
+        Section {
+            let owned = libraryManager.ownedEditions(for: book.id)
+            let wanted = libraryManager.wishedEditions(for: book.id)
+
+            if owned.isEmpty && wanted.isEmpty {
+                Text("No copies recorded")
+                    .foregroundStyle(.secondary)
+            }
+
+            ForEach(owned) { entry in
+                copyRow(entry, label: "Owned", tint: .green)
+                    .swipeActions(edge: .trailing) {
+                        Button(role: .destructive) {
+                            libraryManager.setEditionOwned(entry, owned: false)
+                        } label: {
+                            Label("Remove", systemImage: "minus.circle")
+                        }
+                    }
+            }
+
+            ForEach(wanted) { entry in
+                copyRow(entry, label: "Wanted", tint: .pink)
+                    .swipeActions(edge: .trailing) {
+                        Button(role: .destructive) {
+                            libraryManager.setEditionWanted(entry, wanted: false)
+                        } label: {
+                            Label("Remove", systemImage: "minus.circle")
+                        }
+                    }
+            }
+
+            Button {
+                showOwnedPicker = true
+            } label: {
+                Label("Add a Copy You Own", systemImage: "plus.circle")
+            }
+            .disabled(service == nil)
+
+            Button {
+                showWantedPicker = true
+            } label: {
+                Label("Want a Specific Edition", systemImage: "heart")
+            }
+            .disabled(service == nil)
+        } header: {
+            Text("Your Copies")
+        } footer: {
+            Text("Owned and wanted editions are saved to your Hardcover lists, so they follow your account.")
+        }
+    }
+
+    private func copyRow(_ entry: EditionListEntry, label: String, tint: Color) -> some View {
+        HStack(spacing: 12) {
+            BookCoverView(url: entry.coverURL, width: 32, height: 48, cornerRadius: 4)
+                .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 3) {
+                Label(entry.format?.rawValue ?? entry.editionFormat ?? "Edition", systemImage: entry.format?.icon ?? "book")
+                    .font(.subheadline)
+
+                let details = [entry.publisher, entry.releaseYear.map(String.init), entry.pageCount.map { "\($0) pages" }]
+                    .compactMap { $0 }
+                    .joined(separator: " · ")
+                if !details.isEmpty {
+                    Text(details)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Spacer(minLength: 0)
+
+            VStack(alignment: .trailing, spacing: 3) {
+                Text(label)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(tint)
+                if entry.listBookId == nil {
+                    Text("Syncing")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                }
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    // MARK: - Edition
+
+    private var editionSection: some View {
+        Section {
+            LabeledContent("Reading edition", value: readingEditionText)
+
+            if let pages = book.effectivePageCount, !book.isAudiobook {
+                LabeledContent("Pages", value: "\(pages)")
+            }
+            if let seconds = book.editionAudioSeconds, book.isAudiobook {
+                LabeledContent("Length", value: "\(seconds / 3600) h \((seconds % 3600) / 60) m")
+            }
+            if let publisher = model.currentEdition?.publisher?.name {
+                LabeledContent("Publisher", value: publisher)
+            }
+            if let year = model.currentEdition?.release_year {
+                LabeledContent("Released", value: String(year))
+            }
+            if let isbn = model.currentEdition?.isbn_13 ?? book.isbn13 {
+                LabeledContent("ISBN-13", value: isbn)
+            }
+
+            if service != nil {
+                Button {
+                    showReadingEditionPicker = true
+                } label: {
+                    Label("Change Reading Edition", systemImage: "books.vertical")
+                }
+            }
+        } header: {
+            Text("Edition")
+        }
+    }
+
+    private var readingEditionText: String {
+        if let format = book.editionFormat, !format.isEmpty {
+            return format
+        }
+        return book.editionId == nil ? "Not chosen" : "Selected"
+    }
+
+    // MARK: - Review, journal, notes
+
+    private var reviewSection: some View {
+        Section {
+            if model.reviewText.isEmpty {
+                Text("No review yet")
+                    .foregroundStyle(.secondary)
+            } else {
+                if model.reviewHasSpoilers {
+                    Label("Contains spoilers", systemImage: "eye.slash")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Text(model.reviewText)
+                    .lineLimit(8)
+            }
+
+            Button {
+                showReviewEditor = true
+            } label: {
+                Label(model.reviewText.isEmpty ? "Write a Review" : "Edit Review", systemImage: "square.and.pencil")
+            }
+            .disabled(!model.hasLoaded || service == nil)
+        } header: {
+            Text("Review")
+        } footer: {
+            if !model.hasLoaded {
+                Text("Loading your existing review")
+            }
+        }
+    }
+
+    private var journalSection: some View {
+        Section {
+            if model.journal.isEmpty {
+                Text("No journal entries yet")
+                    .foregroundStyle(.secondary)
+            }
+
+            ForEach(model.journal) { entry in
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: entry.eventIcon)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 20)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(entry.eventLabel)
+                            .font(.subheadline.weight(.semibold))
+                        if let text = entry.entry, !text.isEmpty {
+                            Text(text)
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                    if let date = HardcoverDateFormat.isoDate(from: entry.actionAt) {
+                        Text(date, style: .relative)
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+                .accessibilityElement(children: .combine)
+            }
+
+            Button {
+                showJournalEditor = true
+            } label: {
+                Label("Add Journal Entry", systemImage: "plus")
+            }
+            .disabled(!model.hasLoaded || service == nil)
+        } header: {
+            Text("Journal")
+        }
+    }
+
+    private var notesSection: some View {
+        Section {
+            Picker("Visibility", selection: privacyBinding) {
+                Text("Public").tag(1)
+                Text("Followers").tag(2)
+                Text("Private").tag(3)
+            }
+
+            if model.privateNotes.isEmpty {
+                Text("No private notes")
+                    .foregroundStyle(.secondary)
+            } else {
+                Text(model.privateNotes)
+                    .font(.callout)
+            }
+
+            Button {
+                showNotesEditor = true
+            } label: {
+                Label("Edit Private Notes", systemImage: "lock")
+            }
+            .disabled(!model.hasLoaded || service == nil)
+        } header: {
+            Text("Private Notes")
+        } footer: {
+            Text("Notes are only visible to you. Visibility controls who can see this book on your profile.")
+        }
+    }
+
+    private var privacyBinding: Binding<Int> {
+        Binding(
+            get: { model.privacySettingId },
+            set: { savePrivacy($0) }
+        )
+    }
+
+    // MARK: - Synopsis
+
+    @ViewBuilder
+    private var synopsisSection: some View {
+        if let synopsis = model.synopsis, !synopsis.isEmpty {
+            Section("About") {
+                Text(synopsis)
+                    .font(.body)
+                    .lineLimit(isSynopsisExpanded ? nil : 5)
+                Button(isSynopsisExpanded ? "Show Less" : "Read More") {
+                    withAnimation(.snappy) { isSynopsisExpanded.toggle() }
+                }
+                .font(.subheadline)
+            }
         }
     }
 
     // MARK: - Actions
 
-    /// Changes status. Start, finish and re-read go through the reading lifecycle. Other statuses are set directly.
-    private func changeStatus(to statusId: Int) {
-        switch statusId {
-        case ReadLifecyclePlanner.currentlyReadingStatusId:
-            ReadingProgressManager.shared.start(book: book)
-        case ReadLifecyclePlanner.readStatusId:
-            ReadingProgressManager.shared.finish(book: book)
-        default:
-            SyncManager.shared.enqueueSetStatus(bookId: book.id, statusId: statusId, editionId: book.editionId)
-            libraryManager.upsertBook(book.with(statusId: .some(statusId)))
-        }
-        book = libraryManager.anyBook(withID: book.id) ?? book.with(statusId: .some(statusId))
+    /// Starting, finishing and re-reading go through the reading lifecycle. Other statuses are set directly.
+    private func setStatus(_ status: ReadingStatus) {
+        BookActions.setStatus(book, to: status)
     }
 
     /// Removes the book from the library. An add that has not synced yet is cancelled instead.
     private func removeFromLibrary() {
         SyncManager.shared.enqueueDeleteUserBook(bookId: book.id)
         libraryManager.removeBookOptimistically(id: book.id)
-        book = book.with(
+        fallbackBook = fallbackBook.with(
             statusId: .some(nil),
             rating: .some(nil),
-            userBookId: .some(nil)
+            userBookId: .some(nil),
+            currentProgress: .some(nil),
+            progressPercent: .some(nil),
+            progressSeconds: .some(nil),
+            openReadId: .some(nil)
         )
+        model.markRemovedFromLibrary()
     }
 
     private func updateRating(_ rating: Double) {
-        guard book.userBookId != nil else { return }
+        guard inLibrary else { return }
         SyncManager.shared.enqueueUpdateUserBook(bookId: book.id, rating: rating)
         libraryManager.updateBookRatingOptimistically(bookId: book.id, rating: rating)
-        book = book.with(rating: rating)
     }
 
-    private func selectEdition(_ edition: Edition) {
-        book = book.with(
+    private func selectReadingEdition(_ edition: Edition) {
+        fallbackBook = fallbackBook.with(
             coverURL: edition.coverURL,
             editionId: edition.id,
             editionPageCount: edition.pageCount,
             editionFormat: .some(edition.format?.rawValue)
         )
-        if book.userBookId != nil {
+        if inLibrary {
             SyncManager.shared.enqueueUpdateUserBook(bookId: book.id, editionId: edition.id)
         }
         libraryManager.updateBookEditionOptimistically(
@@ -379,6 +658,23 @@ struct BookDetailView: View {
             editionPageCount: edition.pageCount,
             editionFormat: edition.format?.rawValue
         )
+    }
+
+    /// Adds an edition to the Owned list or the wishlist, shown under "Your Copies".
+    private func addCopy(_ edition: Edition, owned: Bool) {
+        let entry = EditionListEntry(
+            bookId: book.id,
+            editionId: edition.id,
+            format: edition.format,
+            editionFormat: edition.format?.rawValue,
+            pageCount: edition.pageCount,
+            coverURL: edition.coverURL
+        )
+        if owned {
+            libraryManager.setEditionOwned(entry, owned: true, book: book)
+        } else {
+            libraryManager.setEditionWanted(entry, wanted: true, book: book)
+        }
     }
 
     /// Saves progress through the reading lifecycle. It updates the open read and never adds a second one.
@@ -393,17 +689,50 @@ struct BookDetailView: View {
         do {
             try ReadingProgressManager.shared.updateProgress(book: book, update: progress)
         } catch {
-            progressErrorMessage = "This book has no page count or audio length, so a percentage cannot be saved. Enter pages or time instead."
-            return
+            alertTitle = "Cannot Save Progress"
+            alertMessage = "This book has no page count or audio length, so a percentage cannot be saved. Enter pages or time instead."
         }
+    }
 
-        switch update {
-        case .pages(let pages):
-            book = book.with(currentProgress: .some(pages), progressPercent: .some(nil), progressSeconds: .some(nil))
-        case .percent(let percent):
-            book = book.with(currentProgress: .some(nil), progressPercent: .some(percent), progressSeconds: .some(nil))
-        case .seconds(let seconds):
-            book = book.with(currentProgress: .some(nil), progressPercent: .some(nil), progressSeconds: .some(seconds))
+    /// Saves the review on top of the loaded text, and keeps the screen in step before the queue runs.
+    private func saveReview(text: String, hasSpoilers: Bool) {
+        guard inLibrary else { return }
+        SyncManager.shared.enqueueUpdateUserBookReview(bookId: book.id, reviewText: text, hasSpoilers: hasSpoilers)
+        model.applyReview(text: text, hasSpoilers: hasSpoilers)
+    }
+
+    private func addJournalEntry(event: String, text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let entry = trimmed.isEmpty ? nil : trimmed
+        model.addPendingJournal(event: event, entry: entry, bookId: book.id)
+        SyncManager.shared.enqueueInsertReadingJournal(bookId: book.id, event: event, entry: entry, privacySettingId: 1)
+    }
+
+    private func saveNotes(_ text: String) {
+        guard let userBookId = model.userBookId, let service else { return }
+        let privacy = model.privacySettingId
+        Task {
+            do {
+                try await service.updateUserBookPrivacy(id: userBookId, privacySettingId: nil, privateNotes: text)
+                model.applyNotes(text, privacySettingId: privacy)
+            } catch {
+                alertTitle = "Couldn’t Save Notes"
+                alertMessage = "Check your connection and try again."
+            }
+        }
+    }
+
+    private func savePrivacy(_ privacySettingId: Int) {
+        guard let userBookId = model.userBookId, let service else { return }
+        let notes = model.privateNotes
+        Task {
+            do {
+                try await service.updateUserBookPrivacy(id: userBookId, privacySettingId: privacySettingId, privateNotes: nil)
+                model.applyNotes(notes, privacySettingId: privacySettingId)
+            } catch {
+                alertTitle = "Couldn’t Change Visibility"
+                alertMessage = "Check your connection and try again."
+            }
         }
     }
 
@@ -411,36 +740,64 @@ struct BookDetailView: View {
 
     @MainActor
     private func hydrateBookDetailsIfNeeded() async {
-        if let cachedBook = libraryManager.book(withID: book.id) {
-            book = book.merged(with: cachedBook)
+        if let cachedBook = libraryManager.book(withID: fallbackBook.id) {
+            fallbackBook = fallbackBook.merged(with: cachedBook)
         }
 
-        guard book.id > 0, book.needsDetailHydration else { return }
-        guard let service = libraryManager.hardcoverService else { return }
+        guard fallbackBook.id > 0, fallbackBook.needsDetailHydration else { return }
+        guard let service else { return }
         guard !isHydrating else { return }
 
         isHydrating = true
         defer { isHydrating = false }
 
         do {
-            let hydratedBook = try await service.getBookDetails(bookId: book.id)
+            let hydratedBook = try await service.getBookDetails(bookId: fallbackBook.id)
             guard !Task.isCancelled else { return }
 
-            let mergedBook = book.merged(with: hydratedBook)
-            book = mergedBook
-            libraryManager.upsertBook(mergedBook)
+            fallbackBook = fallbackBook.merged(with: hydratedBook)
+            libraryManager.upsertBook(fallbackBook)
         } catch {
-            // Non-fatal: detail screens can still render partial book data.
+            // Non-fatal: the screen still renders partial book data.
         }
     }
+}
 
-    private func metadataRow(label: String, value: String) -> some View {
-        HStack {
-            Text(label)
-                .foregroundStyle(.secondary)
-            Spacer()
-            Text(value)
-                .fontWeight(.medium)
+// MARK: - Private notes editor
+
+private struct PrivateNotesSheet: View {
+    let bookTitle: String
+    var onSave: (String) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var text: String
+
+    init(bookTitle: String, initialText: String, onSave: @escaping (String) -> Void) {
+        self.bookTitle = bookTitle
+        self.onSave = onSave
+        _text = State(initialValue: initialText)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                TextField("Notes", text: $text, axis: .vertical)
+                    .lineLimit(6...20)
+            }
+            .navigationTitle("Private Notes")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        onSave(text)
+                        dismiss()
+                    }
+                }
+            }
         }
+        .presentationDetents([.medium, .large])
     }
 }

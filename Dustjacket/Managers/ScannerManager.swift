@@ -1,15 +1,34 @@
+import AudioToolbox
 import Foundation
+import SwiftUI
+
+/// One edition added during a batch scan. Undo removes it again.
+struct BatchScanItem: Identifiable, Equatable {
+    let id: UUID
+    let edition: Edition
+    let title: String
+    let coverURL: String?
+}
 
 @MainActor
 final class ScannerManager: ObservableObject {
     @Published var scanState: ScanState = .scanning
     @Published var foundBook: Book?
+    @Published var foundEdition: Edition?
     @Published var missingImportDraft: MissingEditionDraft?
     @Published var pendingImport: PendingEditionImportStatus?
     @Published var lastScannedISBN: String?
     @Published var errorMessage: String?
     @Published var isLookingUp = false
     @Published private(set) var scannerSessionID = UUID()
+
+    /// Batch mode adds each scanned owned edition to `batchItems` and keeps scanning, instead of showing a result sheet.
+    @Published var isBatchMode = false
+    @Published private(set) var batchItems: [BatchScanItem] = []
+    /// Bumps on every batch add, so the view can play haptic feedback.
+    @Published private(set) var batchTick = 0
+    /// A short note shown after a batch scan, such as "Already in your copies".
+    @Published private(set) var batchNote: String?
 
     private let editionImportManager = EditionImportManager.shared
     private let duplicateCooldown: TimeInterval = 1.5
@@ -60,6 +79,7 @@ final class ScannerManager: ObservableObject {
         activeLookupID = lookupID
         isLookingUp = true
         errorMessage = nil
+        batchNote = nil
         scanState = .lookingUp
         lastScannedISBN = isbn
 
@@ -86,6 +106,7 @@ final class ScannerManager: ObservableObject {
         activeLookupID = UUID()
         scanState = .scanning
         foundBook = nil
+        foundEdition = nil
         missingImportDraft = nil
         pendingImport = nil
         errorMessage = nil
@@ -103,7 +124,7 @@ final class ScannerManager: ObservableObject {
         guard lookupID == activeLookupID else { return }
 
         isLookingUp = false
-        applyLookupOutcome(outcome)
+        apply(outcome)
     }
 
     private func finishLookupError(lookupID: UUID, error: Error) {
@@ -120,7 +141,7 @@ final class ScannerManager: ObservableObject {
 
         do {
             let outcome = try await editionImportManager.submitImport(missingImportDraft)
-            applyLookupOutcome(outcome)
+            apply(outcome)
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -132,14 +153,20 @@ final class ScannerManager: ObservableObject {
             return
         }
 
-        applyLookupOutcome(outcome)
+        apply(outcome)
     }
 
-    private func applyLookupOutcome(_ outcome: ISBNLookupOutcome) {
+    /// Applies a lookup result. Single-scan mode shows it as a sheet. Batch mode records owned editions to the tray.
+    func apply(_ outcome: ISBNLookupOutcome) {
         errorMessage = nil
 
         switch outcome {
         case .found(let edition):
+            if isBatchMode {
+                addToBatch(edition)
+                return
+            }
+            foundEdition = edition
             foundBook = Book(from: edition)
             missingImportDraft = nil
             pendingImport = nil
@@ -147,16 +174,67 @@ final class ScannerManager: ObservableObject {
 
         case .missing(let draft):
             foundBook = nil
+            foundEdition = nil
             missingImportDraft = draft
             pendingImport = nil
             scanState = .missingImport
 
         case .pending(let pending):
             foundBook = nil
+            foundEdition = nil
             missingImportDraft = nil
             pendingImport = pending
             scanState = .pendingImport
         }
+    }
+
+    // MARK: - Batch
+
+    func setBatchMode(_ enabled: Bool) {
+        isBatchMode = enabled
+        batchNote = nil
+        if !enabled {
+            batchItems = []
+        }
+    }
+
+    /// Adds one edition as owned, unless it already is. Keeps scanning either way.
+    private func addToBatch(_ edition: Edition) {
+        let library = LibraryManager.shared
+        if library.isEditionOwned(bookId: edition.bookId, editionId: edition.id) {
+            batchNote = "Already in your copies: \(edition.displayTitle)"
+            settleToScanning()
+            return
+        }
+
+        library.setEditionOwned(EditionListEntry(edition: edition), owned: true, book: Book(from: edition))
+        batchItems.insert(
+            BatchScanItem(id: UUID(), edition: edition, title: edition.displayTitle, coverURL: edition.coverURL),
+            at: 0
+        )
+        batchNote = nil
+        batchTick += 1
+        AudioServicesPlaySystemSound(1057)
+        settleToScanning()
+    }
+
+    /// Returns to scanning without restarting the camera, so batch mode keeps the viewfinder running.
+    private func settleToScanning() {
+        activeLookupID = UUID()
+        scanState = .scanning
+        isLookingUp = false
+        errorMessage = nil
+        foundBook = nil
+        foundEdition = nil
+        missingImportDraft = nil
+        pendingImport = nil
+    }
+
+    /// Removes a batch add from the library. A queued add is cancelled instead of sent.
+    func undoBatchItem(_ id: UUID) {
+        guard let item = batchItems.first(where: { $0.id == id }) else { return }
+        LibraryManager.shared.setEditionOwned(EditionListEntry(edition: item.edition), owned: false)
+        batchItems.removeAll { $0.id == id }
     }
 
     private func shouldAttemptLookup(for isbn: String) -> Bool {

@@ -247,6 +247,36 @@ extension Book {
     }
 }
 
+// MARK: - Mapping from search
+
+extension Book {
+    /// A Hardcover search hit. It has no library state, so the detail screen loads the rest.
+    init(searchResult result: HardcoverSearchResult) {
+        self.id = result.id ?? 0
+        self.title = result.title ?? "Unknown Title"
+        self.authorNames = result.authorNames
+        self.coverURL = result.imageURL
+        self.slug = result.slug
+        self.pageCount = nil
+        self.isbn13 = nil
+        self.seriesID = nil
+        self.seriesName = nil
+        self.seriesPosition = nil
+        self.statusId = nil
+        self.rating = nil
+        self.userBookId = nil
+        self.currentProgress = nil
+        self.progressPercent = nil
+        self.progressSeconds = nil
+        self.editionId = nil
+        self.editionPageCount = nil
+        self.editionFormat = nil
+        self.editionAudioSeconds = nil
+        self.openReadId = nil
+        self.lastReadAt = nil
+    }
+}
+
 // MARK: - Mapping from Cache
 
 extension Book {

@@ -181,6 +181,12 @@ final class TestHardcoverService: HardcoverServiceProtocol, @unchecked Sendable 
         trendingResult
     }
 
+    var bookDescriptionResult: String?
+
+    func getBookDescription(bookId: Int) async throws -> String? {
+        bookDescriptionResult
+    }
+
     func getBookDetails(bookId: Int) async throws -> Book {
         if let bookDetailsResult {
             return bookDetailsResult

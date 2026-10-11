@@ -243,11 +243,12 @@ Stage 2 deferred:
 - [x] App shell: Tab API, 4 tabs (Home, Library, Search role, You), system appearance, accent in asset catalog, sign-in with token help and paste, sign-out via `SessionCleanup` everywhere
 - [x] Home (Reading Now with one-tap progress, Paused, Recently Added, Want to Read, goals)
 - [x] Library (Owned / Wishlist / All segments, format, status and series filters, sort, search, grid and list, context menus, swipe actions, series view with owned, read and missing volumes)
-- [ ] Search + scanner + scan result sheet + batch scan (Stage 3b; the Search tab now opens the existing scanner in a sheet)
-- [ ] Book detail + copies + status menu + progress sheet + read history + review/journal/notes (Stage 3b)
+- [x] Search + scanner + scan result sheet + batch scan (Stage 3b)
+- [x] Book detail + copies + status menu + progress sheet + read history + review/journal/notes (Stage 3b)
 - [ ] You: profile, stats (Charts), goals, lists + list detail, activity, settings (sync status, failed mutations, migration) (Stage 3b; the shell, migration entry and sign-out are in place)
 - [ ] Explore fixed/relocated (Stage 3b; Explore is reachable from You > Discover and still uses the old `getUserLists` popular query)
 - [ ] Accessibility, haptics, empty states, image caching (Stage 3a covers Home, Library, sign-in and the cover cache; the rest is Stage 3b)
+  - Deferred: Dynamic Type, VoiceOver and layout passes on device have not been run. See the Stage 3b notes.
 
 Stage 3a notes:
 - Liquid Glass is applied with `.buttonStyle(.glass)` only on the Reading Now progress button. The tab bar and toolbars use the system glass. `GlassModifiers` is deleted.
@@ -260,6 +261,29 @@ Stage 3a notes:
 - Cover images use `AsyncImage` with a 50 MB memory and 200 MB disk `URLCache` set in `DustjacketApp`. No third-party package.
 - Tests added: `LibraryQueryTests` (search, filters, sorts, status and series grouping) and `TokenInputTests`. Full suite: 92 tests, 0 failures.
 - Not verified: visual layout on device or simulator, VoiceOver and Dynamic Type passes, and the live API.
+
+Stage 3b notes:
+- Book detail is a `List`. `BookDetailModel` loads the user's book (`fetchUserBookDetail`), the synopsis (`getBookDescription`, new) and the reads, journal, review and private notes before any editor opens. Review and journal editors stay disabled until that load finishes, so existing text is never overwritten blindly.
+- Status uses a `Menu` with a picker for all six statuses and "Remove from Library" behind a confirmation. Start, finish and progress still go through `BookActions` and `ReadingProgressManager`.
+- Copies: `ownedEditions` and `wishedEditions` are listed with swipe-to-remove. "Add a Copy You Own" and "Want a Specific Edition" open `EditionPickerSheet`, which has a format filter and marks editions already owned or wanted. Owned and wanted changes go through the queue.
+- Rating is a half-star control (`HalfStarRatingView`, snapping in `HalfStarRating`). It is queued through `SyncManager`.
+- Progress sheet: medium and large detents. It offers only units the book supports (percent only with a known total). Haptics fire on save. The total is shown when known. "Mark as Finished" goes through the lifecycle.
+- Read history (`ReadHistoryView`): edit dates and progress, or delete a past read after confirmation. Edits go straight to Hardcover, not the queue, so failures show in an alert.
+- Search: browse view with a prominent scan button, recent searches (`RecentSearches`, UserDefaults, and only queries that returned results) and the existing ISBN and missing-import flows. The scanner opens full screen from Search.
+- Scan result is a sheet with `.medium` and `.large` detents. It shows the edition, the library status and copy count if the book is already in the library, and primary "I Own This Edition" and secondary "Want This Edition" actions.
+- Batch scan: a toggle in the scanner toolbar. Each new owned edition is added to a tray with per-item undo (a queued add is cancelled, not sent). Haptics come from `.sensoryFeedback`, plus system sound 1057. Batch mode does not restart the camera between scans.
+- Removed: `StarRatingView`, `StatusPickerView`, `FormatCollectionView`.
+- Tests: `BookDetailSupportTests` (13 tests) cover recent searches, half-star rounding and accessibility steps, date parsing and search-result mapping. Full suite: 105 tests, 0 failures.
+
+Stage 3b deferred (not done, and why):
+- You tab (profile header, Charts stats, goals, browsable lists, activity, and a settings page with the sync status list) is not started in this stage. Settings still shows the migration entry and the failed-writes list as before.
+- Explore is not relocated or fixed. It still uses the old `getUserLists` popular query, and its lists are not yet tappable into a detail view. It is not in Search's empty state either.
+- Rating summary (Hardcover's community rating) is not shown. The header shows the title, author and series only.
+- Private notes and visibility are saved directly, not queued. A failure shows an alert, not the failed-writes list.
+- Past reads can be edited and deleted, but not added.
+- Audiobook copies added from the edition picker show no length until the owned list reloads, because `Edition` has no `audio_seconds`.
+- Batch-add sound (system sound 1057), the camera flow and the scanner overlays need a physical-device check.
+- The `edition_owned` toggle behaviour is still unverified against a live token (see "Needs the user").
 
 ### Stage 4: System integration
 - [ ] Widgets + App Group snapshot

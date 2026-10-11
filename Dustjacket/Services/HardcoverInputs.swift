@@ -80,6 +80,30 @@ enum HardcoverDateFormat {
     }
 }
 
+extension HardcoverDateFormat {
+    /// Parses a Hardcover `date` (`yyyy-MM-dd`) in the device's calendar. Returns nil for anything else.
+    static func date(from string: String?, calendar: Calendar = .current) -> Date? {
+        guard let string, !string.isEmpty else { return nil }
+        let parts = string.split(separator: "-").compactMap { Int($0) }
+        guard parts.count == 3 else { return nil }
+        var components = DateComponents()
+        components.year = parts[0]
+        components.month = parts[1]
+        components.day = parts[2]
+        return calendar.date(from: components)
+    }
+}
+
+extension HardcoverDateFormat {
+    /// Parses an ISO 8601 timestamp (with or without fractional seconds) for display. Returns nil when it does not parse.
+    static func isoDate(from string: String?) -> Date? {
+        guard let string, !string.isEmpty else { return nil }
+        let withFractions = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+        if let date = try? withFractions.parse(string) { return date }
+        return try? Date.ISO8601FormatStyle().parse(string)
+    }
+}
+
 // MARK: - Pagination
 
 enum HardcoverPagination {
