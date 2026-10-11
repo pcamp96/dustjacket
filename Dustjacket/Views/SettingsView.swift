@@ -87,7 +87,11 @@ struct SettingsView: View {
         .task { await migration.detectLegacyListsIfNeeded() }
         .confirmationDialog("Sign Out?", isPresented: $showSignOutConfirmation, titleVisibility: .visible) {
             Button("Sign Out", role: .destructive) {
-                SessionCleanup.signOut(context: modelContext)
+                Task {
+                    // Revoke on Hardcover (best effort) and clear the Keychain, then clear local data.
+                    await AuthSession.shared.signOut()
+                    SessionCleanup.signOut(context: modelContext)
+                }
             }
             Button("Cancel", role: .cancel) {}
         } message: {
@@ -100,7 +104,7 @@ struct SettingsView: View {
 
     private var signOutMessage: String {
         let unsynced = syncManager.pendingCount + syncManager.failedCount
-        let base = "This removes your API token and cached library from this device."
+        let base = "This signs you out of Hardcover on this device and removes your cached library."
         guard unsynced > 0 else { return base }
         let changes = unsynced == 1 ? "1 change that has not reached" : "\(unsynced) changes that have not reached"
         return base + " It also discards \(changes) Hardcover. To keep them after a token problem, use Replace Token instead."

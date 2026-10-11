@@ -24,8 +24,18 @@ final class AppEnvironment {
             diskCapacity: 200 * 1024 * 1024
         )
 
-        let client = GraphQLClient(tokenProvider: { KeychainManager.loadToken() })
+        // Every caller (UI, offline queue, App Intents) shares this client and `AuthSession.shared`, so
+        // OAuth refresh-token rotation happens in one place.
+        let client = GraphQLClient(auth: AuthSession.shared)
         hardcoverService = HardcoverService(client: client)
+        let container = modelContainer
+        Task {
+            await AuthSession.shared.setSessionExpiredHandler {
+                // `invalid_grant` on refresh: the session is over. Sign out cleanly and say why.
+                SessionCleanup.signOut(context: container.mainContext)
+                SessionCleanup.authNotice = AuthSession.sessionExpiredMessage
+            }
+        }
     }
 
     static let schemaModels: [any PersistentModel.Type] = [

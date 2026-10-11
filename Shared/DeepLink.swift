@@ -10,9 +10,17 @@ enum DustjacketDeepLink {
         URL(string: "\(scheme)://\(bookHost)/\(id)")!
     }
 
-    /// The book id in a `dustjacket://book/<id>` URL, or nil for any other URL.
+    /// `dustjacket://oauth/...` belongs to Sign in with Hardcover. It is delivered to the auth session,
+    /// never routed as a deep link.
+    static let oauthHost = "oauth"
+
+    static func isOAuthCallback(_ url: URL) -> Bool {
+        url.scheme == scheme && url.host == oauthHost
+    }
+
+    /// The book id in a `dustjacket://book/<id>` URL, or nil for any other URL (including OAuth callbacks).
     static func bookID(from url: URL) -> Int? {
-        guard url.scheme == scheme, url.host == bookHost else { return nil }
+        guard url.scheme == scheme, url.host == bookHost, !isOAuthCallback(url) else { return nil }
         return Int(url.lastPathComponent)
     }
 }

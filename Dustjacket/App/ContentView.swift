@@ -163,6 +163,8 @@ struct ContentView: View {
         }
         // Widgets open a book with dustjacket://book/<id>.
         .onOpenURL { url in
+            // OAuth callbacks come back through the web authentication session, not here.
+            guard !DustjacketDeepLink.isOAuthCallback(url) else { return }
             guard let bookId = DustjacketDeepLink.bookID(from: url) else { return }
             router.openBook(id: bookId)
         }

@@ -26,7 +26,9 @@ enum DustjacketIntentError: LocalizedError, Equatable {
 @MainActor
 enum IntentRuntime {
     static func prepare() throws {
-        guard KeychainManager.loadToken() != nil else { throw DustjacketIntentError.notSignedIn }
+        // Signed-in state, not the token: intents never touch credentials. API calls go through the app's
+        // shared client and `AuthSession`, so a refresh from an intent uses the same single-flight path.
+        guard UserDefaults.standard.bool(forKey: SessionCleanup.isLoggedInKey) else { throw DustjacketIntentError.notSignedIn }
         AppEnvironment.shared.configureManagers()
         LibraryManager.shared.loadCachedLibraryIfNeeded()
     }

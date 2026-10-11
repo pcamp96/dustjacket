@@ -1,19 +1,25 @@
+import AuthenticationServices
 import SwiftUI
 
 struct LoginView: View {
     @State private var token = ""
     @State private var isValidating = false
+    @State private var isSigningIn = false
     @State private var errorMessage: String?
+    @State private var oauthError: String?
+    @State private var notice: String?
     @State private var failureCount = 0
     @State private var showTokenHelp = false
+    @State private var showTokenEntry = false
 
     @Environment(\.openURL) private var openURL
+    @Environment(\.webAuthenticationSession) private var webAuthenticationSession
 
     var hardcoverService: HardcoverServiceProtocol
     var onSuccess: (HardcoverUser) -> Void
 
     private var canSignIn: Bool {
-        !isValidating && TokenInput.normalized(token) != nil
+        !isValidating && !isSigningIn && TokenInput.normalized(token) != nil
     }
 
     var body: some View {
@@ -38,62 +44,42 @@ struct LoginView: View {
                 .listRowBackground(Color.clear)
 
                 Section {
-                    Text("Dustjacket signs in with a Hardcover API token. Create one on Hardcover, then paste it here.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-
-                    Button {
-                        openURL(TokenInput.tokenPageURL)
-                    } label: {
-                        Label("Open Hardcover Token Page", systemImage: "safari")
-                    }
-
-                    Button {
-                        showTokenHelp = true
-                    } label: {
-                        Label("How do I find my token?", systemImage: "questionmark.circle")
-                    }
-                } header: {
-                    Text("Get a token")
-                }
-
-                Section {
-                    SecureField("API token", text: $token)
-                        .textContentType(.password)
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-                        .accessibilityHint("Paste the token from Hardcover")
-
-                    PasteButton(payloadType: String.self) { strings in
-                        if let pasted = strings.first {
-                            token = pasted
-                        }
-                    }
-
-                    if let errorMessage {
-                        Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
+                    if let notice {
+                        Label(notice, systemImage: "info.circle")
                             .font(.footnote)
-                            .foregroundStyle(.red)
                     }
-
                     Button {
-                        Task { await signIn() }
+                        Task { await signInWithHardcover() }
                     } label: {
                         HStack {
                             Spacer()
-                            if isValidating {
+                            if isSigningIn {
                                 ProgressView()
                             } else {
-                                Text("Sign In").bold()
+                                Text("Sign in with Hardcover").bold()
                             }
                             Spacer()
                         }
+                        .padding(.vertical, 4)
                     }
-                    .disabled(!canSignIn)
-                } header: {
-                    Text("Connect")
+                    .buttonStyle(.glassProminent)
+                    .disabled(isSigningIn || isValidating)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets())
+
+                    if let oauthError {
+                        Label(oauthError, systemImage: "exclamationmark.triangle.fill")
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                    }
                 } footer: {
-                    Text("Your token is stored in the iOS Keychain on this device.")
+                    Text("Opens Hardcover so you can approve Dustjacket. Your sign-in is stored in the iOS Keychain on this device.")
+                }
+
+                Section {
+                    DisclosureGroup("Use a personal access token instead", isExpanded: $showTokenEntry) {
+                        tokenEntry
+                    }
                 }
             }
             .navigationTitle("Welcome")
@@ -102,10 +88,130 @@ struct LoginView: View {
                 TokenInfoSheet()
             }
             .sensoryFeedback(.error, trigger: failureCount)
+            .onAppear {
+                if let stored = SessionCleanup.authNotice {
+                    notice = stored
+                    SessionCleanup.authNotice = nil
+                }
+            }
         }
     }
 
-    private func signIn() async {
+    @ViewBuilder
+    private var tokenEntry: some View {
+        Text("Create a token on Hardcover, then paste it here.")
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+
+        Button {
+            openURL(TokenInput.tokenPageURL)
+        } label: {
+            Label("Open Hardcover Token Page", systemImage: "safari")
+        }
+
+        Button {
+            showTokenHelp = true
+        } label: {
+            Label("How do I find my token?", systemImage: "questionmark.circle")
+        }
+
+        SecureField("API token", text: $token)
+            .textContentType(.password)
+            .autocorrectionDisabled()
+            .textInputAutocapitalization(.never)
+            .accessibilityHint("Paste the token from Hardcover")
+
+        PasteButton(payloadType: String.self) { strings in
+            if let pasted = strings.first {
+                token = pasted
+            }
+        }
+
+        if let errorMessage {
+            Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
+                .font(.footnote)
+                .foregroundStyle(.red)
+        }
+
+        Button {
+            Task { await signInWithToken() }
+        } label: {
+            HStack {
+                Spacer()
+                if isValidating {
+                    ProgressView()
+                } else {
+                    Text("Sign In with Token").bold()
+                }
+                Spacer()
+            }
+        }
+        .disabled(!canSignIn)
+    }
+
+    // MARK: - Sign in with Hardcover (OAuth)
+
+    private func signInWithHardcover() async {
+        isSigningIn = true
+        oauthError = nil
+        notice = nil
+        defer { isSigningIn = false }
+
+        let auth = AuthSession.shared
+        do {
+            let endpoints = await auth.authorizeEndpoints()
+            let request = HardcoverOAuth.authorizationRequest(endpoints: endpoints)
+            let callback: URL
+            do {
+                // Not ephemeral, so an existing hardcover.app login in Safari is reused.
+                callback = try await webAuthenticationSession.authenticate(
+                    using: request.url,
+                    callbackURLScheme: HardcoverOAuth.callbackScheme,
+                    preferredBrowserSession: .shared
+                )
+            } catch let error as ASWebAuthenticationSessionError where error.code == .canceledLogin {
+                return // The user closed the sheet. Not an error.
+            }
+            let code = try HardcoverOAuth.authorizationCode(
+                from: callback,
+                expectedState: request.state,
+                expectedIssuer: endpoints.issuer
+            )
+            try await auth.completeSignIn(code: code, codeVerifier: request.codeVerifier)
+            let user = try await hardcoverService.validateToken()
+            onSuccess(user)
+        } catch HardcoverOAuth.OAuthError.cancelled {
+            return
+        } catch {
+            if !(error is HardcoverOAuth.OAuthError) {
+                // Signed in on Hardcover but the account could not be read: don't keep a half-finished session.
+                await auth.signOut()
+            }
+            oauthError = Self.message(for: error)
+            failureCount += 1
+        }
+    }
+
+    static func message(for error: Error) -> String {
+        if let oauth = error as? HardcoverOAuth.OAuthError {
+            switch oauth {
+            case .denied:
+                return "You didn't allow Dustjacket on Hardcover. Try again and choose Allow."
+            case .invalidState, .invalidIssuer:
+                return "The sign-in response could not be verified, so it was rejected. Please try again."
+            default:
+                return oauth.localizedDescription
+            }
+        }
+        if error is URLError {
+            return "Could not reach Hardcover. Check your connection and try again."
+        }
+        return "Couldn't finish signing in. \(error.localizedDescription)"
+    }
+
+    // MARK: - Personal access token
+
+    private func signInWithToken() async {
         guard let cleanToken = TokenInput.normalized(token) else {
             errorMessage = "Paste your token from Hardcover. It should not contain spaces."
             failureCount += 1
@@ -117,11 +223,11 @@ struct LoginView: View {
         defer { isValidating = false }
 
         do {
-            try KeychainManager.save(token: cleanToken)
+            try await AuthSession.shared.signIn(.personalToken(cleanToken))
             let user = try await hardcoverService.validateToken()
             onSuccess(user)
         } catch {
-            KeychainManager.deleteToken()
+            await AuthSession.shared.signOut()
             if error is URLError {
                 errorMessage = "Could not reach Hardcover. Check your connection and try again."
             } else {
@@ -155,7 +261,7 @@ private struct TokenInfoSheet: View {
                         Label("Open Hardcover Token Page", systemImage: "safari")
                     }
                 } footer: {
-                    Text("Why a token? Hardcover does not offer sign-in with a password for third-party apps yet. The token lets Dustjacket read and update your own library. You can reset it at any time from Hardcover.")
+                    Text("Most people should use Sign in with Hardcover instead. A personal token also works: it lets Dustjacket read and update your own library, and you can reset it at any time from Hardcover.")
                 }
             }
             .navigationTitle("Get Your Token")

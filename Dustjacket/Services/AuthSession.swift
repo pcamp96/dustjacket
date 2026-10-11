@@ -1,0 +1,326 @@
+import Foundation
+import os
+import Security
+
+// MARK: - Credential
+
+/// What the Keychain holds for the signed-in account.
+enum Credential: Codable, Sendable, Equatable {
+    case oauth(OAuthCredential)
+    /// A personal access token pasted by the user (and every token stored before OAuth existed).
+    case personalToken(String)
+
+    var bearerToken: String {
+        switch self {
+        case .oauth(let credential): return credential.accessToken
+        case .personalToken(let token): return token
+        }
+    }
+
+    var isOAuth: Bool {
+        if case .oauth = self { return true }
+        return false
+    }
+}
+
+struct OAuthCredential: Codable, Sendable, Equatable {
+    var accessToken: String
+    var refreshToken: String
+    var expiresAt: Date
+    var scopes: [String]
+
+    /// Builds a credential from a token response. A response without a new refresh token keeps the old one.
+    init(response: HardcoverOAuth.TokenResponse, previousRefreshToken: String? = nil, now: Date = .now) throws {
+        guard let refresh = response.refresh_token ?? previousRefreshToken, !refresh.isEmpty else {
+            throw HardcoverOAuth.OAuthError.invalidResponse
+        }
+        accessToken = response.access_token
+        refreshToken = refresh
+        // Hardcover's access tokens last a week. Without `expires_in`, assume an hour so a refresh happens early.
+        expiresAt = now.addingTimeInterval(response.expires_in ?? 3600)
+        scopes = (response.scope ?? "").split(separator: " ").map(String.init)
+    }
+
+    init(accessToken: String, refreshToken: String, expiresAt: Date, scopes: [String]) {
+        self.accessToken = accessToken
+        self.refreshToken = refreshToken
+        self.expiresAt = expiresAt
+        self.scopes = scopes
+    }
+}
+
+// MARK: - Storage
+
+protocol CredentialStore: Sendable {
+    func load() -> Credential?
+    func save(_ credential: Credential) throws
+    func delete()
+}
+
+/// The credential as JSON in one Keychain item. A bare token saved by an older version (the
+/// `hardcover_bearer_token` item) is read as `.personalToken` and migrated to the new item.
+struct KeychainCredentialStore: CredentialStore {
+    static let account = "hardcover_credential"
+
+    func load() -> Credential? {
+        if let data = KeychainManager.loadData(account: Self.account),
+           let credential = try? JSONDecoder().decode(Credential.self, from: data) {
+            return credential
+        }
+        guard let legacy = KeychainManager.loadToken(), let token = TokenInput.normalized(legacy) else { return nil }
+        let migrated = Credential.personalToken(token)
+        if (try? save(migrated)) != nil {
+            KeychainManager.deleteToken()
+        }
+        return migrated
+    }
+
+    func save(_ credential: Credential) throws {
+        try KeychainManager.save(data: try JSONEncoder().encode(credential), account: Self.account)
+    }
+
+    func delete() {
+        KeychainManager.delete(account: Self.account)
+        KeychainManager.deleteToken()
+    }
+}
+
+// MARK: - Token provider
+
+/// Where `GraphQLClient` gets its bearer token.
+protocol BearerTokenProvider: Sendable {
+    /// A token that is valid now (refreshed first when it is about to expire), or nil when signed out.
+    func validAccessToken() async throws -> String?
+    /// Called once after Hardcover rejected `rejected` (401). Returns a different token to retry with,
+    /// or nil when there is nothing better (a personal token, or signed out).
+    func tokenAfterUnauthorized(rejected: String) async throws -> String?
+}
+
+/// A fixed token, for validating a pasted token and for the live tests.
+struct StaticTokenProvider: BearerTokenProvider {
+    let token: @Sendable () -> String?
+    func validAccessToken() async throws -> String? { token() }
+    func tokenAfterUnauthorized(rejected: String) async throws -> String? { nil }
+}
+
+// MARK: - Session
+
+/// The one owner of the signed-in credential. Every API caller (UI, offline queue, App Intents) uses this
+/// instance through `AppEnvironment`'s client, so refresh-token rotation happens in exactly one place.
+///
+/// Refresh tokens rotate on every use and reusing one revokes the whole chain, so:
+/// - only one refresh runs at a time; concurrent callers wait for the same task;
+/// - the new pair is saved to the Keychain before any waiter gets the new token;
+/// - a refresh whose outcome is unknown is never retried automatically. The old pair is kept, and the next
+///   attempt waits out `ambiguousRefreshCooldown`. If that attempt gets `invalid_grant`, the session ends.
+actor AuthSession: BearerTokenProvider {
+    static let shared = AuthSession(store: KeychainCredentialStore(), oauth: HardcoverOAuth())
+
+    enum AuthError: LocalizedError, Equatable {
+        /// The refresh token was rejected. The user has been signed out.
+        case sessionExpired
+        /// A refresh failed in a way that may have reached Hardcover; it is not retried right away.
+        case refreshUnavailable
+
+        var errorDescription: String? {
+            switch self {
+            case .sessionExpired: return AuthSession.sessionExpiredMessage
+            case .refreshUnavailable: return "Couldn't renew your Hardcover sign-in. Dustjacket will try again shortly."
+            }
+        }
+    }
+
+    static let sessionExpiredMessage = "Session expired, sign in again."
+    /// Refresh this long before the access token expires.
+    static let refreshLeeway: TimeInterval = 300
+    static let ambiguousRefreshCooldown: TimeInterval = 30
+
+    private let store: any CredentialStore
+    private let oauth: HardcoverOAuth
+    private let now: @Sendable () -> Date
+    private var cached: Credential?
+    private var loaded = false
+    private var refreshTask: Task<OAuthCredential, Error>?
+    private var noRefreshBefore: Date?
+    private var endpoints: HardcoverOAuth.Endpoints?
+    /// Bumped by every sign-in and sign-out (also from outside the actor, see `noteSignedOut`), so a
+    /// refresh that finishes after the session changed never writes its tokens back.
+    private nonisolated let epoch = OSAllocatedUnfairLock(initialState: 0)
+    private var cachedEpoch = 0
+
+    /// Runs on the main actor after `invalid_grant` ended the session. The app signs out and shows the message.
+    private var onSessionExpired: (@MainActor @Sendable () -> Void)?
+
+    init(store: any CredentialStore, oauth: HardcoverOAuth, now: @escaping @Sendable () -> Date = { .now }) {
+        self.store = store
+        self.oauth = oauth
+        self.now = now
+    }
+
+    func setSessionExpiredHandler(_ handler: @escaping @MainActor @Sendable () -> Void) {
+        onSessionExpired = handler
+    }
+
+    // MARK: Reading
+
+    var credential: Credential? {
+        currentCredential()
+    }
+
+    var hasCredential: Bool { currentCredential() != nil }
+
+    private func currentCredential() -> Credential? {
+        let current = epoch.withLock { $0 }
+        if !loaded || cachedEpoch != current {
+            cached = store.load()
+            loaded = true
+            cachedEpoch = current
+        }
+        return cached
+    }
+
+    func validAccessToken() async throws -> String? {
+        guard let credential = currentCredential() else { return nil }
+        switch credential {
+        case .personalToken(let token):
+            return token
+        case .oauth(let oauthCredential):
+            guard oauthCredential.expiresAt.timeIntervalSince(now()) <= Self.refreshLeeway else {
+                return oauthCredential.accessToken
+            }
+            do {
+                return try await refresh().accessToken
+            } catch AuthError.refreshUnavailable where oauthCredential.expiresAt > now() {
+                // Not expired yet: keep using it while the refresh is on hold.
+                return oauthCredential.accessToken
+            }
+        }
+    }
+
+    func tokenAfterUnauthorized(rejected: String) async throws -> String? {
+        guard case .oauth(let oauthCredential) = currentCredential() else { return nil }
+        // Another caller refreshed while this request was in flight.
+        if oauthCredential.accessToken != rejected { return oauthCredential.accessToken }
+        return try await refresh().accessToken
+    }
+
+    // MARK: Refresh
+
+    /// Single-flight refresh. Waiters share one network call and get the new pair only after it is saved.
+    func refresh() async throws -> OAuthCredential {
+        if let refreshTask { return try await refreshTask.value }
+        guard case .oauth(let current) = currentCredential() else { throw GraphQLClientError.noToken }
+        if let noRefreshBefore, now() < noRefreshBefore { throw AuthError.refreshUnavailable }
+
+        let startEpoch = epoch.withLock { $0 }
+        let task = Task { try await self.performRefresh(current: current, startEpoch: startEpoch) }
+        refreshTask = task
+        defer {
+            if refreshTask == task { refreshTask = nil }
+        }
+        return try await task.value
+    }
+
+    /// The one network refresh. Errors are mapped here, so every waiter sees the same outcome.
+    private func performRefresh(current: OAuthCredential, startEpoch: Int) async throws -> OAuthCredential {
+        do {
+            let endpoints = await resolvedEndpoints()
+            let response = try await oauth.refresh(refreshToken: current.refreshToken, endpoints: endpoints)
+            let renewed = try OAuthCredential(response: response, previousRefreshToken: current.refreshToken, now: now())
+            try persistRefreshed(renewed, startEpoch: startEpoch)
+            noRefreshBefore = nil
+            return renewed
+        } catch HardcoverOAuth.OAuthError.invalidGrant {
+            await endSession(expectedEpoch: startEpoch)
+            throw AuthError.sessionExpired
+        } catch HardcoverOAuth.OAuthError.notSent {
+            // Never reached Hardcover: the refresh token is unspent, so a later call may try again at once.
+            throw URLError(.notConnectedToInternet)
+        } catch GraphQLClientError.noToken {
+            throw GraphQLClientError.noToken
+        } catch {
+            // Unknown outcome (timeout, 5xx, unreadable 200, or a Keychain write that failed). Keep the old
+            // pair and do not retry automatically for a while.
+            Logger.auth.error("Token refresh outcome unknown: \(String(describing: error), privacy: .public)")
+            noRefreshBefore = now().addingTimeInterval(Self.ambiguousRefreshCooldown)
+            throw AuthError.refreshUnavailable
+        }
+    }
+
+    private func persistRefreshed(_ renewed: OAuthCredential, startEpoch: Int) throws {
+        // Signed out (or in again) meanwhile: the new pair belongs to a session that no longer exists.
+        guard epoch.withLock({ $0 }) == startEpoch else { throw GraphQLClientError.noToken }
+        try store.save(.oauth(renewed))
+        cached = .oauth(renewed)
+        loaded = true
+        cachedEpoch = startEpoch
+    }
+
+    private func resolvedEndpoints() async -> HardcoverOAuth.Endpoints {
+        if let endpoints { return endpoints }
+        let discovered = await oauth.discoverEndpoints()
+        endpoints = discovered
+        return discovered
+    }
+
+    private func endSession(expectedEpoch: Int) async {
+        guard epoch.withLock({ $0 }) == expectedEpoch else { return }
+        clearLocally()
+        if let onSessionExpired {
+            await MainActor.run { onSessionExpired() }
+        }
+    }
+
+    // MARK: Sign in and out
+
+    /// Stores a new credential (after OAuth sign-in or a pasted token).
+    func signIn(_ credential: Credential) throws {
+        epoch.withLock { $0 += 1 }
+        refreshTask?.cancel()
+        refreshTask = nil
+        noRefreshBefore = nil
+        try store.save(credential)
+        cached = credential
+        loaded = true
+        cachedEpoch = epoch.withLock { $0 }
+    }
+
+    /// Exchanges an authorization code and stores the OAuth credential.
+    func completeSignIn(code: String, codeVerifier: String) async throws {
+        let endpoints = await resolvedEndpoints()
+        let response = try await oauth.exchange(code: code, codeVerifier: codeVerifier, endpoints: endpoints)
+        try signIn(.oauth(try OAuthCredential(response: response, now: now())))
+    }
+
+    /// Revokes the refresh token (best effort), then clears the Keychain. `SessionCleanup` runs after.
+    func signOut() async {
+        let credential = currentCredential()
+        clearLocally()
+        if case .oauth(let oauthCredential) = credential {
+            let endpoints = await resolvedEndpoints()
+            await oauth.revoke(token: oauthCredential.refreshToken, endpoints: endpoints)
+        }
+    }
+
+    private func clearLocally() {
+        epoch.withLock { $0 += 1 }
+        refreshTask?.cancel()
+        refreshTask = nil
+        noRefreshBefore = nil
+        store.delete()
+        cached = nil
+        loaded = true
+        cachedEpoch = epoch.withLock { $0 }
+    }
+
+    /// For synchronous sign-out paths (`SessionCleanup`): the store was cleared there, so drop the cache and
+    /// make any refresh in flight discard its result.
+    nonisolated func noteSignedOut() {
+        epoch.withLock { $0 += 1 }
+    }
+
+    /// Endpoints for the browser step, from discovery.
+    func authorizeEndpoints() async -> HardcoverOAuth.Endpoints {
+        await resolvedEndpoints()
+    }
+}

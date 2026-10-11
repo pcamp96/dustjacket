@@ -28,7 +28,7 @@ enum TokenReplacement {
 
     /// Stores the token, records the account, and resumes syncing.
     static func apply(_ token: String, user: HardcoverUser) async throws {
-        try KeychainManager.save(token: token)
+        try await AuthSession.shared.signIn(.personalToken(token))
         SessionCleanup.recordSignedInUser(user)
         await MutationQueue.shared.resumeAfterReauthorization()
     }

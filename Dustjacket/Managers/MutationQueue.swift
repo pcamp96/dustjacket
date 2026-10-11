@@ -600,6 +600,7 @@ final class MutationQueue: ObservableObject {
 
     /// False for failures that prove the write was not applied (rate limits).
     nonisolated static func mayHaveApplied(_ error: Error) -> Bool {
+        if error is AuthSession.AuthError { return false }
         if let clientError = error as? GraphQLClientError {
             switch clientError {
             case .rateLimited, .requestExceedsCapacity: return false
@@ -702,6 +703,13 @@ final class MutationQueue: ObservableObject {
         let replaySafe = isReplaySafe(mutationType, payload: payload)
         if error is CancellationError { return .notSent }
         if error is MutationError { return .permanent }
+        if let authError = error as? AuthSession.AuthError {
+            switch authError {
+            case .sessionExpired: return .unauthorized
+            // The token could not be renewed yet, so the write was never sent.
+            case .refreshUnavailable: return .notSent
+            }
+        }
         if let clientError = error as? GraphQLClientError {
             switch clientError {
             case .noToken, .unauthorized:

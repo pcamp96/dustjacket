@@ -28,8 +28,10 @@ enum SessionCleanup {
         // write would be dropped.
         onSignOut()
 
-        // The token is removed here too, so every sign-out path ends the session the same way.
-        KeychainManager.deleteToken()
+        // The credential is removed here too, so every sign-out path ends the session the same way.
+        // (`AuthSession.signOut()` revokes first when the user signs out from Settings.)
+        KeychainCredentialStore().delete()
+        AuthSession.shared.noteSignedOut()
         UserDefaults.standard.set(false, forKey: SessionCleanup.isLoggedInKey)
         UserDefaults.standard.removeObject(forKey: SessionCleanup.signedInUserIdKey)
     }
@@ -38,6 +40,14 @@ enum SessionCleanup {
     /// managers again. Replaceable in tests, which use their own container.
     static var onSignOut: @MainActor () -> Void = {
         AppEnvironment.shared.invalidateManagers()
+    }
+
+    /// A message for the sign-in screen, such as "Session expired, sign in again". Shown once.
+    static let authNoticeKey = "authNotice"
+
+    static var authNotice: String? {
+        get { UserDefaults.standard.string(forKey: authNoticeKey) }
+        set { UserDefaults.standard.set(newValue, forKey: authNoticeKey) }
     }
 
     /// Matches `@AppStorage("isLoggedIn")` in `RootView`.

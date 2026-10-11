@@ -343,7 +343,7 @@ struct RateLimitRetryPolicy: Sendable {
 final class GraphQLClient: GraphQLClientProtocol, @unchecked Sendable {
     private let endpoint = URL(string: "https://api.hardcover.app/v1/graphql")!
     private let session: any HTTPTransport
-    private let tokenProvider: @Sendable () -> String?
+    private let auth: any BearerTokenProvider
     private let rateLimiter: HardcoverRateLimiter
     private let retryPolicy: RateLimitRetryPolicy
 
@@ -354,12 +354,22 @@ final class GraphQLClient: GraphQLClientProtocol, @unchecked Sendable {
         session: any HTTPTransport = URLSession.shared,
         rateLimiter: HardcoverRateLimiter = .shared,
         retryPolicy: RateLimitRetryPolicy = RateLimitRetryPolicy(),
-        tokenProvider: @escaping @Sendable () -> String?
+        auth: any BearerTokenProvider
     ) {
         self.session = session
         self.rateLimiter = rateLimiter
         self.retryPolicy = retryPolicy
-        self.tokenProvider = tokenProvider
+        self.auth = auth
+    }
+
+    /// A client with a fixed token (validating a pasted token, tests, the live harness). Never refreshes.
+    convenience init(
+        session: any HTTPTransport = URLSession.shared,
+        rateLimiter: HardcoverRateLimiter = .shared,
+        retryPolicy: RateLimitRetryPolicy = RateLimitRetryPolicy(),
+        tokenProvider: @escaping @Sendable () -> String?
+    ) {
+        self.init(session: session, rateLimiter: rateLimiter, retryPolicy: retryPolicy, auth: StaticTokenProvider(token: tokenProvider))
     }
 
     func execute<T: Decodable>(
@@ -368,7 +378,13 @@ final class GraphQLClient: GraphQLClientProtocol, @unchecked Sendable {
         responseKeyPath: String,
         responseType: T.Type
     ) async throws -> T {
-        guard let token = tokenProvider() else {
+        let accessToken: String?
+        do {
+            accessToken = try await auth.validAccessToken()
+        } catch AuthSession.AuthError.sessionExpired {
+            throw GraphQLClientError.unauthorized
+        }
+        guard var token = accessToken else {
             throw GraphQLClientError.noToken
         }
 
@@ -378,7 +394,6 @@ final class GraphQLClient: GraphQLClientProtocol, @unchecked Sendable {
         var request = URLRequest(url: endpoint)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.timeoutInterval = 30
 
         var body: [String: Any] = ["query": query]
@@ -388,41 +403,62 @@ final class GraphQLClient: GraphQLClientProtocol, @unchecked Sendable {
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
         var attempt = 0
+        var retriedAfterUnauthorized = false
         while true {
             attempt += 1
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
             try await rateLimiter.acquire(cost: cost)
             let (data, response) = try await session.send(request)
 
-            if let httpResponse = response as? HTTPURLResponse {
-                await rateLimiter.observe(
-                    remaining: Self.intHeader("X-RateLimit-Remaining", in: httpResponse),
-                    dailyRemaining: Self.intHeader("X-RateLimit-Daily-Remaining", in: httpResponse)
-                )
-                switch httpResponse.statusCode {
-                case 200...299:
-                    break
-                case 401:
-                    throw GraphQLClientError.unauthorized
-                case 429:
-                    let retryAfter = RateLimitRetryPolicy.retryAfter(from: httpResponse)
-                    let delay = retryPolicy.delay(attempt: attempt, retryAfter: retryAfter)
-                    // Every request in the process waits out the penalty, not just this one.
-                    await rateLimiter.penalize(for: delay)
-                    Logger.graphQL.notice("Hardcover rate limit (429), attempt \(attempt, privacy: .public), waiting \(delay, privacy: .public)s")
-                    // A 429 was rejected before it ran. Reads retry here; writes go back to the caller
-                    // (the offline queue treats them as transient and replays them).
-                    guard !isMutation, attempt < retryPolicy.maxAttempts else {
-                        throw GraphQLClientError.rateLimited
+            do {
+                if let httpResponse = response as? HTTPURLResponse {
+                    await rateLimiter.observe(
+                        remaining: Self.intHeader("X-RateLimit-Remaining", in: httpResponse),
+                        dailyRemaining: Self.intHeader("X-RateLimit-Daily-Remaining", in: httpResponse)
+                    )
+                    switch httpResponse.statusCode {
+                    case 200...299:
+                        break
+                    case 401:
+                        throw GraphQLClientError.unauthorized
+                    case 429:
+                        let retryAfter = RateLimitRetryPolicy.retryAfter(from: httpResponse)
+                        let delay = retryPolicy.delay(attempt: attempt, retryAfter: retryAfter)
+                        // Every request in the process waits out the penalty, not just this one.
+                        await rateLimiter.penalize(for: delay)
+                        Logger.graphQL.notice("Hardcover rate limit (429), attempt \(attempt, privacy: .public), waiting \(delay, privacy: .public)s")
+                        // A 429 was rejected before it ran. Reads retry here; writes go back to the caller
+                        // (the offline queue treats them as transient and replays them).
+                        guard !isMutation, attempt < retryPolicy.maxAttempts else {
+                            throw GraphQLClientError.rateLimited
+                        }
+                        continue // `acquire` waits out the penalty.
+                    case 403 where Self.isCapacityRejection(data):
+                        throw GraphQLClientError.requestExceedsCapacity(cost: cost, capacity: rateLimiter.capacity)
+                    default:
+                        throw GraphQLClientError.httpError(statusCode: httpResponse.statusCode)
                     }
-                    continue // `acquire` waits out the penalty.
-                case 403 where Self.isCapacityRejection(data):
-                    throw GraphQLClientError.requestExceedsCapacity(cost: cost, capacity: await rateLimiter.capacity)
-                default:
-                    throw GraphQLClientError.httpError(statusCode: httpResponse.statusCode)
                 }
+                return try decode(data, responseKeyPath: responseKeyPath, responseType: responseType)
+            } catch GraphQLClientError.unauthorized {
+                guard !retriedAfterUnauthorized else { throw GraphQLClientError.unauthorized }
+                retriedAfterUnauthorized = true
+                // The token was rejected before the request ran (401 or `invalid-jwt`), so sending it again is
+                // safe, writes included. Refresh once (OAuth only) and retry once.
+                let replacement: String?
+                do {
+                    replacement = try await auth.tokenAfterUnauthorized(rejected: token)
+                } catch AuthSession.AuthError.refreshUnavailable {
+                    // The refresh may be on hold after an unknown outcome. Nothing was sent; try later.
+                    throw AuthSession.AuthError.refreshUnavailable
+                } catch {
+                    throw GraphQLClientError.unauthorized
+                }
+                guard let replacement, replacement != token else { throw GraphQLClientError.unauthorized }
+                token = replacement
+                attempt = 0
+                continue
             }
-
-            return try decode(data, responseKeyPath: responseKeyPath, responseType: responseType)
         }
     }
 
