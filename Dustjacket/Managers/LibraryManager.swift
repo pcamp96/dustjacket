@@ -17,7 +17,13 @@ final class LibraryManager: ObservableObject {
     static let shared = LibraryManager()
 
     /// Library entries (user_books). Includes queued adds that have not synced yet.
-    @Published private(set) var books: [Book] = []
+    @Published private(set) var books: [Book] = [] {
+        didSet {
+            // Widgets and Spotlight follow the library. Both skip the work when nothing they show changed.
+            WidgetSnapshotPublisher.publish(books: books)
+            SpotlightIndexer.sync(books: books)
+        }
+    }
     /// Books that appear only through an owned or wishlisted edition (no user_book).
     @Published private(set) var listOnlyBooks: [Int: Book] = [:]
     @Published private(set) var ownedEditionsByBook: [Int: [EditionListEntry]] = [:]
@@ -575,6 +581,12 @@ final class LibraryManager: ObservableObject {
             context.delete(row)
         }
         try? context.save()
+    }
+
+    /// Loads the cached library when nothing is in memory yet. App Intents use this, so they work offline.
+    func loadCachedLibraryIfNeeded() {
+        guard books.isEmpty else { return }
+        loadFromCache()
     }
 
     private func loadFromCache() {

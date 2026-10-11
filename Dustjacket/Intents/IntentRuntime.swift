@@ -1,0 +1,55 @@
+import Foundation
+
+/// Errors an intent can report to Shortcuts, Siri and Spotlight.
+enum DustjacketIntentError: LocalizedError, Equatable {
+    case notSignedIn
+    case bookNotInLibrary
+    case pagesOutOfRange(total: Int)
+
+    var errorDescription: String? {
+        switch self {
+        case .notSignedIn:
+            return "Sign in to Dustjacket first."
+        case .bookNotInLibrary:
+            return "That book is no longer in your library."
+        case .pagesOutOfRange(let total):
+            return "This edition has \(total) pages."
+        }
+    }
+}
+
+/// Prepares the managers when an intent runs, including when the app is not open. Reads come from the
+/// local cache, and writes go through `SyncManager`, so they are queued and sent when the network is up.
+@MainActor
+enum IntentRuntime {
+    static func prepare() throws {
+        guard KeychainManager.loadToken() != nil else { throw DustjacketIntentError.notSignedIn }
+        AppEnvironment.shared.configureManagers()
+        LibraryManager.shared.loadCachedLibraryIfNeeded()
+    }
+
+    /// A library book for an intent. Throws when the book is not in the library.
+    static func libraryBook(id: Int) throws -> Book {
+        try prepare()
+        guard let book = LibraryManager.shared.book(withID: id) else {
+            throw DustjacketIntentError.bookNotInLibrary
+        }
+        return book
+    }
+
+    /// Sends any queued writes now if the network is up. Queued writes stay queued otherwise.
+    static func drainQueue() async {
+        await SyncManager.shared.drainQueue()
+    }
+}
+
+/// Pure checks for intent input, kept separate so they can be tested without the managers.
+enum ReadingIntentValidation {
+    /// Pages must be zero or more, and no more than the edition's page count when that is known.
+    static func validatePages(_ pages: Int, totalPages: Int?) throws {
+        guard pages >= 0 else { throw DustjacketIntentError.pagesOutOfRange(total: totalPages ?? 0) }
+        if let totalPages, totalPages > 0, pages > totalPages {
+            throw DustjacketIntentError.pagesOutOfRange(total: totalPages)
+        }
+    }
+}

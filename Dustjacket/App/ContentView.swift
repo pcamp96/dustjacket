@@ -1,3 +1,4 @@
+import CoreSpotlight
 import SwiftData
 import SwiftUI
 
@@ -43,12 +44,13 @@ struct ContentView: View {
     let currentUser: HardcoverUser?
 
     @ObservedObject private var libraryManager = LibraryManager.shared
-    @Environment(\.modelContext) private var modelContext
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var selectedTab: AppTab = .home
     @State private var showMigrationPrompt = false
     @State private var showMigrationSheet = false
+    /// Navigation requests from App Intents, Spotlight and widgets.
+    private let router = AppRouter.shared
 
     var body: some View {
         TabView(selection: $selectedTab) {
@@ -81,7 +83,7 @@ struct ContentView: View {
             }
         }
         .task {
-            configureManagers()
+            AppEnvironment.shared.configureManagers()
             await libraryManager.fetchLibrary()
             await offerLegacyMigrationIfNeeded()
         }
@@ -114,17 +116,46 @@ struct ContentView: View {
                     }
             }
         }
+        .sheet(isPresented: bookRequestBinding) {
+            if let bookId = router.bookToOpen, let book = libraryManager.anyBook(withID: bookId) {
+                NavigationStack {
+                    BookDetailView(book: book)
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button("Done") { router.finishBookRequest() }
+                            }
+                        }
+                }
+            }
+        }
+        .fullScreenCover(isPresented: scannerRequestBinding) {
+            NavigationStack {
+                ScannerView(hardcoverService: hardcoverService)
+            }
+        }
+        // Spotlight results open the book in the app.
+        .onContinueUserActivity(CSSearchableItemActionType) { activity in
+            guard let identifier = activity.userInfo?[CSSearchableItemActivityIdentifier] as? String,
+                  let bookId = Int(identifier) else { return }
+            router.openBook(id: bookId)
+        }
+    }
+
+    private var bookRequestBinding: Binding<Bool> {
+        Binding(
+            get: { router.bookToOpen != nil },
+            set: { if !$0 { router.finishBookRequest() } }
+        )
+    }
+
+    private var scannerRequestBinding: Binding<Bool> {
+        Binding(
+            get: { router.scannerRequested },
+            set: { if !$0 { router.finishScannerRequest() } }
+        )
     }
 
     // MARK: - Setup
-
-    private func configureManagers() {
-        libraryManager.configure(service: hardcoverService, context: modelContext)
-        SyncManager.shared.configure(service: hardcoverService, context: modelContext)
-        GoalManager.shared.configure(service: hardcoverService)
-        ActivityManager.shared.configure(service: hardcoverService)
-        EditionImportManager.shared.configure(service: hardcoverService, context: modelContext)
-    }
 
     /// Shows the migration prompt once per account, when old [DJ] lists are still present.
     private func offerLegacyMigrationIfNeeded() async {

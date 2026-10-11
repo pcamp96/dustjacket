@@ -11,6 +11,10 @@ enum SessionCleanup {
         try? context.save()
 
         LibraryManager.shared.resetState(clearConfiguration: true)
+        SpotlightIndexer.removeAll()
+        WidgetSnapshotPublisher.clear()
+        AppRouter.shared.finishBookRequest()
+        AppRouter.shared.finishScannerRequest()
         MutationQueue.shared.resetState(clearConfiguration: true)
         SyncManager.shared.resetState()
         DJListMigrationManager.shared.reset()

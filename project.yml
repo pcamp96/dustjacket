@@ -16,6 +16,10 @@ targets:
     platform: iOS
     sources:
       - Dustjacket
+      - Shared
+    dependencies:
+      - target: DustjacketWidgets
+        embed: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.campanale.dustjacket
@@ -26,9 +30,28 @@ targets:
         CURRENT_PROJECT_VERSION: 1
         MARKETING_VERSION: "0.0.1"
         CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_ENTITLEMENTS: Entitlements/Dustjacket.entitlements
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         SWIFT_EMIT_LOC_STRINGS: "YES"
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
+  DustjacketWidgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      - DustjacketWidgets
+      - Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.campanale.dustjacket.widgets
+        CURRENT_PROJECT_VERSION: 1
+        MARKETING_VERSION: "0.0.1"
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: DustjacketWidgets/Info.plist
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_ENTITLEMENTS: Entitlements/DustjacketWidgets.entitlements
+        SKIP_INSTALL: YES
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SWIFT_EMIT_LOC_STRINGS: "YES"
   DustjacketTests:
     type: bundle.unit-test
     platform: iOS

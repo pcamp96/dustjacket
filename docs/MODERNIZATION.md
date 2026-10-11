@@ -297,9 +297,24 @@ Stage 3c notes:
 - Verification: build succeeds and the full suite passes (110 tests, 0 failures). Not verified: the look of the new screens on device or simulator, the live Hardcover queries for finished reads and trending, and VoiceOver and Dynamic Type passes.
 
 ### Stage 4: System integration
-- [ ] Widgets + App Group snapshot
-- [ ] App Intents + App Shortcuts + Spotlight
-- [ ] Live Activity (or a deferred note)
+- [x] Widgets + App Group snapshot
+- [x] App Intents + App Shortcuts + Spotlight
+- [x] Live Activity (or a deferred note)
+
+Stage 4 notes:
+- Widget extension `DustjacketWidgets` (`app-extension`, embedded in the app). Home Screen `CurrentlyReadingWidget` (small and medium) and Lock Screen `ReadingProgressWidget` (circular and rectangular). Both read `WidgetSnapshot` (`Shared/WidgetSnapshot.swift`, compiled into both targets) from `group.com.campanale.dustjacket`.
+- The app writes the snapshot from `LibraryManager.books` (`didSet`) through `WidgetSnapshotPublisher`. It writes and reloads timelines only when the snapshot content changes. Sign-out clears it.
+- Entitlements live in `Entitlements/`. The simulator build without a team is ad-hoc signed without the App Group entitlement (checked with `codesign`), so `containerURL` is nil there. Widgets show the empty state and snapshot writes are skipped. A signed build is needed to see data in widgets.
+- App Intents live in `Dustjacket/Intents/`: `BookEntity` (`AppEntity` and `IndexedEntity`) with `BookEntityQuery`, `UpdateProgressIntent` (page), `MarkAsFinishedIntent`, `OpenBookIntent`, `ScanBookIntent` and `DustjacketShortcuts`.
+- Intents use the same managers as the UI (`ReadingProgressManager`, `SyncManager`), so writes are queued when offline. `AppEnvironment` configures the managers when an intent runs with the app closed. Reads come from the SwiftData cache (`LibraryManager.loadCachedLibraryIfNeeded`).
+- Intents that open the app use `AppRouter`. ContentView shows the book sheet and the scanner. A Spotlight tap opens the book through `onContinueUserActivity`.
+- Spotlight: `SpotlightIndexer` indexes library books and sends only changes. Sign-out removes them.
+- Tests: `WidgetSnapshotTests` (6) and `IntentSupportTests` (5), Swift Testing. Simulator build and full test run pass.
+
+Stage 4 deferred (not done, and why):
+- Live Activity is deferred. It needs ActivityKit update plumbing and extra signing and entitlement checks, for little value over the Lock Screen widget.
+- Widget covers and widget deep links are not done. Covers need an image cache in the App Group. Deep links need a custom URL scheme in Info.plist, and the generated Info.plist cannot set one.
+- Not verified: App Group data in widgets on a signed build, widget rendering, Siri and Shortcuts phrases, and Spotlight results. Verify on device with the developer team (see "Needs the user").
 
 ### Stage 5: Review and hardening
 - [ ] Independent review findings fixed
