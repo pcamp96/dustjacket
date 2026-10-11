@@ -103,7 +103,8 @@ struct ContentView: View {
             Task {
                 await EditionImportManager.shared.refreshPendingImports()
                 await SyncManager.shared.drainQueue()
-                await libraryManager.fetchLibrary(refresh: true)
+                // Throttled: returning to the app reloads at most every few minutes (daily request budget).
+                await libraryManager.refreshOnForeground()
             }
         }
         .alert("Move Your [DJ] Lists?", isPresented: $showMigrationPrompt) {
@@ -186,8 +187,16 @@ struct ContentView: View {
     /// Shows the migration prompt once per account, when old [DJ] lists are still present.
     private func offerLegacyMigrationIfNeeded(userId: Int) async {
         guard !UserDefaults.standard.bool(forKey: migrationPromptKey(userId: userId)) else { return }
-        let sources = await DJListMigrationManager.shared.detectLegacyLists()
-        guard !sources.isEmpty else { return }
+        let manager = DJListMigrationManager.shared
+        let sources = await manager.detectLegacyListsIfNeeded()
+        guard !sources.isEmpty else {
+            // Dustjacket no longer creates [DJ] lists, so an account without them never needs the prompt.
+            // Recording that skips this read (every list with its books) on later launches.
+            if manager.detectionError == nil {
+                UserDefaults.standard.set(true, forKey: migrationPromptKey(userId: userId))
+            }
+            return
+        }
         // Read again after the await, so a prompt already handled elsewhere is not shown twice.
         guard !UserDefaults.standard.bool(forKey: migrationPromptKey(userId: userId)) else { return }
         pendingMigrationUserId = userId

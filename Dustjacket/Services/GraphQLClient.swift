@@ -12,6 +12,17 @@ protocol GraphQLClientProtocol: Sendable {
     ) async throws -> T
 }
 
+/// Sends one HTTP request. `URLSession` conforms; tests inject a scripted transport.
+protocol HTTPTransport: Sendable {
+    func send(_ request: URLRequest) async throws -> (Data, URLResponse)
+}
+
+extension URLSession: HTTPTransport {
+    func send(_ request: URLRequest) async throws -> (Data, URLResponse) {
+        try await data(for: request)
+    }
+}
+
 // MARK: - Response Wrapper
 
 struct GraphQLResponse<T: Decodable>: Decodable {
@@ -41,7 +52,11 @@ enum GraphQLClientError: LocalizedError {
     case graphQLErrors([String])
     case noData
     case decodingFailed(Error)
+    /// HTTP 429: the request was rejected before it ran, so sending it again later is safe.
     case rateLimited
+    /// The request has more top-level fields than the plan's burst capacity, so Hardcover rejects it
+    /// (HTTP 403 `request_exceeds_capacity`) no matter how long the app waits. It must be split.
+    case requestExceedsCapacity(cost: Int, capacity: Int)
 
     var errorDescription: String? {
         switch self {
@@ -59,40 +74,267 @@ enum GraphQLClientError: LocalizedError {
             return "Failed to decode response: \(error.localizedDescription)"
         case .rateLimited:
             return "Too many requests. Please try again shortly."
+        case .requestExceedsCapacity(let cost, let capacity):
+            return "This request asks Hardcover for \(cost) things at once, more than the limit of \(capacity). It was not sent."
         }
+    }
+}
+
+// MARK: - Request cost
+
+/// Hardcover charges one rate-limit token per top-level field of a GraphQL request
+/// (`me { .. }` plus `m2: me { .. }` costs 2). This reads the cost from the query text.
+enum GraphQLOperationCost {
+    private enum Token: Equatable {
+        case name(String)
+        case punctuator(Character)
+        case spread
+        case other
+    }
+
+    /// The number of top-level fields in the first operation's root selection set. Aliases count
+    /// separately. Introspection fields (`__type`, `__typename`) are not charged. At least 1.
+    static func topLevelFieldCount(in query: String) -> Int {
+        let tokens = tokenize(query)
+        var index = 0
+        // Skip the operation header (`query Name($a: T = {..}) @dir`) up to the root `{`.
+        var parenDepth = 0
+        while index < tokens.count {
+            let token = tokens[index]
+            if token == .punctuator("(") { parenDepth += 1 }
+            if token == .punctuator(")") { parenDepth -= 1 }
+            if token == .punctuator("{"), parenDepth == 0 { break }
+            index += 1
+        }
+        guard index < tokens.count else { return 1 }
+        index += 1
+
+        // Stack of open selection sets: true for a set whose fields are root fields
+        // (the root set, and inline fragments directly inside it).
+        var stack: [Bool] = [true]
+        parenDepth = 0
+        var count = 0
+        var pendingInlineFragment = false
+        while index < tokens.count, !stack.isEmpty {
+            let token = tokens[index]
+            let next = index + 1 < tokens.count ? tokens[index + 1] : nil
+            switch token {
+            case .punctuator("("):
+                parenDepth += 1
+            case .punctuator(")"):
+                parenDepth -= 1
+            case .punctuator("{") where parenDepth == 0:
+                stack.append(pendingInlineFragment && stack.last == true)
+                pendingInlineFragment = false
+            case .punctuator("}") where parenDepth == 0:
+                stack.removeLast()
+            case .spread where parenDepth == 0 && stack.last == true:
+                if case .name("on") = next {
+                    pendingInlineFragment = true
+                    index += 2 // `on TypeName`
+                } else if case .name = next {
+                    count += 1 // A named fragment spread: its fields are unknown here, charge one.
+                    index += 1
+                } else {
+                    pendingInlineFragment = true // `... @include(..) {`
+                }
+            case .punctuator("@") where parenDepth == 0:
+                index += 1 // directive name
+            case .name(let name) where parenDepth == 0 && stack.last == true && !pendingInlineFragment:
+                // An alias is followed by `:`; the field name after it is the one charged.
+                if next == .punctuator(":") { break }
+                if !name.hasPrefix("__") { count += 1 }
+            default:
+                break
+            }
+            index += 1
+        }
+        return max(count, 1)
+    }
+
+    /// True for a `mutation` operation. Reads are retried after a 429; writes are handed back to the caller.
+    static func isMutation(_ query: String) -> Bool {
+        for token in tokenize(query) {
+            if case .name(let name) = token { return name == "mutation" }
+            return false
+        }
+        return false
+    }
+
+    private static func tokenize(_ text: String) -> [Token] {
+        var tokens: [Token] = []
+        let chars = Array(text)
+        var i = 0
+        while i < chars.count {
+            let c = chars[i]
+            if c.isWhitespace || c == "," || c == "\u{FEFF}" {
+                i += 1
+            } else if c == "#" {
+                while i < chars.count, chars[i] != "\n", chars[i] != "\r" { i += 1 }
+            } else if c == "\"" {
+                if i + 2 < chars.count, chars[i + 1] == "\"", chars[i + 2] == "\"" {
+                    i += 3
+                    while i < chars.count {
+                        if chars[i] == "\\", i + 3 < chars.count, chars[i + 1] == "\"", chars[i + 2] == "\"", chars[i + 3] == "\"" {
+                            i += 4
+                        } else if chars[i] == "\"", i + 2 < chars.count, chars[i + 1] == "\"", chars[i + 2] == "\"" {
+                            i += 3
+                            break
+                        } else {
+                            i += 1
+                        }
+                    }
+                } else {
+                    i += 1
+                    while i < chars.count, chars[i] != "\"" {
+                        i += chars[i] == "\\" ? 2 : 1
+                    }
+                    i += 1
+                }
+                tokens.append(.other)
+            } else if c == ".", i + 2 < chars.count, chars[i + 1] == ".", chars[i + 2] == "." {
+                tokens.append(.spread)
+                i += 3
+            } else if c == "_" || c.isLetter {
+                var j = i
+                while j < chars.count, chars[j] == "_" || chars[j].isLetter || chars[j].isNumber { j += 1 }
+                tokens.append(.name(String(chars[i..<j])))
+                i = j
+            } else if "{}()[]:!=@$|&".contains(c) {
+                tokens.append(.punctuator(c))
+                i += 1
+            } else {
+                // Numbers and anything else: skip a run of them.
+                var j = i + 1
+                while j < chars.count, chars[j].isNumber || chars[j] == "." || chars[j] == "-" || chars[j] == "+" { j += 1 }
+                tokens.append(.other)
+                i = j
+            }
+        }
+        return tokens
     }
 }
 
 // MARK: - Rate Limiter
 
-actor TokenBucketRateLimiter {
-    private let maxRequests: Int
-    private let windowSeconds: TimeInterval
-    private var timestamps: [Date] = []
+/// Hardcover's documented limit is a token bucket: a burst of `capacity` (10 on the Free plan) that
+/// refills continuously at one token a second (60 a minute), with each top-level field costing one
+/// token. Implemented as GCRA: each request reserves its tokens before it waits, so concurrent callers
+/// are served in order and the actor's reentrancy cannot over-commit the bucket.
+///
+/// One limiter is shared by every client in the process (`HardcoverRateLimiter.shared`), because the
+/// budget belongs to the account, not to a client instance.
+actor HardcoverRateLimiter {
+    static let shared = HardcoverRateLimiter()
 
-    init(maxRequests: Int = 55, windowSeconds: TimeInterval = 60) {
-        // Use 55 instead of 60 to leave headroom
-        self.maxRequests = maxRequests
-        self.windowSeconds = windowSeconds
+    let capacity: Int
+    let refillPerSecond: Double
+    private let now: @Sendable () -> TimeInterval
+    private let sleep: @Sendable (TimeInterval) async throws -> Void
+    /// GCRA "theoretical arrival time": the moment the bucket would be full again if nothing else were sent.
+    private var fullAt: TimeInterval
+    /// The latest daily budget Hardcover reported, for diagnostics.
+    private(set) var dailyRemaining: Int?
+
+    init(
+        capacity: Int = 10,
+        refillPerSecond: Double = 1,
+        now: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+        sleep: @escaping @Sendable (TimeInterval) async throws -> Void = { seconds in
+            try await Task.sleep(for: .milliseconds(Int((seconds * 1000).rounded(.up))))
+        }
+    ) {
+        self.capacity = max(capacity, 1)
+        self.refillPerSecond = max(refillPerSecond, 0.001)
+        self.now = now
+        self.sleep = sleep
+        self.fullAt = now()
     }
 
-    func waitForPermission() async throws {
-        let now = Date()
-        let windowStart = now.addingTimeInterval(-windowSeconds)
-        timestamps = timestamps.filter { $0 > windowStart }
+    private var interval: TimeInterval { 1 / refillPerSecond }
 
-        if timestamps.count >= maxRequests {
-            guard let oldest = timestamps.first else { return }
-            let waitTime = oldest.timeIntervalSince(windowStart)
-            if waitTime > 0 {
-                try await Task.sleep(for: .milliseconds(Int(waitTime * 1000) + 100))
-            }
-            // Prune again after waiting
-            let updated = Date()
-            timestamps = timestamps.filter { $0 > updated.addingTimeInterval(-windowSeconds) }
+    /// Tokens available right now (fractional while refilling).
+    var availableTokens: Double {
+        let current = now()
+        let used = max(fullAt - current, 0) / interval
+        return max(Double(capacity) - used, 0)
+    }
+
+    /// Waits until `cost` tokens are available and takes them. A cost above the capacity can never be
+    /// served and throws `requestExceedsCapacity` without waiting.
+    func acquire(cost: Int) async throws {
+        let cost = max(cost, 1)
+        guard cost <= capacity else {
+            throw GraphQLClientError.requestExceedsCapacity(cost: cost, capacity: capacity)
         }
+        let current = now()
+        let newFullAt = max(fullAt, current) + Double(cost) * interval
+        let allowedAt = newFullAt - Double(capacity) * interval
+        fullAt = newFullAt
+        let wait = allowedAt - current
+        guard wait > 0 else { return }
+        do {
+            try await sleep(wait)
+        } catch {
+            // Cancelled while waiting: give the reservation back.
+            fullAt = max(fullAt - Double(cost) * interval, now())
+            throw error
+        }
+    }
 
-        timestamps.append(Date())
+    /// Hardcover answered 429. Nothing may be sent for `seconds`, and the bucket starts empty from then.
+    func penalize(for seconds: TimeInterval) {
+        let until = now() + max(seconds, 0)
+        fullAt = max(fullAt, until + Double(capacity - 1) * interval)
+    }
+
+    /// Lines the local bucket up with what Hardcover reports (`X-RateLimit-Remaining`). Requests from
+    /// the website or another device share the account's budget, so the server can know of fewer tokens.
+    func observe(remaining: Int?, dailyRemaining: Int?) {
+        if let dailyRemaining {
+            self.dailyRemaining = dailyRemaining
+            if dailyRemaining < 250 {
+                Logger.graphQL.warning("Hardcover daily request budget is low: \(dailyRemaining, privacy: .public) left")
+            }
+        }
+        guard let remaining else { return }
+        let missing = Double(capacity - min(max(remaining, 0), capacity))
+        fullAt = max(fullAt, now() + missing * interval)
+    }
+}
+
+// MARK: - Retry policy
+
+/// What to do after a 429. Reads are retried up to `maxAttempts` in total; writes are not retried here
+/// (the offline queue classifies 429 as transient and replays it on its own schedule).
+struct RateLimitRetryPolicy: Sendable {
+    var maxAttempts = 3
+    var baseDelay: TimeInterval = 1
+    var maxDelay: TimeInterval = 30
+    /// 0...1, the share of the delay that is randomised.
+    var jitter: Double = 0.25
+
+    /// Delay before retry number `attempt` (1-based). Honors `Retry-After` when Hardcover sends it.
+    func delay(attempt: Int, retryAfter: TimeInterval?, random: Double = Double.random(in: 0...1)) -> TimeInterval {
+        if let retryAfter, retryAfter >= 0 {
+            return min(retryAfter, maxDelay)
+        }
+        let exponential = min(baseDelay * pow(2, Double(max(attempt - 1, 0))), maxDelay)
+        let spread = exponential * jitter
+        return max(0, exponential - spread + 2 * spread * random)
+    }
+
+    /// `Retry-After` as delta seconds or an HTTP date.
+    static func retryAfter(from response: HTTPURLResponse, now: Date = .now) -> TimeInterval? {
+        guard let raw = response.value(forHTTPHeaderField: "Retry-After")?.trimmingCharacters(in: .whitespaces),
+              !raw.isEmpty else { return nil }
+        if let seconds = Double(raw) { return max(seconds, 0) }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "GMT")
+        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+        guard let date = formatter.date(from: raw) else { return nil }
+        return max(date.timeIntervalSince(now), 0)
     }
 }
 
@@ -100,18 +342,23 @@ actor TokenBucketRateLimiter {
 
 final class GraphQLClient: GraphQLClientProtocol, @unchecked Sendable {
     private let endpoint = URL(string: "https://api.hardcover.app/v1/graphql")!
-    private let session: URLSession
+    private let session: any HTTPTransport
     private let tokenProvider: @Sendable () -> String?
-    private let rateLimiter = TokenBucketRateLimiter()
+    private let rateLimiter: HardcoverRateLimiter
+    private let retryPolicy: RateLimitRetryPolicy
 
     /// GraphQL error codes that mean the token itself was rejected.
     static let authorizationErrorCodes: Set<String> = ["invalid-jwt"]
 
     init(
-        session: URLSession = .shared,
+        session: any HTTPTransport = URLSession.shared,
+        rateLimiter: HardcoverRateLimiter = .shared,
+        retryPolicy: RateLimitRetryPolicy = RateLimitRetryPolicy(),
         tokenProvider: @escaping @Sendable () -> String?
     ) {
         self.session = session
+        self.rateLimiter = rateLimiter
+        self.retryPolicy = retryPolicy
         self.tokenProvider = tokenProvider
     }
 
@@ -125,7 +372,8 @@ final class GraphQLClient: GraphQLClientProtocol, @unchecked Sendable {
             throw GraphQLClientError.noToken
         }
 
-        try await rateLimiter.waitForPermission()
+        let cost = GraphQLOperationCost.topLevelFieldCount(in: query)
+        let isMutation = GraphQLOperationCost.isMutation(query)
 
         var request = URLRequest(url: endpoint)
         request.httpMethod = "POST"
@@ -139,22 +387,46 @@ final class GraphQLClient: GraphQLClientProtocol, @unchecked Sendable {
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        let (data, response) = try await session.data(for: request)
+        var attempt = 0
+        while true {
+            attempt += 1
+            try await rateLimiter.acquire(cost: cost)
+            let (data, response) = try await session.send(request)
 
-        if let httpResponse = response as? HTTPURLResponse {
-            switch httpResponse.statusCode {
-            case 200...299:
-                break
-            case 401:
-                throw GraphQLClientError.unauthorized
-            case 429:
-                throw GraphQLClientError.rateLimited
-            default:
-                throw GraphQLClientError.httpError(statusCode: httpResponse.statusCode)
+            if let httpResponse = response as? HTTPURLResponse {
+                await rateLimiter.observe(
+                    remaining: Self.intHeader("X-RateLimit-Remaining", in: httpResponse),
+                    dailyRemaining: Self.intHeader("X-RateLimit-Daily-Remaining", in: httpResponse)
+                )
+                switch httpResponse.statusCode {
+                case 200...299:
+                    break
+                case 401:
+                    throw GraphQLClientError.unauthorized
+                case 429:
+                    let retryAfter = RateLimitRetryPolicy.retryAfter(from: httpResponse)
+                    let delay = retryPolicy.delay(attempt: attempt, retryAfter: retryAfter)
+                    // Every request in the process waits out the penalty, not just this one.
+                    await rateLimiter.penalize(for: delay)
+                    Logger.graphQL.notice("Hardcover rate limit (429), attempt \(attempt, privacy: .public), waiting \(delay, privacy: .public)s")
+                    // A 429 was rejected before it ran. Reads retry here; writes go back to the caller
+                    // (the offline queue treats them as transient and replays them).
+                    guard !isMutation, attempt < retryPolicy.maxAttempts else {
+                        throw GraphQLClientError.rateLimited
+                    }
+                    continue // `acquire` waits out the penalty.
+                case 403 where Self.isCapacityRejection(data):
+                    throw GraphQLClientError.requestExceedsCapacity(cost: cost, capacity: await rateLimiter.capacity)
+                default:
+                    throw GraphQLClientError.httpError(statusCode: httpResponse.statusCode)
+                }
             }
-        }
 
-        // Decode using dynamic key path
+            return try decode(data, responseKeyPath: responseKeyPath, responseType: responseType)
+        }
+    }
+
+    private func decode<T: Decodable>(_ data: Data, responseKeyPath: String, responseType: T.Type) throws -> T {
         do {
             let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
 
@@ -197,5 +469,18 @@ final class GraphQLClient: GraphQLClientProtocol, @unchecked Sendable {
         } catch {
             throw GraphQLClientError.decodingFailed(error)
         }
+    }
+
+    /// Hardcover's 403 for a request with more top-level fields than the burst capacity:
+    /// `{"errors": ["request_exceeds_capacity"], "message": "..."}`.
+    static func isCapacityRejection(_ data: Data) -> Bool {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
+        if let errors = json["errors"] as? [String], errors.contains("request_exceeds_capacity") { return true }
+        if let error = json["error"] as? String, error == "request_exceeds_capacity" { return true }
+        return false
+    }
+
+    private static func intHeader(_ name: String, in response: HTTPURLResponse) -> Int? {
+        response.value(forHTTPHeaderField: name).flatMap { Int($0.trimmingCharacters(in: .whitespaces)) }
     }
 }

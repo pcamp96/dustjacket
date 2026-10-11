@@ -34,6 +34,8 @@ final class LibraryManager: ObservableObject {
     private(set) var hardcoverService: HardcoverServiceProtocol?
     private var modelContext: ModelContext?
     private var lastRefreshTime: Date = .distantPast
+    /// When a full load last succeeded in this session.
+    private(set) var lastSuccessfulLoad: Date?
 
     /// Open reads that were started or finished locally and are not yet on the server.
     /// They let the lifecycle plan the next step before the queue has run.
@@ -84,6 +86,7 @@ final class LibraryManager: ObservableObject {
         isLoading = false
         errorMessage = nil
         lastRefreshTime = .distantPast
+        lastSuccessfulLoad = nil
         optimisticallyOpenedReads = []
         optimisticallyClosedReads = []
         insertedUserBookIds = [:]
@@ -106,12 +109,37 @@ final class LibraryManager: ObservableObject {
 
     // MARK: - Full load
 
-    /// Loads the whole library and both edition lists. Debounced when `refresh` is true.
-    func fetchLibrary(refresh: Bool = false) async {
-        if refresh && Date().timeIntervalSince(lastRefreshTime) < 2.0 {
+    /// Loads the whole library and both edition lists.
+    ///
+    /// Every full load costs Hardcover rate-limit tokens (a 10-token burst, 5,000 a day), so screens that only
+    /// need *a* library do not start a second load:
+    /// - `refresh: false` (a screen appearing): joins a load in flight, and does nothing once the library has
+    ///   loaded in this session.
+    /// - `refresh: true` (pull to refresh): joins a load in flight instead of queueing another one behind it,
+    ///   and is debounced to one load every 2 seconds.
+    func fetchLibrary(refresh: Bool = false, now: Date = .now) async {
+        if let running = loadTask {
+            _ = await running.value
+            return
+        }
+        if !refresh {
+            guard lastSuccessfulLoad == nil else { return }
+        } else if now.timeIntervalSince(lastRefreshTime) < 2.0 {
             return
         }
         await performFullLoad()
+    }
+
+    /// Minimum time between automatic reloads when the app returns to the foreground.
+    static let foregroundRefreshInterval: TimeInterval = 300
+
+    /// Reloads when the app comes back to the foreground, at most once per `foregroundRefreshInterval`
+    /// since the last successful load. Pull to refresh is the way to force a load sooner.
+    func refreshOnForeground(now: Date = .now) async {
+        if let lastSuccessfulLoad, now.timeIntervalSince(lastSuccessfulLoad) < Self.foregroundRefreshInterval {
+            return
+        }
+        await fetchLibrary(refresh: true, now: now)
     }
 
     /// Full reload with no debounce. Used after a migration or a queue drain. If a load is already
@@ -162,9 +190,12 @@ final class LibraryManager: ObservableObject {
         let stampAtStart = writeBackStamp
 
         do {
-            let userBooks = try await service.fetchAllUserBooks(pageSize: HardcoverPagination.defaultPageSize)
-            let ownedRows = try await service.fetchOwnedListEntries()
-            let wishRows = try await service.fetchWishlistEntries()
+            // One combined request for the first page of all three (one rate-limit token), then paging only
+            // where a list filled its first page.
+            let snapshot = try await service.fetchLibrarySnapshot(pageSize: HardcoverPagination.defaultPageSize)
+            let userBooks = snapshot.userBooks
+            let ownedRows = snapshot.ownedRows
+            let wishRows = snapshot.wishRows
             // Signed out meanwhile: these rows belong to the previous account.
             guard currentGeneration == generation else { return false }
             // The queue wrote ids back while this snapshot was being fetched, so it may predate them.
@@ -180,6 +211,7 @@ final class LibraryManager: ObservableObject {
                 wishRows: wishRows
             )
             cacheAll()
+            lastSuccessfulLoad = .now
             return true
         } catch {
             guard currentGeneration == generation else { return false }

@@ -277,8 +277,10 @@ final class TestHardcoverService: HardcoverServiceProtocol, @unchecked Sendable 
         }
     }
 
+    var getUserGoalsCalls = 0
     func getUserGoals() async throws -> [HardcoverGoal] {
-        goalsResult
+        getUserGoalsCalls += 1
+        return goalsResult
     }
 
     var insertGoalCalls: [String] = []

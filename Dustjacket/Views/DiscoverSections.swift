@@ -6,12 +6,30 @@ import SwiftUI
 @MainActor
 @Observable
 final class DiscoverModel {
+    /// Shared, so leaving and re-entering Search's browse state reuses what was loaded.
+    static let shared = DiscoverModel()
+
+    /// Discover is public data that changes slowly. It loads at most this often unless the user retries.
+    static let freshness: TimeInterval = 900
+
     private(set) var featured: [HardcoverPublicList] = []
     private(set) var popular: [HardcoverPublicList] = []
     private(set) var trending: [Book] = []
     private(set) var isLoading = false
     private(set) var loadFailed = false
     private(set) var hasLoaded = false
+    private var lastLoaded: Date?
+    private var loadedForUserId: Int?
+
+    /// Loads unless a successful load for this account is less than `freshness` old.
+    func loadIfNeeded(service: HardcoverServiceProtocol, currentUserId: Int?, now: Date = .now) async {
+        if !isLoading, !loadFailed, let lastLoaded, loadedForUserId == currentUserId,
+           now.timeIntervalSince(lastLoaded) < Self.freshness {
+            return
+        }
+        guard !isLoading else { return }
+        await load(service: service, currentUserId: currentUserId)
+    }
 
     func load(service: HardcoverServiceProtocol, currentUserId: Int?) async {
         isLoading = true
@@ -37,6 +55,10 @@ final class DiscoverModel {
         trending = (trendingBooks ?? []).map { Book(from: $0.book) }
 
         loadFailed = featuredLists == nil && popularLists == nil && trendingBooks == nil
+        if !loadFailed {
+            lastLoaded = .now
+            loadedForUserId = currentUserId
+        }
     }
 
     private static func attempt<T>(_ work: () async throws -> T) async -> T? {
@@ -59,7 +81,7 @@ struct DiscoverSections: View {
     let hardcoverService: HardcoverServiceProtocol
     let currentUserId: Int?
 
-    @State private var model = DiscoverModel()
+    private let model = DiscoverModel.shared
 
     var body: some View {
         Group {
@@ -117,7 +139,7 @@ struct DiscoverSections: View {
                 }
             }
         }
-        .task { await reload() }
+        .task { await model.loadIfNeeded(service: hardcoverService, currentUserId: currentUserId) }
     }
 
     private func reload() async {

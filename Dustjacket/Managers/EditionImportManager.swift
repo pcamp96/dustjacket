@@ -96,7 +96,13 @@ final class EditionImportManager: ObservableObject {
         return await refreshPendingImportIfPossible(for: pending) ?? .pending(pending)
     }
 
-    func refreshPendingImports() async {
+    /// Minimum time between automatic checks of one pending import. Each check costs one or two requests
+    /// against Hardcover's rate limit, and imports take a while to appear.
+    static let pendingImportRecheckInterval: TimeInterval = 600
+
+    /// Checks pending ISBN imports on Hardcover. Runs on foreground, so each import is checked at most
+    /// once per `pendingImportRecheckInterval`.
+    func refreshPendingImports(now: Date = .now) async {
         guard let context = modelContext else { return }
 
         let descriptor = FetchDescriptor<PendingEditionImportRecord>(
@@ -105,6 +111,10 @@ final class EditionImportManager: ObservableObject {
         let records = (try? context.fetch(descriptor)) ?? []
 
         for record in records {
+            if let lastChecked = record.lastCheckedAt,
+               now.timeIntervalSince(lastChecked) < Self.pendingImportRecheckInterval {
+                continue
+            }
             if (try? await lookupEdition(for: record.isbn)) != nil {
                 deletePendingImport(isbn: record.isbn)
             } else {

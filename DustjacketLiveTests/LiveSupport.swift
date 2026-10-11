@@ -38,9 +38,11 @@ enum LiveConfig {
     }
 }
 
-/// One client for the whole run, so its rate limiter (55 requests a minute) covers every test.
+/// One client for the whole run. It uses the app's shared `HardcoverRateLimiter` (a 10-token burst refilled
+/// at one token a second, one token per top-level field, synced to Hardcover's `X-RateLimit-Remaining`), and
+/// reads are retried after a 429, so a full run paces itself the same way the app does.
 enum LiveHardcover {
-    static let client = GraphQLClient(tokenProvider: { LiveConfig.token })
+    static let client = GraphQLClient(rateLimiter: .shared, tokenProvider: { LiveConfig.token })
     static let service = HardcoverService(client: client)
 
     /// A service with no cached wishlist id, for checks that must look the wishlist up again.

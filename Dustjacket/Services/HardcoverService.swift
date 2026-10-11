@@ -21,6 +21,8 @@ protocol HardcoverServiceProtocol: Sendable {
     // Library (user_books)
     func getUserBooks(statusId: Int?, limit: Int, offset: Int) async throws -> [HardcoverUserBook]
     func fetchAllUserBooks(pageSize: Int) async throws -> [HardcoverUserBook]
+    /// The library and both edition lists for a full load, in as few requests as possible.
+    func fetchLibrarySnapshot(pageSize: Int) async throws -> LibrarySnapshot
     func fetchUserBookDetail(bookId: Int) async throws -> HardcoverUserBook?
     func insertUserBook(bookId: Int, statusId: Int, editionId: Int?) async throws -> HardcoverUserBook
     func updateUserBook(id: Int, statusId: Int?, rating: Double?, editionId: Int?) async throws -> HardcoverUserBook
@@ -283,16 +285,13 @@ final class HardcoverService: HardcoverServiceProtocol, @unchecked Sendable {
 
     // MARK: - Books and editions
 
+    /// The user's own copy when the book is in the library, otherwise the catalogue record. Sequential, so a
+    /// library book costs one request instead of two.
     func getBookDetails(bookId: Int) async throws -> Book {
-        async let fullBookTask = getBookById(bookId)
-        async let existingUserBookTask = fetchUserBookDetail(bookId: bookId)
-
-        if let existingUserBook = try await existingUserBookTask {
+        if let existingUserBook = try await fetchUserBookDetail(bookId: bookId) {
             return Book(from: existingUserBook)
         }
-
-        let fullBook = try await fullBookTask
-        return Book(from: fullBook)
+        return Book(from: try await getBookById(bookId))
     }
 
     func getEditionByISBN(_ isbn: String) async throws -> [HardcoverEdition] {

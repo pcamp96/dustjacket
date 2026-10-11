@@ -71,7 +71,7 @@ struct GoalsView: View {
             await goalManager.fetchGoals()
         }
         .refreshable {
-            await goalManager.fetchGoals()
+            await goalManager.fetchGoals(force: true)
         }
     }
 

@@ -84,7 +84,7 @@ struct SettingsView: View {
             }
         }
         .navigationTitle("Settings")
-        .task { await migration.detectLegacyLists() }
+        .task { await migration.detectLegacyListsIfNeeded() }
         .confirmationDialog("Sign Out?", isPresented: $showSignOutConfirmation, titleVisibility: .visible) {
             Button("Sign Out", role: .destructive) {
                 SessionCleanup.signOut(context: modelContext)

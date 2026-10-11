@@ -51,6 +51,9 @@ final class DJListMigrationManager: ObservableObject {
     /// Bumped by `reset()` (sign-out). Work started in an older session stops at its next check and
     /// touches nothing, so the old account's plan is never sent with the next account's token.
     private var generation = 0
+    /// When `[DJ]` lists were last read successfully in this session. The read pulls every list with its
+    /// books, so screens reuse it instead of reading again (see `detectLegacyListsIfNeeded`).
+    private var lastDetection: Date?
 
     private init() {}
 
@@ -72,6 +75,14 @@ final class DJListMigrationManager: ObservableObject {
 
     // MARK: - Detection and preview
 
+    /// The `[DJ]` lists found earlier in this session, or a fresh read when there was none (or it failed).
+    /// For screens that only show whether old lists exist; the migration itself always reads again.
+    @discardableResult
+    func detectLegacyListsIfNeeded() async -> [LegacyDJSource] {
+        if lastDetection != nil, detectionError == nil { return legacyLists }
+        return await detectLegacyLists()
+    }
+
     /// Looks for `[DJ]` lists on the account. Makes no changes.
     @discardableResult
     func detectLegacyLists() async -> [LegacyDJSource] {
@@ -92,6 +103,7 @@ final class DJListMigrationManager: ObservableObject {
                 )
             }
             legacyLists = sources
+            lastDetection = .now
             return sources
         } catch {
             // Keep the failure visible. A failed read must never look like "no [DJ] lists".
@@ -329,6 +341,7 @@ final class DJListMigrationManager: ObservableObject {
         cleanupNotice = nil
         plannedSources = [:]
         plannedFormats = [:]
+        lastDetection = nil
     }
 
     private static func describe(_ action: MigrationAction) -> String {

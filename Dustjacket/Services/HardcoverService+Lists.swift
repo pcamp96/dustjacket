@@ -13,7 +13,7 @@ extension HardcoverService {
         }
     }
 
-    private func fetchOwnedListPage(limit: Int, offset: Int) async throws -> [HardcoverListBook] {
+    func fetchOwnedListPage(limit: Int, offset: Int) async throws -> [HardcoverListBook] {
         let query = """
         query OwnedListPage($limit: Int!, $offset: Int!) {
             me {
@@ -50,7 +50,7 @@ extension HardcoverService {
         }
     }
 
-    private func fetchWishlistPage(limit: Int, offset: Int) async throws -> [HardcoverListBook] {
+    func fetchWishlistPage(limit: Int, offset: Int) async throws -> [HardcoverListBook] {
         let query = """
         query WishlistPage($name: String!, $limit: Int!, $offset: Int!) {
             me {

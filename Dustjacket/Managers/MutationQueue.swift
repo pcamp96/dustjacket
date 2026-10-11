@@ -602,7 +602,7 @@ final class MutationQueue: ObservableObject {
     nonisolated static func mayHaveApplied(_ error: Error) -> Bool {
         if let clientError = error as? GraphQLClientError {
             switch clientError {
-            case .rateLimited: return false
+            case .rateLimited, .requestExceedsCapacity: return false
             case .httpError(let code): return code != 429
             default: return true
             }
@@ -707,7 +707,11 @@ final class MutationQueue: ObservableObject {
             case .noToken, .unauthorized:
                 return .unauthorized
             case .rateLimited:
+                // HTTP 429 is rejected before the write runs, so it was not applied and is safe to replay.
                 return .transient
+            case .requestExceedsCapacity:
+                // Rejected before it ran, and waiting will not help: the request itself is too large.
+                return .permanent
             case .httpError(let code):
                 if code == 429 { return .transient }
                 if code == 408 || code >= 500 {

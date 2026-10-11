@@ -20,6 +20,9 @@ final class GoalManager: ObservableObject {
     /// window keeps the local result (see `LibraryManager.settleWindow`).
     private var recentlyInserted: [Int: (goal: Goal, at: Date)] = [:]
     private var recentlyDeleted: [Int: Date] = [:]
+    /// When goals last loaded. Screens that appear within `freshness` of it reuse the result.
+    private var lastFetched: Date?
+    static let freshness: TimeInterval = 120
 
     private init() {}
 
@@ -35,6 +38,7 @@ final class GoalManager: ObservableObject {
         serverIdsByLocalId = [:]
         recentlyInserted = [:]
         recentlyDeleted = [:]
+        lastFetched = nil
 
         if clearConfiguration {
             hardcoverService = nil
@@ -49,8 +53,11 @@ final class GoalManager: ObservableObject {
         goals.filter(\.isCompleted)
     }
 
-    func fetchGoals() async {
+    /// Loads goals. Without `force`, a load is skipped when goals loaded in the last `freshness` seconds,
+    /// so switching tabs does not spend rate-limit tokens. Pull to refresh and queue drains force it.
+    func fetchGoals(force: Bool = false, now: Date = .now) async {
         guard let service = hardcoverService else { return }
+        if !force, let lastFetched, now.timeIntervalSince(lastFetched) < Self.freshness { return }
         let currentGeneration = generation
         isLoading = true
         errorMessage = nil
@@ -59,6 +66,7 @@ final class GoalManager: ObservableObject {
             let hcGoals = try await service.getUserGoals()
             guard currentGeneration == generation else { return }
             goals = overlaySettling(on: Self.overlayQueued(on: hcGoals.map { Goal(from: $0) }))
+            lastFetched = .now
         } catch {
             guard currentGeneration == generation else { return }
             errorMessage = error.localizedDescription
@@ -152,7 +160,7 @@ final class GoalManager: ObservableObject {
     /// Reloads goals after the queue sent writes, only when goals were loaded before.
     func refreshAfterQueueDrain() async {
         guard !goals.isEmpty || MutationQueue.shared.hasPendingGoalWrites() else { return }
-        await fetchGoals()
+        await fetchGoals(force: true)
     }
 
     /// Local ids are negative and unique across launches (queued creates keep theirs in the queue).
