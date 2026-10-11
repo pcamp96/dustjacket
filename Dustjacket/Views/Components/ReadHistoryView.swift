@@ -65,6 +65,8 @@ struct ReadHistoryView: View {
                 isAudiobook: isAudiobook,
                 onSave: { input in
                     try await hardcoverService.updateUserBookRead(id: read.id, read: input)
+                    // The library holds the open read's dates and progress, so reload it with the reads.
+                    await LibraryManager.shared.refreshAll()
                     await onChanged()
                 }
             )
@@ -142,6 +144,11 @@ struct ReadHistoryView: View {
         readPendingDelete = nil
         do {
             try await hardcoverService.deleteUserBookRead(id: read.id)
+            // Clear the open-read id now, so a queued progress update cannot target the deleted read.
+            if let bookId = model.userBook?.book.id {
+                LibraryManager.shared.applyReadDeleted(bookId: bookId, readId: read.id)
+            }
+            await LibraryManager.shared.refreshAll()
             await onChanged()
         } catch {
             errorMessage = "The read wasn’t deleted. Check your connection and try again."

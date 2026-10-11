@@ -81,7 +81,7 @@ final class MutationQueueTests: XCTestCase {
 
     func testTransientFailureStopsTheQueueToKeepOrder() async throws {
         let service = TestHardcoverService()
-        service.insertJournalError = URLError(.timedOut)
+        service.insertJournalError = URLError(.notConnectedToInternet)
         let context = try configured(service)
 
         context.insert(PendingMutation(mutationType: "insert_reading_journal", payload: try JSONEncoder().encode(
@@ -99,14 +99,123 @@ final class MutationQueueTests: XCTestCase {
     }
 
     func testClassificationSeparatesRetryableErrors() {
-        XCTAssertEqual(MutationQueue.classify(GraphQLClientError.httpError(statusCode: 503)), .transient)
-        XCTAssertEqual(MutationQueue.classify(GraphQLClientError.httpError(statusCode: 429)), .transient)
-        XCTAssertEqual(MutationQueue.classify(GraphQLClientError.rateLimited), .transient)
-        XCTAssertEqual(MutationQueue.classify(URLError(.notConnectedToInternet)), .transient)
-        XCTAssertEqual(MutationQueue.classify(GraphQLClientError.httpError(statusCode: 400)), .permanent)
-        XCTAssertEqual(MutationQueue.classify(GraphQLClientError.graphQLErrors(["bad"])), .permanent)
-        XCTAssertEqual(MutationQueue.classify(GraphQLClientError.noData), .permanent)
-        XCTAssertEqual(MutationQueue.classify(MutationError.missingFields), .permanent)
+        let add = "insert_list_book"
+        XCTAssertEqual(MutationQueue.classify(GraphQLClientError.rateLimited, mutationType: add), .transient)
+        XCTAssertEqual(MutationQueue.classify(GraphQLClientError.httpError(statusCode: 429), mutationType: add), .transient)
+        XCTAssertEqual(MutationQueue.classify(URLError(.notConnectedToInternet), mutationType: add), .transient)
+        XCTAssertEqual(MutationQueue.classify(URLError(.cannotConnectToHost), mutationType: add), .transient)
+        XCTAssertEqual(MutationQueue.classify(GraphQLClientError.httpError(statusCode: 400), mutationType: add), .permanent)
+        XCTAssertEqual(MutationQueue.classify(GraphQLClientError.graphQLErrors(["bad"]), mutationType: add), .permanent)
+        XCTAssertEqual(MutationQueue.classify(GraphQLClientError.noData, mutationType: add), .permanent)
+        XCTAssertEqual(MutationQueue.classify(MutationError.missingFields, mutationType: add), .permanent)
+    }
+
+    func testAmbiguousFailuresAreNeverRetriedForNonIdempotentWrites() {
+        // A timeout or 5xx after sending may have applied the write. Only idempotent writes may retry.
+        XCTAssertEqual(MutationQueue.classify(URLError(.timedOut), mutationType: "insert_user_book_read"), .ambiguous)
+        XCTAssertEqual(MutationQueue.classify(GraphQLClientError.httpError(statusCode: 503), mutationType: "mark_edition_owned"), .ambiguous)
+        XCTAssertEqual(MutationQueue.classify(URLError(.timedOut), mutationType: "update_user_book"), .transient)
+        XCTAssertEqual(MutationQueue.classify(GraphQLClientError.httpError(statusCode: 503), mutationType: "update_user_book_read"), .transient)
+        XCTAssertEqual(MutationQueue.classify(GraphQLClientError.unauthorized, mutationType: "update_user_book"), .unauthorized)
+    }
+
+    func testTimedOutNonIdempotentWriteFailsForReviewInsteadOfRunningTwice() async throws {
+        let service = TestHardcoverService()
+        service.addBookToListError = URLError(.timedOut)
+        let context = try configured(service)
+        context.insert(PendingMutation(mutationType: "insert_list_book", payload: try JSONEncoder().encode(
+            MutationPayload(bookId: 1, listId: 2)
+        )))
+        try context.save()
+
+        await MutationQueue.shared.processQueue()
+        await MutationQueue.shared.processQueue()
+
+        let row = try XCTUnwrap(try persisted(context).first)
+        XCTAssertEqual(row.status, "failed")
+        XCTAssertEqual(service.addBookToListCalls.count, 1, "An ambiguous write must not be sent again")
+        XCTAssertTrue(row.lastError?.hasPrefix(MutationQueue.ambiguousMessage) ?? false)
+    }
+
+    func testRejectedTokenPausesTheQueueAndKeepsRows() async throws {
+        let service = TestHardcoverService()
+        service.insertJournalError = GraphQLClientError.unauthorized
+        let context = try configured(service)
+        context.insert(PendingMutation(mutationType: "insert_reading_journal", payload: try JSONEncoder().encode(
+            MutationPayload(bookId: 1, journalEvent: "started_reading", journalEntry: nil, privacySettingId: 1)
+        )))
+        context.insert(PendingMutation(mutationType: "insert_list_book", payload: try JSONEncoder().encode(
+            MutationPayload(bookId: 1, listId: 2)
+        )))
+        try context.save()
+
+        await MutationQueue.shared.processQueue()
+
+        XCTAssertEqual(try persisted(context).map(\.status), ["pending", "pending"])
+        XCTAssertEqual(try persisted(context).first?.retryCount, 0)
+        XCTAssertTrue(MutationQueue.shared.isPausedForAuthorization)
+        XCTAssertTrue(service.addBookToListCalls.isEmpty)
+    }
+
+    func testOwnedEditionIsNotToggledWhenTheServerAlreadyHasIt() async throws {
+        let service = TestHardcoverService()
+        service.ownedListEntriesResult = [makeListRow(id: 77, bookId: 3, editionId: 500)]
+        _ = try configured(service)
+
+        SyncManager.shared.enqueueMarkEditionOwned(bookId: 3, editionId: 500)
+        await MutationQueue.shared.processQueue()
+
+        XCTAssertTrue(service.markEditionOwnedCalls.isEmpty, "edition_owned is a toggle and must not run for an owned edition")
+        XCTAssertEqual(LibraryManager.shared.listBookId(kind: .owned, bookId: 3, editionId: 500), 77)
+    }
+
+    func testExistingUserBookIsAdoptedInsteadOfInsertedAgain() async throws {
+        let service = TestHardcoverService()
+        service.userBookDetailResult = makeUserBook(id: 321, bookId: 3)
+        // The server still has the entry when the library reloads after the queue runs.
+        service.allUserBooksResult = [makeUserBook(id: 321, bookId: 3)]
+        _ = try configured(service)
+
+        SyncManager.shared.enqueueSetStatus(bookId: 3, statusId: 2, editionId: nil)
+        await MutationQueue.shared.processQueue()
+
+        XCTAssertTrue(service.insertUserBookCalls.isEmpty)
+        XCTAssertEqual(LibraryManager.shared.userBookId(for: 3), 321)
+    }
+
+    func testOpenReadOnTheServerIsReusedInsteadOfOpeningASecond() async throws {
+        let service = TestHardcoverService()
+        service.insertUserBookResult = makeUserBook(id: 555, bookId: 3)
+        service.userBookDetailResult = makeUserBook(id: 555, bookId: 3, reads: [makeRead(id: 808, finished: nil)])
+        _ = try configured(service)
+        LibraryManager.shared.addBookOptimistically(Book(from: makeBookModel(id: 3)).with(userBookId: .some(555)))
+
+        SyncManager.shared.enqueueInsertUserBookRead(bookId: 3, startedAt: "2026-10-01", progressPages: 12)
+        await MutationQueue.shared.processQueue()
+
+        XCTAssertTrue(service.insertReadCalls.isEmpty)
+        XCTAssertEqual(service.updateReadCalls.first?.id, 808)
+        XCTAssertEqual(service.updateReadCalls.first?.read.progressPages, 12)
+    }
+
+    func testInterruptedNonIdempotentWriteIsNotReplayedOnLaunch() async throws {
+        let service = TestHardcoverService()
+        let context = try configured(service)
+        context.insert(PendingMutation(mutationType: "insert_list_book", payload: try JSONEncoder().encode(
+            MutationPayload(bookId: 1, listId: 2)
+        )))
+        context.insert(PendingMutation(mutationType: "update_user_book", payload: try JSONEncoder().encode(
+            MutationPayload(statusId: 3, userBookId: 44)
+        )))
+        try context.save()
+        let rows = try persisted(context)
+        rows[0].status = "processing"
+        rows[1].status = "processing"
+        try context.save()
+
+        MutationQueue.shared.configure(service: service, context: context)
+
+        XCTAssertEqual(try persisted(context).map(\.status), ["failed", "pending"])
     }
 
     func testFailedMutationsCanBeRetriedOrDiscarded() async throws {

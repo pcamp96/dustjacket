@@ -42,6 +42,42 @@ extension HardcoverService {
         return meArray.first?.lists.first?.list_books ?? []
     }
 
+    /// Every row of the private "Dustjacket Wishlist", paged like the Owned list. Matches only the private list.
+    func fetchWishlistEntries() async throws -> [HardcoverListBook] {
+        try await HardcoverPagination.collectAll { limit, offset in
+            try await self.fetchWishlistPage(limit: limit, offset: offset)
+        }
+    }
+
+    private func fetchWishlistPage(limit: Int, offset: Int) async throws -> [HardcoverListBook] {
+        let query = """
+        query WishlistPage($name: String!, $limit: Int!, $offset: Int!) {
+            me {
+                lists(where: { name: { _eq: $name }, privacy_setting_id: { _eq: 3 } }, order_by: { id: asc }, limit: 1) {
+                    id
+                    name
+                    slug
+                    list_books(limit: $limit, offset: $offset, order_by: { id: asc }) {
+                        id
+                        book_id
+                        edition_id
+                        date_added
+                        book { \(HardcoverSelections.book) }
+                        edition { \(HardcoverSelections.edition) }
+                    }
+                }
+            }
+        }
+        """
+        let meArray: [HardcoverMeLists] = try await client.execute(
+            query: query,
+            variables: ["name": Self.wishlistName, "limit": limit, "offset": offset],
+            responseKeyPath: "me",
+            responseType: [HardcoverMeLists].self
+        )
+        return meArray.first?.lists.first?.list_books ?? []
+    }
+
     /// Marks an edition as owned with `edition_owned`. Callers must check local state first:
     /// the mutation can behave as a toggle. Returns the Owned-list row id.
     func markEditionOwned(editionId: Int) async throws -> Int {

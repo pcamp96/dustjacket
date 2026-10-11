@@ -34,6 +34,7 @@
 		335201A460AD0FE2B58BD952 /* BookFormat.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD4B3925EC7E1F56BB6CE262 /* BookFormat.swift */; };
 		33773E62383A8AB41E596206 /* EditionListEntry.swift in Sources */ = {isa = PBXBuildFile; fileRef = 747DCBAD4B34DC06263AB301 /* EditionListEntry.swift */; };
 		385C11332DFC893B6C56A4F1 /* ListDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D0332B1F8777BFACB24D4DB /* ListDetailView.swift */; };
+		387854957BE3DD81371A5DC4 /* DeepLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8CF83058CD29FA8273FBD17B /* DeepLink.swift */; };
 		39B18400757E84507A2A43BE /* Book.swift in Sources */ = {isa = PBXBuildFile; fileRef = 532052FF7307534961EBE1EF /* Book.swift */; };
 		3AB3FEBAFDABC1815CE4E286 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1AF28625130212B62C83D2AA /* ContentView.swift */; };
 		3BBA7CEF2F037124AFD5E572 /* MutationQueueTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E2D34E456039244E185B3BD1 /* MutationQueueTests.swift */; };
@@ -62,6 +63,7 @@
 		869695827230A5A03BC245E4 /* LibraryManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 57E7DBCFB5104596A72D9094 /* LibraryManager.swift */; };
 		8B4B4F386F9CA29087FFCEB1 /* SpotlightIndexer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 22F014FC7C05B157B9FF6953 /* SpotlightIndexer.swift */; };
 		8E93C1018E7899F07DDD4B40 /* HardcoverResponseModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 279D2AD03B4C63653A2D0E7E /* HardcoverResponseModels.swift */; };
+		900EEACED2679A3483EBF822 /* DeepLinkTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 19AC499825E3C441EFED07B9 /* DeepLinkTests.swift */; };
 		90C34C6050D70C49F527A4E2 /* CachedBook.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C9105DF54F01C5367A703A6 /* CachedBook.swift */; };
 		90FC88B00679ADE593C2ECCC /* DustjacketTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD64ADE2358CC6B0EEF1F139 /* DustjacketTheme.swift */; };
 		928543DE2DB515DF265B29B6 /* IntentSupportTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 70606BE6BF8414111C7BD34D /* IntentSupportTests.swift */; };
@@ -105,6 +107,7 @@
 		E91CB7734F5171D47775AB31 /* DustjacketApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 13194C268374FC6A6577C6BC /* DustjacketApp.swift */; };
 		E927C2EF4B16B309BBEAE08F /* SearchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 054DD56ADC15BE065B6A06F5 /* SearchView.swift */; };
 		EC647170A4B867AEB30F62A5 /* GoalsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 36200392A8D9940E9588E9BE /* GoalsView.swift */; };
+		EF24FDB7B929C0A01AF14892 /* DeepLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8CF83058CD29FA8273FBD17B /* DeepLink.swift */; };
 		F2230172CDF5DBF3C2D51FFA /* HardcoverService+UserBooks.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40B092ECC000C9E8545C5733 /* HardcoverService+UserBooks.swift */; };
 		F540F5427947A60788F9FA9E /* OwnershipType.swift in Sources */ = {isa = PBXBuildFile; fileRef = B295402AD00E27A6178BFACC /* OwnershipType.swift */; };
 		F7D287C03F172B73F84AC93A /* BookDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF6D90E21FB2EBA9EC69BC72 /* BookDetailView.swift */; };
@@ -161,6 +164,7 @@
 		1154C5308CB79016B482B68A /* AppLogger.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppLogger.swift; sourceTree = "<group>"; };
 		13194C268374FC6A6577C6BC /* DustjacketApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DustjacketApp.swift; sourceTree = "<group>"; };
 		147714384F9DEA6E857F14C5 /* WidgetSnapshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetSnapshot.swift; sourceTree = "<group>"; };
+		19AC499825E3C441EFED07B9 /* DeepLinkTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeepLinkTests.swift; sourceTree = "<group>"; };
 		1AF28625130212B62C83D2AA /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		1DF810995C2C4F0675B6F13C /* DJListMigrationPlanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DJListMigrationPlanner.swift; sourceTree = "<group>"; };
 		22F014FC7C05B157B9FF6953 /* SpotlightIndexer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpotlightIndexer.swift; sourceTree = "<group>"; };
@@ -206,6 +210,7 @@
 		8579C0C5D08592295F2316D9 /* HardcoverService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HardcoverService.swift; sourceTree = "<group>"; };
 		8A06D3496E289A76C12F67BC /* ReadingStatsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReadingStatsTests.swift; sourceTree = "<group>"; };
 		8BA95303A8D4614D06D2A82F /* ReadingIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReadingIntents.swift; sourceTree = "<group>"; };
+		8CF83058CD29FA8273FBD17B /* DeepLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeepLink.swift; sourceTree = "<group>"; };
 		8EACB9FF712E0854F49C286D /* BookDetailModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BookDetailModel.swift; sourceTree = "<group>"; };
 		8EC99E77804AF7BE051A0F45 /* WidgetSnapshotTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetSnapshotTests.swift; sourceTree = "<group>"; };
 		8F8E5B256D5523B0A855B28D /* ReadingProgressWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReadingProgressWidget.swift; sourceTree = "<group>"; };
@@ -246,6 +251,7 @@
 		DD4B3925EC7E1F56BB6CE262 /* BookFormat.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BookFormat.swift; sourceTree = "<group>"; };
 		DD64ADE2358CC6B0EEF1F139 /* DustjacketTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DustjacketTheme.swift; sourceTree = "<group>"; };
 		E2D34E456039244E185B3BD1 /* MutationQueueTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MutationQueueTests.swift; sourceTree = "<group>"; };
+		E54AE63B7907DD801E087623 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		E71A9E9CBA5AA518989B728B /* HardcoverService+Lists.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "HardcoverService+Lists.swift"; sourceTree = "<group>"; };
 		E926401C1EE3DA01D4590B8A /* BookEntity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BookEntity.swift; sourceTree = "<group>"; };
 		E9C41D0AE653AF449C2FBCF8 /* BookCoverView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BookCoverView.swift; sourceTree = "<group>"; };
@@ -352,6 +358,7 @@
 		A19B2CADF26B4CE0444BE4B9 /* Shared */ = {
 			isa = PBXGroup;
 			children = (
+				8CF83058CD29FA8273FBD17B /* DeepLink.swift */,
 				147714384F9DEA6E857F14C5 /* WidgetSnapshot.swift */,
 			);
 			path = Shared;
@@ -371,6 +378,7 @@
 			isa = PBXGroup;
 			children = (
 				A52FF2A36D556187C78E1822 /* BookDetailSupportTests.swift */,
+				19AC499825E3C441EFED07B9 /* DeepLinkTests.swift */,
 				9DB74393D19BF62D33A8F8D6 /* DJListMigrationPlannerTests.swift */,
 				4B6D50ECE8503D99F8260C31 /* HardcoverServiceTests.swift */,
 				70606BE6BF8414111C7BD34D /* IntentSupportTests.swift */,
@@ -422,6 +430,7 @@
 			isa = PBXGroup;
 			children = (
 				B0404C25E3DF2D878D20ADB7 /* Assets.xcassets */,
+				E54AE63B7907DD801E087623 /* Info.plist */,
 				08D9AA82B5D3CB821D7504CA /* App */,
 				AC583FDF9766E89B16AD79C6 /* Intents */,
 				7497782C41866E3DAAEE324C /* Managers */,
@@ -608,6 +617,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				96F8A773B72A390013570394 /* CurrentlyReadingWidget.swift in Sources */,
+				EF24FDB7B929C0A01AF14892 /* DeepLink.swift in Sources */,
 				99A7AAAA539652C8613480DD /* DustjacketWidgetBundle.swift in Sources */,
 				D69ABB243FA150F424F4856C /* ReadingProgressWidget.swift in Sources */,
 				C42F6EBEEDF080DEAED0C33D /* WidgetSnapshot.swift in Sources */,
@@ -621,6 +631,7 @@
 			files = (
 				5DA3FBE1804ABF42B89FAC63 /* BookDetailSupportTests.swift in Sources */,
 				19D0181F18582A03E3F85DBF /* DJListMigrationPlannerTests.swift in Sources */,
+				900EEACED2679A3483EBF822 /* DeepLinkTests.swift in Sources */,
 				1ED3D9C9A0D9A56D5A78B40B /* HardcoverServiceTests.swift in Sources */,
 				CFBE5C5BF28392E0B3BEC44E /* ISBNLookupServiceTests.swift in Sources */,
 				928543DE2DB515DF265B29B6 /* IntentSupportTests.swift in Sources */,
@@ -661,6 +672,7 @@
 				3AB3FEBAFDABC1815CE4E286 /* ContentView.swift in Sources */,
 				5B153EA94E8E06FC0B2FDD63 /* DJListMigrationManager.swift in Sources */,
 				2B8471DD692024DE64C32ACA /* DJListMigrationPlanner.swift in Sources */,
+				387854957BE3DD81371A5DC4 /* DeepLink.swift in Sources */,
 				035D1B2D9B2F97B5B3AAD0C4 /* DiscoverSections.swift in Sources */,
 				E91CB7734F5171D47775AB31 /* DustjacketApp.swift in Sources */,
 				90FC88B00679ADE593C2ECCC /* DustjacketTheme.swift in Sources */,
@@ -754,6 +766,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Dustjacket/Info.plist;
 				INFOPLIST_KEY_NSCameraUsageDescription = "Dustjacket uses your camera to scan book barcodes";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -901,6 +914,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Dustjacket/Info.plist;
 				INFOPLIST_KEY_NSCameraUsageDescription = "Dustjacket uses your camera to scan book barcodes";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;

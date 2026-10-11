@@ -5,11 +5,11 @@
 <h1 align="center">Dustjacket</h1>
 
 <p align="center">
-  A native iPhone app for managing your <a href="https://hardcover.app">Hardcover</a> library.
+  A native iPhone companion for your <a href="https://hardcover.app">Hardcover</a> book collection.
 </p>
 
 <p align="center">
-  Scan books, track every format you own, browse your collection offline, and keep Hardcover in sync from your pocket.
+  Track which editions and formats you own, what you still want, and how far through each book you are, and keep it all in sync with Hardcover.
 </p>
 
 <p align="center">
@@ -17,70 +17,42 @@
 </p>
 
 <p align="center">
-  <strong>SwiftUI</strong> · <strong>SwiftData</strong> · <strong>VisionKit</strong> · <strong>Hardcover GraphQL API</strong>
+  <strong>SwiftUI</strong> · <strong>SwiftData</strong> · <strong>WidgetKit</strong> · <strong>App Intents</strong> · <strong>VisionKit</strong> · <strong>Hardcover GraphQL API</strong>
 </p>
 
 <p align="center">
   <a href="https://dustjacketapp.com">Website</a>
 </p>
 
-## Highlights
+## What it does
 
-- Barcode scanning with OCR fallback for printed ISBNs inside the book.
-- An 8-list format system for hardback, paperback, ebook, and audiobook across Owned and Want.
-- Fast native browsing for your reading progress, library, search, lists, and stats.
-- Offline-first caching with queued mutations that sync back to Hardcover when you reconnect.
+- **Your collection, by edition.** Owned copies are stored as Hardcover owned editions, so a book can have a hardback and an ebook owned at once. Each copy shows its format, publisher and year.
+- **A wishlist of specific editions.** Want a book, or a particular edition of it. Wanted editions live in a private Hardcover list named "Dustjacket Wishlist".
+- **Reading progress that follows the book.** Starting a book opens a read. Progress updates that open read and never adds another. Finishing sets the finish date. Re-reading after finishing starts a new read. Percentages convert to pages, or to listening time for audiobooks.
+- **Scanning.** Scan a barcode or a printed ISBN to find a book's edition, then mark it owned or wanted. Batch mode adds several copies in one pass, with undo for each.
+- **Browsing.** Home (currently reading, paused, recently added, want to read, goals), a Library with Owned, Wishlist and All segments, status, format and series filters, search and sorting, series views with owned, read and missing volumes, and a You tab with stats, goals, your lists and activity.
+- **Offline writes.** Changes are saved on the device first and sent to Hardcover when you are back online. Failed changes stay visible in Sync with Retry and Discard.
+- **Widgets, Shortcuts and Spotlight.** A Currently Reading widget (Home Screen, small and medium) and a Reading Progress widget (Lock Screen). Shortcuts and Siri can update progress, mark a book finished, open a book or start a scan. Library books are searchable in Spotlight.
 
-## Screenshots
+## Your data and the one-time list migration
 
-<p align="center">
-  <img src=".github/assets/library.jpg" alt="Library screen" width="220" />
-  <img src=".github/assets/scanner.jpg" alt="Scanner screen" width="220" />
-  <img src=".github/assets/format-tracking.jpg" alt="Format tracking screen" width="220" />
-  <img src=".github/assets/book-detail.jpg" alt="Book detail screen" width="220" />
-</p>
+Earlier versions of Dustjacket stored your collection in eight `[DJ] Owned` and `[DJ] Want` lists. The current version uses Hardcover's own Owned list and the private wishlist instead.
 
-## Features
+If Dustjacket finds old `[DJ]` lists on your account, it offers a one-time migration in **You > Migrate [DJ] Lists**. The migration:
 
-### Barcode Scanner
+1. Shows a preview of every change before anything is written.
+2. Runs only after you confirm.
+3. Reports each step that could not be applied.
 
-Scan a book barcode with the camera, fall back to OCR for printed ISBNs, or use manual search when needed.
-
-### 8-Format Collection System
-
-Dustjacket organizes your Hardcover lists across format and ownership:
-
-| Owned | Want |
-| --- | --- |
-| Hardback | Hardback |
-| Paperback | Paperback |
-| eBook | eBook |
-| Audiobook | Audiobook |
-
-### Library and Discovery
-
-- `Home` for currently reading, recently added, and quick stats.
-- `Library` for ownership and format filters with infinite-scroll browsing.
-- `Explore` for trending books and featured lists.
-- `Search` for books, authors, series, and lists.
-
-### Profile and Account Tools
-
-The avatar menu provides quick access to goals, lists, activity, stats, social features, settings, and token management.
-
-### Offline Support
-
-- SwiftData-backed local cache for books, editions, list mappings, and pending mutations.
-- Sequential mutation queueing to avoid Hardcover API write conflicts.
-- Visible sync state when pending writes still need to be pushed.
+Deleting the old lists is a separate step. It appears only after a migration has finished with no failures, and it asks you to confirm again.
 
 ## Requirements
 
-- iOS 17.0+
-- Xcode 15+
-- A [Hardcover](https://hardcover.app) account with an API token
+- iOS 26.0 or later
+- Xcode 26 or later
+- A [Hardcover](https://hardcover.app) account with an API token that can write to your library
 
-## Getting Started
+## Getting started
 
 1. Clone the repository.
 
@@ -89,77 +61,76 @@ The avatar menu provides quick access to goals, lists, activity, stats, social f
    cd dustjacket
    ```
 
-2. Open the project in Xcode.
+2. Generate the Xcode project (it is generated from `project.yml`) and open it.
 
    ```bash
+   xcodegen generate
    open Dustjacket.xcodeproj
    ```
 
-3. Set your signing team in **Signing & Capabilities**.
-4. Build and run on a device or simulator.
-5. Get your Hardcover API token from **Account Settings** → **Hardcover API** on `hardcover.app`.
-6. Paste the token into Dustjacket's login screen.
+3. Set your signing team for the `Dustjacket` and `DustjacketWidgets` targets under **Signing & Capabilities**. The App Group `group.com.campanale.dustjacket` is needed for widgets to show data.
+4. Build and run on a device or a simulator.
+5. In Dustjacket's sign-in screen, open the token page, create a token with library write access, and paste it. Dustjacket removes a copied `Bearer ` prefix and checks the token before saving it.
 
-On first launch, Dustjacket validates the token, runs the list setup wizard, and creates or matches your 8 Dustjacket lists.
+Your token is stored in the Keychain. Signing out removes the token and the cached library, pending writes, pending scan imports, widget data and Spotlight entries.
 
 ## Development
 
-`project.yml` is the source of truth for project settings. Regenerate the Xcode project after changing it:
+`project.yml` is the source of truth for project settings. Regenerate the project after changing it.
 
 ```bash
 xcodegen generate
-```
-
-Useful local validation commands:
-
-```bash
-xcodebuild -project Dustjacket.xcodeproj -scheme Dustjacket -configuration Debug build
 xcodebuild -project Dustjacket.xcodeproj -scheme Dustjacket -destination 'platform=iOS Simulator,name=iPhone 17' build
+xcodebuild -project Dustjacket.xcodeproj -scheme Dustjacket -destination 'platform=iOS Simulator,name=iPhone 17' test
 ```
 
-Camera and barcode scanning flows should also be checked on a physical device.
+The unit tests use a mock Hardcover service and an in-memory SwiftData store, so they never call the live API. Camera, barcode scanning, widget data (App Group) and Siri or Shortcuts phrases need a signed build on a physical device.
 
 ## Architecture
 
 | Layer | Description |
 | --- | --- |
-| `Services` | `GraphQLClient` (raw `URLSession` + `Codable`, rate-limited at 55 req/min), `HardcoverService`, `KeychainManager`, and ISBN lookup |
-| `Managers` | Shared `@MainActor` state such as `LibraryManager`, `ScannerManager`, `SyncManager`, and `MutationQueue` |
-| `Models` | Domain structs like `Book`, `Edition`, `DJList`, and format types decoupled from API response models |
-| `Persistence` | SwiftData models for the offline cache, list mappings, and queued mutations |
-| `Views` | SwiftUI feature views and reusable components, with UIKit only where platform APIs require it |
-| `Theme` | Shared palette and glass styling helpers |
+| `Services` | `GraphQLClient` (`URLSession` + `Codable`, rate-limited to 55 requests a minute), `HardcoverService` and its extensions by area, Keychain, ISBN lookup, and the review slate helpers |
+| `Managers` | Shared state. `LibraryManager` holds the library and per-edition ownership. `MutationQueue` and `SyncManager` run offline writes. `ReadLifecyclePlanner` and `ReadingProgressManager` run the reading lifecycle. `DJListMigrationManager` runs the one-time migration |
+| `Models` | Domain types such as `Book`, `EditionListEntry`, `ReadingStats` and the library query engine |
+| `Persistence` | SwiftData models for the offline cache, cached list editions, queued writes and pending scan imports |
+| `Views` | SwiftUI screens and reusable components |
+| `Shared` | Code compiled into both the app and the widget extension: the widget snapshot and deep links |
+| `DustjacketWidgets` | WidgetKit extension |
 
-### Key Design Decisions
+### Key design decisions
 
-- No Apollo: raw `URLSession` + `Codable` keeps the networking layer small and aligned with the rest of the app.
-- Optimistic UI: books appear immediately while writes finish in the background.
-- Sequential mutations: Hardcover rejects overlapping list writes, so `MutationQueue` serializes them with delays.
-- Protocol-based services: `HardcoverServiceProtocol` keeps the app mockable and isolates API churn.
+- **Ownership is per edition.** The Owned list and the wishlist are read from Hardcover and cached, so the app and the website agree.
+- **Writes are queued and ordered.** Writes that depend on an id resolve it when they run. Consecutive progress updates merge. Removing something that has not synced cancels the pending add.
+- **No blind retries.** Failures that happen before a request is sent are retried. A timeout or server error on a write that is not safe to repeat is marked "outcome unknown" for you to check, so a write is never applied twice. The queue checks Hardcover's state before toggling an owned edition or opening a second open read.
+- **Server state, with local edits kept.** A library reload keeps queued status, rating and progress edits until they sync.
+- **Reviews are saved as `review_slate`.** A saved slate always wins over `review_raw`, so an edit is never hidden by an older value.
+- **No third-party packages.** Images use `AsyncImage` with a larger `URLCache`.
 
-## Project Structure
+## Known limits
+
+- Hardcover's `edition_owned` mutation can act as a toggle. The app checks the server before calling it, but a live token has not been used to confirm every edge case.
+- Read history edits and deletes are sent directly, not queued, so they need a connection. The local state is updated after each successful change.
+- Private notes are saved directly, not queued.
+- Live Activities are not included.
+
+## Project structure
 
 ```text
 Dustjacket/
-├── App/            Entry point and root navigation
-├── Models/         Domain models
-├── Services/       Hardcover API, keychain, ISBN lookup
-├── Managers/       Shared app state
-├── Views/          SwiftUI feature views
-├── Views/Components/
-├── Wizard/         First-run list setup flow
-├── Persistence/    SwiftData cache models
-└── Theme/          Reusable styling
+├── App/              Entry point, root navigation and sign-in gate
+├── Intents/          App Intents, App Shortcuts and entities
+├── Managers/         Shared app state, sync and migration
+├── Models/           Domain models and view logic
+├── Persistence/      SwiftData cache and queue models
+├── Services/         Hardcover API, Keychain, ISBN lookup, widgets and Spotlight
+├── Theme/            Shared styling
+└── Views/            SwiftUI screens and components
+DustjacketWidgets/    WidgetKit extension
+Shared/               Code shared by the app and the widget extension
+DustjacketTests/      Unit tests
+docs/                 Modernization notes and the Hardcover schema reference
 ```
-
-## Tech Stack
-
-- UI: SwiftUI
-- Networking: `URLSession` + GraphQL
-- Persistence: SwiftData
-- Scanning: VisionKit and Vision OCR
-- Auth: iOS Keychain
-- Project generation: [XcodeGen](https://github.com/yonaskolb/XcodeGen)
 
 ## License
 

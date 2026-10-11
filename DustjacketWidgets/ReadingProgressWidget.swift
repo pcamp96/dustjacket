@@ -22,27 +22,33 @@ struct ReadingProgressAccessoryView: View {
 
     var body: some View {
         if let book = snapshot.featured {
-            switch family {
-            case .accessoryCircular:
-                Gauge(value: book.progressFraction ?? 0) {
-                    Image(systemName: "book")
-                } currentValueLabel: {
-                    Text(percentText(book.progressFraction))
-                }
-                .gaugeStyle(.accessoryCircularCapacity)
-            default:
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(book.title)
-                        .font(.headline)
-                        .lineLimit(1)
-                    if let fraction = book.progressFraction {
-                        ProgressView(value: fraction)
+            Group {
+                switch family {
+                case .accessoryCircular:
+                    Gauge(value: book.progressFraction ?? 0) {
+                        Image(systemName: "book")
+                    } currentValueLabel: {
+                        Text(percentText(book.progressFraction))
                     }
-                    Text(book.progressLabel ?? book.author)
-                        .font(.caption)
-                        .lineLimit(1)
+                    .gaugeStyle(.accessoryCircularCapacity)
+                    // Lets the system tint the gauge in the tinted Lock Screen styles.
+                    .widgetAccentable()
+                default:
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(book.title)
+                            .font(.headline)
+                            .lineLimit(1)
+                        if let fraction = book.progressFraction {
+                            ProgressView(value: fraction)
+                                .widgetAccentable()
+                        }
+                        Text(book.progressLabel ?? book.author)
+                            .font(.caption)
+                            .lineLimit(1)
+                    }
                 }
             }
+            .widgetURL(DustjacketDeepLink.bookURL(id: book.id))
         } else {
             switch family {
             case .accessoryCircular:

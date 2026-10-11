@@ -49,6 +49,8 @@ struct ContentView: View {
     @State private var selectedTab: AppTab = .home
     @State private var showMigrationPrompt = false
     @State private var showMigrationSheet = false
+    /// The account the open prompt belongs to, so "handled" is recorded for that account.
+    @State private var pendingMigrationUserId: Int?
     /// Navigation requests from App Intents, Spotlight and widgets.
     private let router = AppRouter.shared
 
@@ -85,7 +87,11 @@ struct ContentView: View {
         .task {
             AppEnvironment.shared.configureManagers()
             await libraryManager.fetchLibrary()
-            await offerLegacyMigrationIfNeeded()
+        }
+        // Keyed by the account id, so the prompt waits until the user is known. Runs again if the account changes.
+        .task(id: currentUser?.id) {
+            guard let userId = currentUser?.id else { return }
+            await offerLegacyMigrationIfNeeded(userId: userId)
         }
         .onChange(of: scenePhase) { _, newPhase in
             guard newPhase == .active else { return }
@@ -117,14 +123,24 @@ struct ContentView: View {
             }
         }
         .sheet(isPresented: bookRequestBinding) {
-            if let bookId = router.bookToOpen, let book = libraryManager.anyBook(withID: bookId) {
-                NavigationStack {
-                    BookDetailView(book: book)
-                        .toolbar {
-                            ToolbarItem(placement: .confirmationAction) {
-                                Button("Done") { router.finishBookRequest() }
-                            }
-                        }
+            NavigationStack {
+                Group {
+                    if let bookId = router.bookToOpen, let book = libraryManager.anyBook(withID: bookId) {
+                        BookDetailView(book: book)
+                    } else {
+                        // A Spotlight or intent request can name a book that is not in the library (any more).
+                        ContentUnavailableView(
+                            "Book Not in Your Library",
+                            systemImage: "books.vertical",
+                            description: Text("This book is not in your library or lists. If it was just added, pull to refresh and try again.")
+                        )
+                    }
+                }
+                .navigationDestination(for: Book.self) { BookDetailView(book: $0) }
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { router.finishBookRequest() }
+                    }
                 }
             }
         }
@@ -137,6 +153,11 @@ struct ContentView: View {
         .onContinueUserActivity(CSSearchableItemActionType) { activity in
             guard let identifier = activity.userInfo?[CSSearchableItemActivityIdentifier] as? String,
                   let bookId = Int(identifier) else { return }
+            router.openBook(id: bookId)
+        }
+        // Widgets open a book with dustjacket://book/<id>.
+        .onOpenURL { url in
+            guard let bookId = DustjacketDeepLink.bookID(from: url) else { return }
             router.openBook(id: bookId)
         }
     }
@@ -158,17 +179,22 @@ struct ContentView: View {
     // MARK: - Setup
 
     /// Shows the migration prompt once per account, when old [DJ] lists are still present.
-    private func offerLegacyMigrationIfNeeded() async {
+    private func offerLegacyMigrationIfNeeded(userId: Int) async {
+        guard !UserDefaults.standard.bool(forKey: migrationPromptKey(userId: userId)) else { return }
         let sources = await DJListMigrationManager.shared.detectLegacyLists()
-        guard !sources.isEmpty, !UserDefaults.standard.bool(forKey: migrationPromptKey) else { return }
+        guard !sources.isEmpty else { return }
+        // Read again after the await, so a prompt already handled elsewhere is not shown twice.
+        guard !UserDefaults.standard.bool(forKey: migrationPromptKey(userId: userId)) else { return }
+        pendingMigrationUserId = userId
         showMigrationPrompt = true
     }
 
     private func markMigrationPromptHandled() {
-        UserDefaults.standard.set(true, forKey: migrationPromptKey)
+        guard let userId = pendingMigrationUserId ?? currentUser?.id else { return }
+        UserDefaults.standard.set(true, forKey: migrationPromptKey(userId: userId))
     }
 
-    private var migrationPromptKey: String {
-        "migrationPromptHandled.\(currentUser?.id ?? 0)"
+    private func migrationPromptKey(userId: Int) -> String {
+        "migrationPromptHandled.\(userId)"
     }
 }

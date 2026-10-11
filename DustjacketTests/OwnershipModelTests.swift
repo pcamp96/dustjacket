@@ -18,14 +18,21 @@ final class OwnershipModelTests: XCTestCase {
         XCTAssertEqual(document.count, 2)
     }
 
-    func testReviewTextPrefersRawThenFallsBackToSlate() {
+    func testReviewTextPrefersSlateThenFallsBackToRaw() {
+        // The app saves reviews as review_slate, so a present slate wins over a stale raw value.
         let slate = HardcoverJSONValue.array([
             .object(["type": .string("paragraph"), "children": .array([.object(["text": .string("From slate")])])])
         ])
 
-        XCTAssertEqual(ReviewSlate.reviewText(raw: "Raw text", slate: slate), "Raw text")
-        XCTAssertEqual(ReviewSlate.reviewText(raw: "  ", slate: slate), "From slate")
-        XCTAssertNil(ReviewSlate.reviewText(raw: nil, slate: .array([])))
+        XCTAssertEqual(ReviewSlate.reviewText(raw: "Stale raw", slate: slate), "From slate")
+        XCTAssertEqual(ReviewSlate.reviewText(raw: "Raw text", slate: nil), "Raw text")
+        XCTAssertEqual(ReviewSlate.reviewText(raw: "Stale raw", slate: .array([])), "", "A cleared review must stay cleared")
+        XCTAssertNil(ReviewSlate.reviewText(raw: nil, slate: nil))
+    }
+
+    func testOptimisticReviewRoundTripsThroughTheSlate() {
+        let value = ReviewSlate.jsonValue(from: "Line one\nLine two")
+        XCTAssertEqual(ReviewSlate.reviewText(raw: "Old", slate: value), "Line one\nLine two")
     }
 
     // MARK: - Read input

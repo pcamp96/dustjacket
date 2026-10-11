@@ -67,6 +67,11 @@ enum ReadLifecyclePlanner {
     }
 
     static func finish(state: ReadLifecycleState, today: String) -> [ReadMutation] {
+        // Already marked Read with nothing open: there is no read to close, and recording one would
+        // fabricate a finished read (inflating the counts and the stats).
+        if state.statusId == readStatusId && !state.hasOpenRead {
+            return []
+        }
         var plan: [ReadMutation] = []
         if state.statusId != readStatusId {
             plan.append(.setStatus(readStatusId))

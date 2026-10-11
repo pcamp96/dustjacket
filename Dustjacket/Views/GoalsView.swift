@@ -130,41 +130,39 @@ struct GoalEditorSheet: View {
     }()
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section("What") {
-                    Picker("Metric", selection: $metric) {
-                        Text("Books").tag("books")
-                        Text("Pages").tag("pages")
-                    }
-
-                    Stepper("Target: \(target)", value: $target, in: 1...1000)
-
-                    TextField("Description (optional)", text: $description)
+        Form {
+            Section("What") {
+                Picker("Metric", selection: $metric) {
+                    Text("Books").tag("books")
+                    Text("Pages").tag("pages")
                 }
 
-                Section("When") {
-                    DatePicker("Start", selection: $startDate, displayedComponents: .date)
-                    DatePicker("End", selection: $endDate, displayedComponents: .date)
-                }
+                Stepper("Target: \(target)", value: $target, in: 1...1000)
+
+                TextField("Description (optional)", text: $description)
             }
-            .navigationTitle("New Goal")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Create") {
-                        let desc = description.isEmpty ? "Read \(target) \(metric)" : description
-                        onCreate(
-                            metric, target,
-                            dateFormatter.string(from: startDate),
-                            dateFormatter.string(from: endDate),
-                            desc
-                        )
-                        dismiss()
-                    }
+
+            Section("When") {
+                DatePicker("Start", selection: $startDate, displayedComponents: .date)
+                DatePicker("End", selection: $endDate, displayedComponents: .date)
+            }
+        }
+        .navigationTitle("New Goal")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Cancel") { dismiss() }
+            }
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Create") {
+                    let desc = description.isEmpty ? "Read \(target) \(metric)" : description
+                    onCreate(
+                        metric, target,
+                        dateFormatter.string(from: startDate),
+                        dateFormatter.string(from: endDate),
+                        desc
+                    )
+                    dismiss()
                 }
             }
         }

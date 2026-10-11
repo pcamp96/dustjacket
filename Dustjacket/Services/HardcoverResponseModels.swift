@@ -52,6 +52,9 @@ struct HardcoverBook: Codable, Sendable {
     let book_series: [HardcoverBookSeries]?
     /// Synopsis. Only requested by `HardcoverSelections.bookWithDescription`, so it is nil elsewhere.
     var description: String? = nil
+    /// Hardcover's community rating (average) and how many ratings it is based on. Detail screen only.
+    var rating: Double? = nil
+    var ratings_count: Int? = nil
 }
 
 struct HardcoverCachedContributors: Codable, Sendable {
@@ -147,6 +150,8 @@ struct HardcoverUserBook: Codable, Sendable {
     let edition_id: Int?
     let edition: HardcoverEdition?
     let user_book_reads: [HardcoverUserBookRead]?
+    /// The newest unfinished read, selected directly by the library query. Nil when not fetched.
+    var open_reads: [HardcoverUserBookRead]? = nil
     let book: HardcoverBook
     var date_added: String? = nil
     var owned: Bool? = nil

@@ -198,15 +198,19 @@ extension Book {
         self.rating = userBook.rating
         self.userBookId = userBook.id
         let latestRead = userBook.user_book_reads?.first
-        self.currentProgress = latestRead?.progress_pages
-        self.progressPercent = latestRead?.progress
-        self.progressSeconds = latestRead?.progress_seconds
+        // The open read is the newest read with no finish date. An older open read still counts when a
+        // newer read is finished, so it is looked up directly rather than taken from the latest read.
+        let openRead = userBook.open_reads?.first
+            ?? userBook.user_book_reads?.first { $0.finished_at == nil }
+        let progressRead = openRead ?? latestRead
+        self.currentProgress = progressRead?.progress_pages
+        self.progressPercent = progressRead?.progress
+        self.progressSeconds = progressRead?.progress_seconds
         self.editionId = userBook.edition_id
         self.editionPageCount = userBook.edition?.pages
         self.editionFormat = userBook.edition?.edition_format
         self.editionAudioSeconds = userBook.edition?.audio_seconds
-        // The open read is the latest read that has no finish date.
-        self.openReadId = latestRead.flatMap { $0.finished_at == nil ? $0.id : nil }
+        self.openReadId = openRead?.id
         self.lastReadAt = latestRead?.started_at
     }
 

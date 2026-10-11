@@ -36,7 +36,7 @@ struct ScannerView: View {
                     .font(.caption)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
-                    .background(.ultraThinMaterial, in: Capsule())
+                    .glassEffect(.regular, in: Capsule())
                     .padding(.bottom, manager.isBatchMode ? 200 : 24)
                     .transition(.opacity)
             }
@@ -107,7 +107,7 @@ struct ScannerView: View {
         .font(.subheadline.weight(.medium))
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
-        .background(.regularMaterial, in: Capsule())
+        .glassEffect(.regular, in: Capsule())
         .padding(.bottom, 40)
     }
 
@@ -182,7 +182,7 @@ struct ScannerView: View {
         }
         .padding(24)
         .frame(maxWidth: .infinity)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20))
         .padding(.horizontal, 20)
         .padding(.bottom, 40)
     }
@@ -218,7 +218,7 @@ struct ScannerView: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 18))
         .padding(.horizontal, 12)
         .padding(.bottom, 12)
     }
@@ -289,7 +289,7 @@ struct ScannerView: View {
                         .font(.caption.weight(.medium))
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)
-                        .background(.ultraThinMaterial, in: Capsule())
+                        .glassEffect(.regular, in: Capsule())
                         .offset(y: -18)
                 }
 

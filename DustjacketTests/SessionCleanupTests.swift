@@ -39,4 +39,17 @@ final class SessionCleanupTests: XCTestCase {
         XCTAssertEqual(try context.fetch(FetchDescriptor<CachedListEdition>()).count, 0)
         XCTAssertEqual(try context.fetch(FetchDescriptor<PendingMutation>()).count, 0)
     }
+
+    func testSignOutClearsPendingImportsAndRecentSearches() async throws {
+        let container = try makeInMemoryModelContainer()
+        let context = container.mainContext
+        context.insert(PendingEditionImportRecord(isbn: "9780000000002", sourceRawValue: "scan"))
+        try context.save()
+        RecentSearches(queries: ["dune"]).save()
+
+        SessionCleanup.signOut(context: context)
+
+        XCTAssertEqual(try context.fetch(FetchDescriptor<PendingEditionImportRecord>()).count, 0)
+        XCTAssertEqual(RecentSearches.load().queries, [])
+    }
 }

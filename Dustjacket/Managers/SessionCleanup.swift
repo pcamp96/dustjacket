@@ -8,7 +8,10 @@ enum SessionCleanup {
         deleteAll(CachedEdition.self, from: context)
         deleteAll(CachedListEdition.self, from: context)
         deleteAll(PendingMutation.self, from: context)
+        // Scanned ISBNs waiting for import belong to the account that scanned them.
+        deleteAll(PendingEditionImportRecord.self, from: context)
         try? context.save()
+        RecentSearches().save()
 
         LibraryManager.shared.resetState(clearConfiguration: true)
         SpotlightIndexer.removeAll()

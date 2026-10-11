@@ -68,6 +68,8 @@ struct YouView: View {
             }
         }
         .navigationTitle("You")
+        // This view is the root of the You stack. Lists and series pushed from here use this Book destination.
+        .navigationDestination(for: Book.self) { BookDetailView(book: $0) }
         .task {
             await migration.detectLegacyLists()
         }

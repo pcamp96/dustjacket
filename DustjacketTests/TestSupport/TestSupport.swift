@@ -54,6 +54,7 @@ final class TestHardcoverService: HardcoverServiceProtocol, @unchecked Sendable 
     var bookDetailsResult: Book?
     var upsertBookByISBNResult = ISBNImportSubmissionResult(bookId: nil, editionId: nil, edition: nil, errors: [])
     var ownedListEntriesResult: [HardcoverListBook] = []
+    var wishlistEntriesResult: [HardcoverListBook] = []
     var markEditionOwnedResult = 500
     var wishlistListIdResult = 900
     var addEditionToListResult = 700
@@ -149,6 +150,10 @@ final class TestHardcoverService: HardcoverServiceProtocol, @unchecked Sendable 
         ownedListEntriesResult
     }
 
+    func fetchWishlistEntries() async throws -> [HardcoverListBook] {
+        wishlistEntriesResult
+    }
+
     func markEditionOwned(editionId: Int) async throws -> Int {
         markEditionOwnedCalls.append(editionId)
         if let markEditionOwnedError {
@@ -188,9 +193,11 @@ final class TestHardcoverService: HardcoverServiceProtocol, @unchecked Sendable 
     }
 
     var bookDescriptionResult: String?
+    var bookRatingResult: Double?
+    var bookRatingsCountResult: Int?
 
-    func getBookDescription(bookId: Int) async throws -> String? {
-        bookDescriptionResult
+    func getBookSynopsis(bookId: Int) async throws -> BookSynopsis {
+        BookSynopsis(text: bookDescriptionResult, rating: bookRatingResult, ratingsCount: bookRatingsCountResult)
     }
 
     func getBookDetails(bookId: Int) async throws -> Book {
@@ -330,7 +337,12 @@ func makeBookModel(id: Int = 1, title: String = "Book") -> HardcoverBook {
     )
 }
 
-func makeUserBook(id: Int = 1, bookId: Int = 1, title: String = "Book") -> HardcoverUserBook {
+func makeUserBook(
+    id: Int = 1,
+    bookId: Int = 1,
+    title: String = "Book",
+    reads: [HardcoverUserBookRead]? = nil
+) -> HardcoverUserBook {
     HardcoverUserBook(
         id: id,
         status_id: 2,
@@ -338,8 +350,19 @@ func makeUserBook(id: Int = 1, bookId: Int = 1, title: String = "Book") -> Hardc
         created_at: nil,
         edition_id: nil,
         edition: nil,
-        user_book_reads: nil,
+        user_book_reads: reads,
         book: makeBookModel(id: bookId, title: title)
+    )
+}
+
+func makeRead(id: Int, finished: String?) -> HardcoverUserBookRead {
+    HardcoverUserBookRead(
+        id: id,
+        progress: nil,
+        progress_pages: nil,
+        progress_seconds: nil,
+        started_at: "2026-10-01",
+        finished_at: finished
     )
 }
 

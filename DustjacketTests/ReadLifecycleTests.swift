@@ -120,6 +120,20 @@ final class ReadLifecyclePlannerTests: XCTestCase {
         let plan = ReadLifecyclePlanner.finish(state: state(status: 3, openRead: true), today: today)
         XCTAssertEqual(plan.count, 1)
     }
+
+    func testMarkingAnAlreadyReadBookAgainFabricatesNoRead() {
+        // Repeated "Read" taps (status menu, intent, Home sheet) must not add a finished read each time.
+        XCTAssertEqual(ReadLifecyclePlanner.finish(state: state(status: 3, openRead: false), today: today), [])
+        XCTAssertEqual(ReadLifecyclePlanner.finish(state: state(status: 3, openRead: false), today: today), [])
+    }
+
+    func testFinishingFromAnotherStatusStillRecordsARead() {
+        let plan = ReadLifecyclePlanner.finish(state: state(status: 1, openRead: false), today: today)
+        XCTAssertEqual(plan, [
+            .setStatus(3),
+            .insertRead(editionId: 10, startedAt: today, finishedAt: today, progressPages: nil, progressSeconds: nil)
+        ])
+    }
 }
 
 @MainActor

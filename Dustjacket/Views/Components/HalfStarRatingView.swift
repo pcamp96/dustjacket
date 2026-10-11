@@ -6,12 +6,14 @@ struct HalfStarRatingView: View {
     var onChange: (Double) -> Void
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 2) {
             ForEach(1...Int(HalfStarRating.maximum), id: \.self) { star in
                 Image(systemName: symbol(for: star))
                     .font(.title2)
                     .foregroundStyle(.yellow)
-                    .frame(minWidth: 28, minHeight: 36)
+                    // Each star gets a 44 pt tap target (the HIG minimum). The star itself keeps its size.
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
                     .overlay {
                         HStack(spacing: 0) {
                             Color.clear

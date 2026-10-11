@@ -33,7 +33,10 @@ struct GraphQLResponse<T: Decodable>: Decodable {
 // MARK: - Errors
 
 enum GraphQLClientError: LocalizedError {
+    /// No token is stored on this device.
     case noToken
+    /// Hardcover rejected the token (HTTP 401). It may have expired or been revoked.
+    case unauthorized
     case httpError(statusCode: Int)
     case graphQLErrors([String])
     case noData
@@ -44,6 +47,8 @@ enum GraphQLClientError: LocalizedError {
         switch self {
         case .noToken:
             return "No authentication token found. Please sign in."
+        case .unauthorized:
+            return "Hardcover rejected your sign-in. Sign in again to resume syncing."
         case .httpError(let code):
             return "Server returned HTTP \(code)"
         case .graphQLErrors(let messages):
@@ -138,7 +143,7 @@ final class GraphQLClient: GraphQLClientProtocol, @unchecked Sendable {
             case 200...299:
                 break
             case 401:
-                throw GraphQLClientError.noToken
+                throw GraphQLClientError.unauthorized
             case 429:
                 throw GraphQLClientError.rateLimited
             default:

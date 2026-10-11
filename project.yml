@@ -23,6 +23,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.campanale.dustjacket
+        INFOPLIST_FILE: Dustjacket/Info.plist
         INFOPLIST_KEY_UILaunchScreen_Generation: true
         INFOPLIST_KEY_NSCameraUsageDescription: "Dustjacket uses your camera to scan book barcodes"
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: true

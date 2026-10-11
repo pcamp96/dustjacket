@@ -17,34 +17,49 @@ struct SyncStatusSection: View {
                     .foregroundStyle(syncManager.failedCount == 0 ? Color.secondary : Color.red)
             }
 
+            if syncManager.isPausedForAuthorization {
+                Label {
+                    Text("Hardcover rejected your sign-in, so syncing is paused. Sign out and sign in again to resume. Your changes are kept.")
+                        .font(.caption)
+                } icon: {
+                    Image(systemName: "lock.trianglebadge.exclamationmark")
+                }
+                .foregroundStyle(.red)
+            }
+
             ForEach(syncManager.failedMutations) { failed in
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(failed.summary)
-                        .font(.subheadline.bold())
-                    if let message = failed.lastError {
-                        Text(message)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                    // Only the text is combined. The buttons below stay separate elements for VoiceOver.
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(failed.summary)
+                            .font(.subheadline.bold())
+                        if let message = failed.lastError {
+                            Text(message)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
+                    .accessibilityElement(children: .combine)
                     HStack {
                         Button("Retry") {
                             Task { await syncManager.retryFailed(id: failed.id) }
                         }
                         .buttonStyle(.bordered)
+                        .accessibilityLabel("Retry \(failed.summary)")
                         Button("Discard", role: .destructive) {
                             syncManager.discardFailed(id: failed.id)
                         }
                         .buttonStyle(.bordered)
+                        .accessibilityLabel("Discard \(failed.summary)")
                     }
                     .font(.caption)
                 }
-                .accessibilityElement(children: .combine)
             }
         } header: {
             Text("Sync")
         } footer: {
             if syncManager.failedCount > 0 {
-                Text("Failed changes were not saved to Hardcover. Retry them, or discard them to drop the change.")
+                Text("Failed changes were not saved to Hardcover. Retry them, or discard them to drop the change. Check your library before retrying a change marked as outcome unknown.")
             } else {
                 Text("Changes you make offline are sent when you are back online.")
             }

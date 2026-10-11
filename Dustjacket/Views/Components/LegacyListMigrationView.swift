@@ -15,7 +15,18 @@ struct LegacyListMigrationView: View {
                     .foregroundStyle(.secondary)
             }
 
-            if migration.legacyLists.isEmpty && migration.phase != .loading {
+            if let detectionError = migration.detectionError {
+                Section {
+                    Text(detectionError)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                    Button("Try Again") {
+                        Task { await migration.detectLegacyLists() }
+                    }
+                }
+            }
+
+            if migration.legacyLists.isEmpty && migration.phase != .loading && migration.detectionError == nil {
                 Section {
                     ContentUnavailableView(
                         "No Old Lists Found",
@@ -97,7 +108,7 @@ struct LegacyListMigrationView: View {
                 Text("Applying changes adds to your Hardcover library. It does not remove anything.")
             }
 
-            if migration.phase == .finished && !migration.legacyLists.isEmpty {
+            if migration.canDeleteLegacyLists {
                 Section {
                     Button("Delete old [DJ] lists", role: .destructive) {
                         showDeleteConfirmation = true

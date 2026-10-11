@@ -2,6 +2,13 @@ import SwiftUI
 
 /// The book screen. Library state comes from `LibraryManager`, and server-side details (review, journal,
 /// reads, notes, synopsis) come from `BookDetailModel`, which loads before any editor opens.
+/// A copy the user asked to remove, waiting for confirmation.
+private struct PendingCopyRemoval: Identifiable {
+    let entry: EditionListEntry
+    let kind: EditionListKind
+    var id: String { "\(kind.rawValue)-\(entry.bookId)-\(entry.editionId)" }
+}
+
 struct BookDetailView: View {
     @ObservedObject private var libraryManager = LibraryManager.shared
     /// The book as the screen was opened. Library state takes precedence once the book is in the library.
@@ -18,6 +25,7 @@ struct BookDetailView: View {
     @State private var showOwnedPicker = false
     @State private var showWantedPicker = false
     @State private var confirmRemove = false
+    @State private var copyPendingRemoval: PendingCopyRemoval?
 
     @State private var alertTitle = "Something Went Wrong"
     @State private var alertMessage: String?
@@ -217,6 +225,13 @@ struct BookDetailView: View {
                         .multilineTextAlignment(.center)
                 }
 
+                if let rating = communityRatingText {
+                    Label(rating, systemImage: "star.fill")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .accessibilityLabel(communityRatingAccessibilityText ?? rating)
+                }
+
                 if let seriesName = book.seriesName {
                     NavigationLink {
                         SeriesDetailView(name: seriesName, seriesId: book.seriesID)
@@ -236,6 +251,21 @@ struct BookDetailView: View {
             .padding(.vertical, 8)
             .listRowBackground(Color.clear)
         }
+    }
+
+    /// "4.2 average · 1,234 ratings" from Hardcover's community rating, or nil when nobody has rated it.
+    private var communityRatingText: String? {
+        guard let rating = model.communityRating, rating > 0 else { return nil }
+        let average = rating.formatted(.number.precision(.fractionLength(1)))
+        guard let count = model.ratingsCount, count > 0 else { return "\(average) average" }
+        return "\(average) average · \(count.formatted()) \(count == 1 ? "rating" : "ratings")"
+    }
+
+    private var communityRatingAccessibilityText: String? {
+        guard let rating = model.communityRating, rating > 0 else { return nil }
+        let average = rating.formatted(.number.precision(.fractionLength(1)))
+        guard let count = model.ratingsCount, count > 0 else { return "Average rating \(average) out of 5" }
+        return "Average rating \(average) out of 5, from \(count.formatted()) \(count == 1 ? "rating" : "ratings")"
     }
 
     private func seriesLabel(name: String) -> String {
@@ -371,7 +401,7 @@ struct BookDetailView: View {
                 copyRow(entry, label: "Owned", tint: .green)
                     .swipeActions(edge: .trailing) {
                         Button(role: .destructive) {
-                            libraryManager.setEditionOwned(entry, owned: false)
+                            copyPendingRemoval = PendingCopyRemoval(entry: entry, kind: .owned)
                         } label: {
                             Label("Remove", systemImage: "minus.circle")
                         }
@@ -382,7 +412,7 @@ struct BookDetailView: View {
                 copyRow(entry, label: "Wanted", tint: .pink)
                     .swipeActions(edge: .trailing) {
                         Button(role: .destructive) {
-                            libraryManager.setEditionWanted(entry, wanted: false)
+                            copyPendingRemoval = PendingCopyRemoval(entry: entry, kind: .wish)
                         } label: {
                             Label("Remove", systemImage: "minus.circle")
                         }
@@ -406,6 +436,33 @@ struct BookDetailView: View {
             Text("Your Copies")
         } footer: {
             Text("Owned and wanted editions are saved to your Hardcover lists, so they follow your account.")
+        }
+        // Removing a copy edits the user's Hardcover list, so it needs an explicit confirmation.
+        .confirmationDialog(
+            "Remove this copy?",
+            isPresented: Binding(
+                get: { copyPendingRemoval != nil },
+                set: { if !$0 { copyPendingRemoval = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: copyPendingRemoval
+        ) { removal in
+            Button("Remove", role: .destructive) {
+                switch removal.kind {
+                case .owned:
+                    libraryManager.setEditionOwned(removal.entry, owned: false)
+                case .wish:
+                    libraryManager.setEditionWanted(removal.entry, wanted: false)
+                }
+                copyPendingRemoval = nil
+            }
+            Button("Cancel", role: .cancel) {
+                copyPendingRemoval = nil
+            }
+        } message: { removal in
+            Text(removal.kind == .owned
+                ? "This removes the edition from your Owned list on Hardcover."
+                : "This removes the edition from your wishlist on Hardcover.")
         }
     }
 

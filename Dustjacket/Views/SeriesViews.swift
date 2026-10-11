@@ -3,9 +3,10 @@ import SwiftUI
 /// Every series in the library, with how many volumes are owned and read.
 struct SeriesListView: View {
     @ObservedObject private var libraryManager = LibraryManager.shared
+    /// Grouped once, and again only when the library changes. Not rebuilt on every render.
+    @State private var groups: [SeriesGroup] = []
 
     var body: some View {
-        let groups = LibraryQueryEngine.seriesGroups(allBooks)
         Group {
             if groups.isEmpty {
                 ContentUnavailableView(
@@ -32,10 +33,13 @@ struct SeriesListView: View {
         }
         .navigationTitle("Series")
         .navigationBarTitleDisplayMode(.inline)
+        .onAppear(perform: regroup)
+        .onChange(of: libraryManager.books) { regroup() }
+        .onChange(of: libraryManager.listOnlyBooks) { regroup() }
     }
 
-    private var allBooks: [Book] {
-        libraryManager.books + Array(libraryManager.listOnlyBooks.values)
+    private func regroup() {
+        groups = LibraryQueryEngine.seriesGroups(libraryManager.books + Array(libraryManager.listOnlyBooks.values))
     }
 
     private func summary(for group: SeriesGroup) -> String {
@@ -87,7 +91,6 @@ struct SeriesDetailView: View {
         }
         .navigationTitle(name)
         .navigationBarTitleDisplayMode(.inline)
-        .navigationDestination(for: Book.self) { BookDetailView(book: $0) }
         .task(id: seriesId) {
             await loadCatalogue()
         }

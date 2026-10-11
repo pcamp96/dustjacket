@@ -56,17 +56,29 @@ enum HardcoverJSONValue: Codable, Sendable, Equatable {
 enum ReviewSlate {
     /// Builds a slate as a JSON-compatible value, ready to pass as a GraphQL variable.
     static func document(from text: String) -> [[String: Any]] {
-        let normalized = text
+        lines(of: text).map { line in
+            [
+                "type": "paragraph",
+                "children": [["text": line]]
+            ] as [String: Any]
+        }
+    }
+
+    /// The same slate as a decoded value, so a saved review can be shown before the server confirms it.
+    static func jsonValue(from text: String) -> HardcoverJSONValue {
+        .array(lines(of: text).map { line in
+            .object([
+                "type": .string("paragraph"),
+                "children": .array([.object(["text": .string(line)])])
+            ])
+        })
+    }
+
+    private static func lines(of text: String) -> [String] {
+        text
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
-        return normalized
             .components(separatedBy: "\n")
-            .map { line in
-                [
-                    "type": "paragraph",
-                    "children": [["text": line]]
-                ] as [String: Any]
-            }
     }
 
     /// Extracts plain text from a slate, one line per paragraph. Returns nil when the slate is empty.
@@ -77,12 +89,19 @@ enum ReviewSlate {
         return text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : text
     }
 
-    /// Returns the review text to show in an editor: the raw review when present, otherwise the slate text.
+    /// Returns the review text to show in an editor.
+    ///
+    /// The app saves reviews as `review_slate` (`review_raw` is not writable), so a slate that is present is
+    /// authoritative, even when it is empty (a cleared review). `review_raw` is only a fallback for accounts
+    /// with no slate, so a stale raw value can never hide a newer edit.
     static func reviewText(raw: String?, slate: HardcoverJSONValue?) -> String? {
+        if let slate, case .array = slate {
+            return plainText(from: slate) ?? ""
+        }
         if let raw, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return raw
         }
-        return plainText(from: slate)
+        return nil
     }
 
     private static func collectText(from value: HardcoverJSONValue) -> String {

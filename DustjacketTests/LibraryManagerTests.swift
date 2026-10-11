@@ -56,12 +56,9 @@ final class LibraryManagerTests: XCTestCase {
         XCTAssertTrue(manager.filteredBooks(ownership: .owned, format: .audiobook).isEmpty)
     }
 
-    func testWishlistRowsComeFromTheNamedList() async throws {
+    func testWishlistRowsComeFromTheWishlistFetch() async throws {
         let (manager, service, _) = try configured()
-        service.userListsResults = [[
-            makeList(id: 9, name: "Something Else", listBooks: [makeListRow(id: 5, bookId: 3, editionId: 30)]),
-            makeList(id: 10, name: HardcoverService.wishlistName, listBooks: [makeListRow(id: 6, bookId: 2, editionId: 20)])
-        ]]
+        service.wishlistEntriesResult = [makeListRow(id: 6, bookId: 2, editionId: 20)]
 
         await manager.refreshAll()
 
@@ -146,12 +143,10 @@ final class LibraryManagerTests: XCTestCase {
 
         manager.setEditionOwned(EditionListEntry(bookId: 8, editionId: 80, format: .paperback), owned: true)
         manager.setEditionOwned(EditionListEntry(bookId: 8, editionId: 80, format: .paperback), owned: true)
-        // The server has the new row once the add has run, so the reload that follows keeps it.
-        service.ownedListEntriesResult = [makeListRow(id: 321, bookId: 8, editionId: 80)]
+        // The server does not have the edition yet, so the queue must add it (edition_owned) exactly once.
         await MutationQueue.shared.processQueue()
 
         XCTAssertEqual(service.markEditionOwnedCalls, [80])
-        XCTAssertEqual(manager.listBookId(kind: .owned, bookId: 8, editionId: 80), 321)
     }
 
     func testWishlistAddIsQueuedAndCancelledOnUndo() async throws {

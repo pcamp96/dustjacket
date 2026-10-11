@@ -25,6 +25,7 @@ struct CurrentlyReadingView: View {
             EmptyReadingView()
         } else if family == .systemSmall, let book = snapshot.featured {
             SmallReadingView(book: book)
+                .widgetURL(DustjacketDeepLink.bookURL(id: book.id))
         } else {
             MediumReadingView(books: Array(snapshot.currentlyReading.prefix(3)))
         }
@@ -58,11 +59,15 @@ private struct MediumReadingView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(books) { book in
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(book.title)
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
-                    ProgressRow(fraction: book.progressFraction, label: book.progressLabel)
+                // Each row opens its own book.
+                Link(destination: DustjacketDeepLink.bookURL(id: book.id)) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(book.title)
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                        ProgressRow(fraction: book.progressFraction, label: book.progressLabel)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
             Spacer(minLength: 0)

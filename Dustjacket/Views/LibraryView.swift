@@ -48,15 +48,15 @@ struct LibraryView: View {
         switch scope {
         case .owned: return libraryManager.filteredBooks(ownership: .owned, format: format)
         case .wishlist: return libraryManager.filteredBooks(ownership: .want, format: format)
-        case .all: return libraryManager.books
+        case .all: return libraryManager.allBooks(format: format)
         }
     }
 
     private var query: LibraryQuery {
         LibraryQuery(
             searchText: searchText,
-            // Owned and wishlist segments already apply the format per edition.
-            format: scope == .all ? format : nil,
+            // Every segment applies the format upstream, per edition, so the query does not repeat it.
+            format: nil,
             status: status,
             series: series,
             sort: sort
@@ -224,24 +224,33 @@ struct LibraryView: View {
                 Label("Start Reading", systemImage: "book")
             }
             .tint(.orange)
+
+            Button {
+                apply { BookActions.setStatus(book, to: .read) }
+            } label: {
+                Label("Mark as Read", systemImage: "checkmark")
+            }
+            .tint(.blue)
         }
         .swipeActions(edge: .trailing) {
+            let owned = BookActions.isOwnedEdition(of: book)
             Button {
                 toggleOwned(book)
             } label: {
                 Label(
-                    BookActions.isOwnedEdition(of: book) ? "Not Owned" : "Owned",
-                    systemImage: BookActions.isOwnedEdition(of: book) ? "minus.circle" : "checkmark.circle"
+                    owned ? "Remove Owned" : "Mark Owned",
+                    systemImage: owned ? "minus.circle" : "checkmark.circle"
                 )
             }
             .tint(.green)
 
+            let wanted = BookActions.isWantedEdition(of: book)
             Button {
                 toggleWanted(book)
             } label: {
                 Label(
-                    BookActions.isWantedEdition(of: book) ? "Remove Wish" : "Wishlist",
-                    systemImage: "heart"
+                    wanted ? "Remove from Wishlist" : "Add to Wishlist",
+                    systemImage: wanted ? "heart.slash" : "heart"
                 )
             }
             .tint(.pink)

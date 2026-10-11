@@ -89,10 +89,7 @@ final class LibraryManager: ObservableObject {
         do {
             let userBooks = try await service.fetchAllUserBooks(pageSize: HardcoverPagination.defaultPageSize)
             let ownedRows = try await service.fetchOwnedListEntries()
-            let lists = try await service.getUserLists()
-            let wishRows = lists
-                .first { $0.name == HardcoverService.wishlistName }?
-                .list_books ?? []
+            let wishRows = try await service.fetchWishlistEntries()
 
             applyServerState(
                 userBooks: userBooks,
@@ -117,9 +114,30 @@ final class LibraryManager: ObservableObject {
         wishRows: [HardcoverListBook]
     ) {
         // Library: server rows first, then queued adds that the server does not have yet.
-        let serverBooks = userBooks.map { Book(from: $0) }
+        // Queued status, rating and progress edits are not on the server yet. Keep the local values for them
+        // so a refresh does not briefly revert what the user just changed.
+        let queue = MutationQueue.shared
+        let localById = Dictionary(books.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let pendingStatus = queue.pendingBookIds(ofTypes: ["insert_user_book", "update_user_book"])
+        let pendingReads = queue.pendingBookIds(ofTypes: ["insert_user_book_read", "update_user_book_read"])
+        let serverBooks = userBooks.map { server -> Book in
+            guard let local = localById[server.id] else { return Book(from: server) }
+            var merged = Book(from: server)
+            if pendingStatus.contains(server.id) {
+                merged = merged.with(statusId: .some(local.statusId), rating: .some(local.rating))
+            }
+            if pendingReads.contains(server.id) {
+                merged = merged.with(
+                    currentProgress: .some(local.currentProgress),
+                    progressPercent: .some(local.progressPercent),
+                    progressSeconds: .some(local.progressSeconds),
+                    openReadId: .some(local.openReadId)
+                )
+            }
+            return merged
+        }
         let serverIds = Set(serverBooks.map(\.id))
-        let queuedAdds = MutationQueue.shared.pendingUserBookIds()
+        let queuedAdds = queue.pendingUserBookIds()
         let localOnly = books.filter { !serverIds.contains($0.id) && queuedAdds.contains($0.id) }
         books = serverBooks + localOnly
 
@@ -211,7 +229,7 @@ final class LibraryManager: ObservableObject {
     }
 
     func currentlyReading() -> [Book] {
-        books.filter { $0.statusId == 2 }
+        books.filter { $0.statusId == ReadLifecyclePlanner.currentlyReadingStatusId }
             .sorted { ($0.lastReadAt ?? "") > ($1.lastReadAt ?? "") }
     }
 
@@ -295,6 +313,21 @@ final class LibraryManager: ObservableObject {
             .filter { book(withID: $0.id) == nil }
             .sorted { $0.title < $1.title }
         return (books + listOnly).filter { matchingIds.contains($0.id) }
+    }
+
+    /// Every book, including books that exist only through an owned or wishlisted edition.
+    /// With a format, a book matches when its selected edition or any owned or wished edition has that format.
+    func allBooks(format: BookFormat?) -> [Book] {
+        let listOnly = listOnlyBooks.values
+            .filter { book(withID: $0.id) == nil }
+            .sorted { $0.title < $1.title }
+        let all = books + listOnly
+        guard let format else { return all }
+        return all.filter { book in
+            book.format == format
+                || ownedEditions(for: book.id).contains { $0.format == format }
+                || wishedEditions(for: book.id).contains { $0.format == format }
+        }
     }
 
     // MARK: - Ownership and wishlist changes
@@ -415,6 +448,12 @@ final class LibraryManager: ObservableObject {
         optimisticallyOpenedReads.remove(bookId)
         guard isOpen else { return }
         setBook(bookId) { $0 = $0.with(openReadId: .some(readId)) }
+    }
+
+    /// Called after a read is deleted on the server. Clears the open-read id when it was the deleted read.
+    func applyReadDeleted(bookId: Int, readId: Int) {
+        guard openReadId(for: bookId) == readId else { return }
+        applyOpenReadClosed(bookId: bookId)
     }
 
     /// Clears the open read after it is finished on the server.

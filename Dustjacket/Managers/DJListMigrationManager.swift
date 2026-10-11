@@ -33,8 +33,18 @@ final class DJListMigrationManager: ObservableObject {
     @Published private(set) var total = 0
     @Published private(set) var failures: [Failure] = []
     @Published private(set) var cleanupFailures: [Failure] = []
+    /// Set when the `[DJ]` lists could not be read. Their absence is not proof that there are none.
+    @Published private(set) var detectionError: String?
+    /// True only after a run with no failures, or a preview that found nothing left to migrate.
+    /// Deleting old lists requires it, so a partial migration never loses the only copy of its data.
+    @Published private(set) var verified = false
 
     private init() {}
+
+    /// The delete action is offered only when the migration finished cleanly in this session.
+    var canDeleteLegacyLists: Bool {
+        phase == .finished && verified && failures.isEmpty && !legacyLists.isEmpty
+    }
 
     private var service: HardcoverServiceProtocol? {
         LibraryManager.shared.hardcoverService
@@ -46,6 +56,7 @@ final class DJListMigrationManager: ObservableObject {
     @discardableResult
     func detectLegacyLists() async -> [LegacyDJSource] {
         guard let service else { return [] }
+        detectionError = nil
         do {
             let lists = try await service.getUserLists()
             let sources: [LegacyDJSource] = lists.compactMap { list in
@@ -63,7 +74,9 @@ final class DJListMigrationManager: ObservableObject {
             legacyLists = sources
             return sources
         } catch {
+            // Keep the failure visible. A failed read must never look like "no [DJ] lists".
             legacyLists = []
+            detectionError = "Couldn't read your lists from Hardcover. \(error.localizedDescription)"
             return []
         }
     }
@@ -73,9 +86,14 @@ final class DJListMigrationManager: ObservableObject {
         guard let service else { return }
         phase = .loading
         failures = []
+        verified = false
         plan = DJListMigrationPlan()
 
         let sources = await detectLegacyLists()
+        if let detectionError {
+            phase = .failed(detectionError)
+            return
+        }
         guard !sources.isEmpty else {
             phase = .finished
             return
@@ -118,7 +136,9 @@ final class DJListMigrationManager: ObservableObject {
                 owned: library.ownedEditionKeys(),
                 wanted: library.wishedEditionKeys()
             )
-            phase = .ready
+            // Nothing left to migrate, so the old lists hold nothing that is missing from Hardcover.
+            verified = plan.isEmpty
+            phase = plan.isEmpty ? .finished : .ready
         } catch {
             phase = .failed(error.localizedDescription)
         }
@@ -135,14 +155,24 @@ final class DJListMigrationManager: ObservableObject {
         completed = 0
         total = plan.actions.count
         failures = []
+        verified = false
+
+        // edition_owned is a toggle. Read the server's Owned list once, then skip anything already there.
+        var ownedOnServer: Set<Int>
+        do {
+            ownedOnServer = Set(try await service.fetchOwnedListEntries().compactMap(\.edition_id))
+        } catch {
+            phase = .failed("Couldn't read your Owned list from Hardcover. Nothing was changed. \(error.localizedDescription)")
+            return
+        }
 
         for action in plan.actions {
             do {
                 switch action {
                 case .markOwned(let key, _):
-                    // edition_owned can act as a toggle, so skip anything already owned.
-                    if !library.isEditionOwned(bookId: key.bookId, editionId: key.editionId) {
+                    if !ownedOnServer.contains(key.editionId) {
                         _ = try await service.markEditionOwned(editionId: key.editionId)
+                        ownedOnServer.insert(key.editionId)
                     }
 
                 case .addToWishlist(let key, _):
@@ -163,6 +193,7 @@ final class DJListMigrationManager: ObservableObject {
         }
 
         await library.refreshAll()
+        verified = failures.isEmpty
         phase = .finished
     }
 
@@ -171,7 +202,7 @@ final class DJListMigrationManager: ObservableObject {
     /// Deletes the `[DJ]` lists. Does nothing unless `confirmed` is true, and only after a migration has finished.
     /// Call this only from a destructive confirmation in the UI.
     func deleteLegacyLists(confirmed: Bool) async {
-        guard confirmed, phase == .finished, let service else { return }
+        guard confirmed, canDeleteLegacyLists, let service else { return }
         cleanupFailures = []
         for source in legacyLists {
             do {
@@ -190,6 +221,8 @@ final class DJListMigrationManager: ObservableObject {
         total = 0
         failures = []
         cleanupFailures = []
+        detectionError = nil
+        verified = false
     }
 
     private static func describe(_ action: MigrationAction) -> String {

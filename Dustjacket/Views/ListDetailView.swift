@@ -63,7 +63,6 @@ struct ListDetailView: View {
         }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
-        .navigationDestination(for: Book.self) { BookDetailView(book: $0) }
         .task { await load() }
         .refreshable { await load() }
     }

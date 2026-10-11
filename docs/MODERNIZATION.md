@@ -258,7 +258,7 @@ Stage 3a notes:
 - The one-time `[DJ]` prompt appears once per account (keyed by user id) when old lists are found. The migration screen now lives under You > Migrate [DJ] Lists. Deleting old lists still needs the migration to finish and a destructive confirmation.
 - "Date Added" sorting uses the user_book id, since Hardcover creates ids in order. This is an approximation.
 - Series "missing volumes" come from `book_series` filtered by `series_id`. This needs a live check. The series catalogue is loaded from the server, and the view falls back to library volumes offline.
-- Cover images use `AsyncImage` with a 50 MB memory and 200 MB disk `URLCache` set in `DustjacketApp`. No third-party package.
+- Cover images use `AsyncImage` with a 50 MB memory and 200 MB disk `URLCache` set in `Dustjacket/Services/AppEnvironment.swift` (not `DustjacketApp`). No third-party package.
 - Tests added: `LibraryQueryTests` (search, filters, sorts, status and series grouping) and `TokenInputTests`. Full suite: 92 tests, 0 failures.
 - Not verified: visual layout on device or simulator, VoiceOver and Dynamic Type passes, and the live API.
 
@@ -278,7 +278,7 @@ Stage 3b notes:
 Stage 3b deferred (not done, and why):
 - You tab (profile header, Charts stats, goals, browsable lists, activity, and a settings page with the sync status list) is not started in this stage. Settings still shows the migration entry and the failed-writes list as before.
 - Explore is not relocated or fixed. It still uses the old `getUserLists` popular query, and its lists are not yet tappable into a detail view. It is not in Search's empty state either.
-- Rating summary (Hardcover's community rating) is not shown. The header shows the title, author and series only.
+- Rating summary (Hardcover's community rating) is not shown. The header shows the title, author and series only. Resolved in Stage 5a.
 - Private notes and visibility are saved directly, not queued. A failure shows an alert, not the failed-writes list.
 - Past reads can be edited and deleted, but not added.
 - Audiobook copies added from the edition picker show no length until the owned list reloads, because `Edition` has no `audio_seconds`.
@@ -313,15 +313,51 @@ Stage 4 notes:
 
 Stage 4 deferred (not done, and why):
 - Live Activity is deferred. It needs ActivityKit update plumbing and extra signing and entitlement checks, for little value over the Lock Screen widget.
-- Widget covers and widget deep links are not done. Covers need an image cache in the App Group. Deep links need a custom URL scheme in Info.plist, and the generated Info.plist cannot set one.
+- Widget covers are not done. Covers need an image cache in the App Group. Widget deep links were added in Stage 5a (`dustjacket://book/<id>`, see the Stage 5a notes).
 - Not verified: App Group data in widgets on a signed build, widget rendering, Siri and Shortcuts phrases, and Spotlight results. Verify on device with the developer team (see "Needs the user").
 
 ### Stage 5: Review and hardening
-- [ ] Independent review findings fixed
-- [ ] README updated
-- [ ] Final build + full test pass
+- [x] Independent review findings fixed (Stage 5a)
+- [x] README updated
+- [x] Final build + full test pass (iPhone 17 simulator, 123 tests, 0 failures)
+
+Stage 5a notes (independent review, 2026-10-10):
+- Every finding was checked against the code first. None were judged wrong, so none are skipped. Each fix is noted below by area.
+- Writes (critical): failures are classified as `transient`, `ambiguous`, `permanent` or `unauthorized` (`MutationQueue.classify(_:mutationType:)`). A timeout or 5xx on a non-idempotent write is `ambiguous`: it is marked failed with "Outcome unknown" and never retried automatically. Rate limits and pre-connection failures stay `transient`. Idempotent writes (`update_user_book`, `update_user_book_read`, `update_user_book_review`, `delete_user_book`, `delete_list_book`) keep retrying. A `processing` row found at launch is replayed only if idempotent, otherwise it is marked failed.
+- Server checks before a non-idempotent write: `mark_edition_owned` reads the Owned list first (`serverOwnedListBookId`) and never toggles an owned edition. `insert_wish_edition` checks the wishlist (`serverWishlistRowId`). `insert_user_book` adopts an existing entry (fetched by `fetchUserBookDetail`) and applies the status as an update, which covers the "already exists" case without matching error text. `insert_user_book_read` reuses an open read on the server instead of opening a second one. The migration reads the Owned list once per run before marking editions.
+- Rejected token: HTTP 401 and a missing token map to `GraphQLClientError.unauthorized` (`.unauthorized` classification). The queue pauses, keeps the rows pending, and Sync shows a "sign in again" message (`SyncManager.isPausedForAuthorization`).
+- Migration (critical, major): `DJListMigrationManager.deleteLegacyLists` requires `canDeleteLegacyLists`, which needs a finished run with no failures (or a preview with nothing left to do) and at least one legacy list. A failed list read surfaces as `detectionError` and no longer looks like "no lists". The view offers Try Again.
+- Reading lifecycle: `ReadLifecyclePlanner.finish` returns no change when the book is already Read with no open read, so repeated "Read" taps add no finished read. Tests cover this.
+- Open read: the library query selects the open read directly (`open_reads: user_book_reads(where: { finished_at: { _is_null: true } }, limit: 1)`). `Book(from:)` uses it, so an older open read is still found when a newer read is finished.
+- Reviews: `ReviewSlate.reviewText` prefers a present `review_slate` (including an empty one, so a cleared review stays cleared) and falls back to `review_raw` only when there is no slate. The optimistic local write sets `review_slate`. A review still queued offline is shown again after a detail reload.
+- Library reloads keep queued status, rating, progress and open-read edits (`applyServerState` overlay).
+- Wishlist: fetched with paging (`fetchWishlistEntries`) rather than through `getUserLists`, and matched only by the private list (`privacy_setting_id = 3`) in `findOrCreateWishlistListId`.
+- Sign-out also clears pending scan imports (`PendingEditionImportRecord`) and recent searches.
+- Migration prompt: keyed by the resolved account id (`.task(id:)`), never `0`. The prompt is recorded for the account that was shown.
+- Library: the All segment includes list-only books and applies the format per edition (`LibraryManager.allBooks(format:)`). Swipe labels state the action ("Mark Owned", "Remove Owned", "Add to Wishlist", "Remove from Wishlist"). The leading swipe adds "Mark as Read".
+- Navigation: `GoalsView` no longer wraps itself in a `NavigationStack`. Each stack root registers `Book` once (Home, Library, Search, You and the book sheet). Pushed views (Series, List detail) no longer register it.
+- Sheets: the book sheet shows "Book Not in Your Library" with Done when the book is missing, so it is never blank.
+- Read history: after a delete, the open-read id is cleared at once (`applyReadDeleted`), and the library reloads after each edit or delete.
+- Copies: removing an owned or wanted copy asks for confirmation first (it changes the Hardcover list).
+- Rating summary: `books.rating` and `books.ratings_count` (schema-verified) are fetched with the synopsis (`getBookSynopsis`) and shown in the detail header with VoiceOver text.
+- Accessibility: the sync failure rows keep Retry and Discard as separate VoiceOver elements.
+- Half-star tap targets are 44 pt. Scanner overlays use `.glassEffect` in place of material backgrounds. Verify both on a device.
+- Widgets: the widget snapshot is encoded and written on a serial background queue, and timelines reload on the main actor. Lock Screen gauge and progress use `.widgetAccentable()`. Deep links: `dustjacket://book/<id>` (`Shared/DeepLink.swift`), with URL types in `Dustjacket/Info.plist`. The app opens the book in `ContentView.onOpenURL`. Rows in the Home Screen widget are links, and the small widget uses `widgetURL`.
+- Smaller fixes: `currentlyReading()` uses `ReadLifecyclePlanner.currentlyReadingStatusId`. `SeriesListView` groups in state, not in `body`. The `LibraryView` All segment also gets the per-edition format.
+- Docs: README rewritten for the native ownership model, iOS 26, the migration, widgets, Shortcuts and Spotlight. The stale screenshots section was removed because it showed the old 8-list UI. Stage 3a's cache note was corrected.
+
+Stage 5a deferred (not done, and why):
+- Review text on the server: the field Hardcover shows after a slate save is not verified on a live account (no live calls allowed for agents). The code prefers the slate, so it works either way.
+- Read history edits and deletes still go straight to Hardcover, not through the queue. The local state is now updated at once, so the queue cannot target a deleted read. A failure is shown in an alert. Moving them into the queue is deferred.
+- Private notes are saved directly, as before.
+- `LibraryView` and `BookDetailView` still filter in `body`. At typical library sizes the cost is linear and small. Moving it into a model should follow an Instruments trace on a device (swiftui-performance-audit), not a guess.
+- `WidgetSnapshot` writes are still whole-file. The file is small, so this is acceptable.
+- Scanner overlays, the widget link appearance and the half-star targets need a physical-device check. Accessibility and Dynamic Type passes are still open (Stage 3 item).
+- The URL type is confirmed in the built app's Info.plist (merged with the generated keys). It has not been opened from a widget on a signed device.
 
 ## Needs the user (cannot be verified by agents)
 - Physical-device scanner check, and a live API smoke test with a real token. `edition_owned` toggle behaviour in particular.
+- Live check of `books.rating` and `books.ratings_count` in the detail header, and of `user_book_reads(where: finished_at is null)` for the open read.
+- Widget deep links and the Lock Screen accent on a signed build (App Group and URL types).
 - Run the migration on the real account, then decide whether to delete the old `[DJ]` lists.
 - App Group and widget signing in the developer account.

@@ -8,6 +8,9 @@ import Observation
 final class BookDetailModel {
     private(set) var userBook: HardcoverUserBook?
     private(set) var synopsis: String?
+    /// Hardcover's community average (out of 5) and the number of ratings behind it.
+    private(set) var communityRating: Double?
+    private(set) var ratingsCount: Int?
     private(set) var hasLoaded = false
     private(set) var isLoading = false
     private(set) var loadError: String?
@@ -65,12 +68,21 @@ final class BookDetailModel {
 
         do {
             async let detail = service.fetchUserBookDetail(bookId: bookId)
-            async let text = service.getBookDescription(bookId: bookId)
+            async let extras = service.getBookSynopsis(bookId: bookId)
             let fetchedDetail = try await detail
             userBook = fetchedDetail
             loadError = nil
-            // The synopsis is secondary. If it fails, the rest of the screen still works.
-            synopsis = (try? await text) ?? synopsis
+            // The synopsis and rating are secondary. If they fail, the rest of the screen still works.
+            if let fetched = try? await extras {
+                synopsis = fetched.text
+                communityRating = fetched.rating
+                ratingsCount = fetched.ratingsCount
+            }
+            // A review saved offline has not reached the server yet. Keep showing it rather than the old text.
+            if let queued = MutationQueue.shared.latestPendingPayload(type: "update_user_book_review", bookId: bookId),
+               let text = queued.reviewText {
+                applyReview(text: text, hasSpoilers: queued.hasSpoilers ?? false)
+            }
         } catch {
             loadError = "Couldn't load your details for this book. Pull to retry."
         }
@@ -83,10 +95,9 @@ final class BookDetailModel {
         pendingJournal = []
     }
 
-    /// Reflects a queued review save straight away.
+    /// Reflects a queued review save straight away. Writes the slate, the field the app saves to.
     func applyReview(text: String, hasSpoilers: Bool) {
-        userBook?.review_raw = text
-        userBook?.review_slate = nil
+        userBook?.review_slate = ReviewSlate.jsonValue(from: text)
         userBook?.review_has_spoilers = hasSpoilers
     }
 

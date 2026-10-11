@@ -12,6 +12,8 @@ final class SyncManager: ObservableObject {
     @Published var pendingCount = 0
     @Published var failedCount = 0
     @Published private(set) var failedMutations: [FailedMutation] = []
+    /// True when Hardcover rejected the token. Writes stay queued until the user signs in again.
+    @Published private(set) var isPausedForAuthorization = false
 
     private var networkMonitor = NetworkMonitor.shared
     private var cancellables = Set<AnyCancellable>()
@@ -40,6 +42,7 @@ final class SyncManager: ObservableObject {
         pendingCount = 0
         failedCount = 0
         failedMutations = []
+        isPausedForAuthorization = false
     }
 
     func drainQueue() async {
@@ -163,6 +166,7 @@ final class SyncManager: ObservableObject {
         failedMutations = MutationQueue.shared.failedMutations()
         failedCount = failedMutations.count
         hasPendingMutations = pendingCount > 0
+        isPausedForAuthorization = MutationQueue.shared.isPausedForAuthorization
     }
 
     private func enqueue(_ type: String, _ payload: MutationPayload) {

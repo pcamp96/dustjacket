@@ -10,7 +10,7 @@ protocol HardcoverServiceProtocol: Sendable {
     func searchBooks(query: String, page: Int, perPage: Int) async throws -> [HardcoverSearchResult]
     func getBookDetails(bookId: Int) async throws -> Book
     /// The book's description (synopsis), or nil when Hardcover has none.
-    func getBookDescription(bookId: Int) async throws -> String?
+    func getBookSynopsis(bookId: Int) async throws -> BookSynopsis
     func getEditionByISBN(_ isbn: String) async throws -> [HardcoverEdition]
     func upsertBookByISBN(_ isbn: String) async throws -> ISBNImportSubmissionResult
     func getEditionsByBookId(_ bookId: Int) async throws -> [HardcoverEdition]
@@ -38,6 +38,7 @@ protocol HardcoverServiceProtocol: Sendable {
 
     // Ownership and wishlist
     func fetchOwnedListEntries() async throws -> [HardcoverListBook]
+    func fetchWishlistEntries() async throws -> [HardcoverListBook]
     func markEditionOwned(editionId: Int) async throws -> Int
     func removeBookFromList(listBookId: Int) async throws
     func findOrCreateWishlistListId() async throws -> Int
@@ -58,6 +59,29 @@ protocol HardcoverServiceProtocol: Sendable {
     func getUserGoals() async throws -> [HardcoverGoal]
     func insertGoal(metric: String, goal: Int, startDate: String, endDate: String, description: String) async throws -> Int
     func deleteGoal(id: Int) async throws
+}
+
+/// The synopsis and community rating shown on the book detail screen.
+struct BookSynopsis: Equatable, Sendable {
+    var text: String?
+    /// Hardcover's average rating, out of 5, or nil when nobody has rated the book.
+    var rating: Double?
+    var ratingsCount: Int?
+}
+
+// MARK: - Server checks before non-idempotent writes
+
+extension HardcoverServiceProtocol {
+    /// The Owned-list row for an edition on Hardcover, or nil. Reads the server, not local state,
+    /// because `edition_owned` can toggle and local state may be stale.
+    func serverOwnedListBookId(editionId: Int) async throws -> Int? {
+        try await fetchOwnedListEntries().first { $0.edition_id == editionId }?.id
+    }
+
+    /// The wishlist row for a specific edition on Hardcover, or nil.
+    func serverWishlistRowId(bookId: Int, editionId: Int) async throws -> Int? {
+        try await fetchWishlistEntries().first { $0.book_id == bookId && $0.edition_id == editionId }?.id
+    }
 }
 
 // MARK: - Shared selections
@@ -117,6 +141,15 @@ enum HardcoverSelections {
         started_at
         finished_at
     }
+    open_reads: user_book_reads(where: { finished_at: { _is_null: true } }, order_by: { id: desc }, limit: 1) {
+        id
+        edition_id
+        progress
+        progress_pages
+        progress_seconds
+        started_at
+        finished_at
+    }
     book { \(book) }
     """
 
@@ -124,6 +157,8 @@ enum HardcoverSelections {
     static let bookWithDescription = """
     \(book)
     description
+    rating
+    ratings_count
     """
 
     /// Fields for the book detail screen: review, journal, notes, ownership and every read.
@@ -532,7 +567,7 @@ final class HardcoverService: HardcoverServiceProtocol, @unchecked Sendable {
         let lookup = """
         query WishlistLookup($name: String!) {
             me {
-                lists(where: { name: { _eq: $name } }, order_by: { id: asc }, limit: 1) {
+                lists(where: { name: { _eq: $name }, privacy_setting_id: { _eq: 3 } }, order_by: { id: asc }, limit: 1) {
                     id
                     name
                 }
@@ -594,7 +629,7 @@ final class HardcoverService: HardcoverServiceProtocol, @unchecked Sendable {
 
     // MARK: - Private helpers
 
-    func getBookDescription(bookId: Int) async throws -> String? {
+    func getBookSynopsis(bookId: Int) async throws -> BookSynopsis {
         let query = """
         query BookDescription($bookId: Int!) {
             books(where: { id: { _eq: $bookId } }, limit: 1) {
@@ -608,10 +643,13 @@ final class HardcoverService: HardcoverServiceProtocol, @unchecked Sendable {
             responseKeyPath: "books",
             responseType: [HardcoverBook].self
         )
-        guard let text = books.first?.description?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else {
-            return nil
-        }
-        return text
+        let book = books.first
+        let text = book?.description?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return BookSynopsis(
+            text: (text?.isEmpty == false) ? text : nil,
+            rating: book?.rating,
+            ratingsCount: book?.ratings_count
+        )
     }
 
     private func getBookById(_ bookId: Int) async throws -> HardcoverBook {

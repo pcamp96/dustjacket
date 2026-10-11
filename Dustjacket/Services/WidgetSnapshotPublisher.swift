@@ -3,22 +3,28 @@ import os
 import WidgetKit
 
 /// Writes the widget snapshot to the App Group and reloads widget timelines, but only when the content changed.
+/// Encoding and file I/O run off the main actor. A serial queue keeps the writes in order, so the newest snapshot wins.
 @MainActor
 enum WidgetSnapshotPublisher {
     private static var lastPublished: WidgetSnapshot?
+    private static let writeQueue = DispatchQueue(label: "com.campanale.dustjacket.widget-snapshot", qos: .utility)
 
     static func publish(books: [Book]) {
         let snapshot = WidgetSnapshot.make(from: books)
         guard snapshot != lastPublished else { return }
         lastPublished = snapshot
 
-        do {
-            try snapshot.write()
-        } catch {
-            Logger.library.error("Widget snapshot write failed: \(error.localizedDescription, privacy: .public)")
-            return
+        writeQueue.async {
+            do {
+                try snapshot.write()
+            } catch {
+                Logger.library.error("Widget snapshot write failed: \(error.localizedDescription, privacy: .public)")
+                return
+            }
+            Task { @MainActor in
+                WidgetCenter.shared.reloadAllTimelines()
+            }
         }
-        WidgetCenter.shared.reloadAllTimelines()
     }
 
     /// Clears the snapshot at sign-out, so widgets stop showing the last user's books.
