@@ -82,10 +82,11 @@ dustjacketapp.com is a promotional site only. The app reads and writes the signe
   - Afterwards, offer **"Delete old [DJ] lists"** behind a destructive confirmation.
   - Present the migration from Settings, and as a one-time prompt when `[DJ]` lists are detected.
 - **Reading progress:**
-  - **New read:** starting a book (status → 2) inserts a read with `started_at = today` and `edition_id`, but only if there's no open read.
-  - **Progress update:** updating progress **updates the latest open read** (`update_user_book_read`) and never inserts a new one each time.
-  - **Finishing:** sets `finished_at = today` on the open read, and sets status to 3.
-  - **Re-reading:** starting again after finishing inserts a new read.
+  - **Hardcover manages reads itself** when the status changes (verified live 2026-10-11, `docs/LIVE_RESULTS.md`). The app sends the status only and adopts the read Hardcover creates. This replaces the original plan below, which had the app insert and finish reads.
+  - **New read:** starting a book (status → 2) makes Hardcover open a read (`started_at = today`). The app never inserts one.
+  - **Progress update:** updating progress **updates the open read** (`update_user_book_read`) and never inserts a new one each time.
+  - **Finishing:** sets status 3. Hardcover sets `finished_at = today` and the full page count on the open read. The app never writes `finished_at`.
+  - **Re-reading:** status 3 → 2 makes Hardcover open a new read.
   - Support editing and deleting past reads (dates and progress) in a read-history view.
   - Percentages convert to pages or seconds. Audiobooks use `audio_seconds` for totals and progress bars.
 - **Statuses:** support all of 1, 2, 3, 4, 5 and 6.
@@ -437,6 +438,20 @@ Stage 5e notes (2026-10-10):
 - [x] Sign in with Hardcover (OAuth) per docs/OAUTH.md; personal tokens remain as the secondary option
 - [x] Full build + test pass (iPhone 17 simulator, 243 tests, 0 failures); live read-only suite 16/16
 - Note: the ground rule "never call the live API" was relaxed for this stage at the user's request (introspection and the read-only live suite only).
+
+### Stage 7: Hardcover-managed reads and a live harness that fails fast (2026-10-11)
+- [x] Read lifecycle follows Hardcover's server-side reads: status changes only, no read inserts on start, re-read or resume, no `finished_at` on finish
+- [x] `insert_user_book` can carry `privacy_setting_id`; live temporary entries are Private from creation
+- [x] Live harness hang found and fixed; live lifecycle test rewritten for the new contract, plus a status-change table test
+- [x] Full build + test pass (iPhone 17 simulator, 252 tests, 0 failures); live read-only suite 16/16; live write tests built, not run by the agent
+
+Stage 7 notes:
+- Contract (docs/LIVE_RESULTS.md, "Hardcover manages reads itself"): 1 → 2 opens a read, 2 → 3 finishes it with the full page count, 3 → 2 opens a new one, 2 → 4 / 4 → 2 / 2 → 5 / 5 → 1 leave it alone, and inserting with status 2 opens one. `ReadLifecyclePlanner` now plans `.setStatus` and `.updateOpenRead(progress)` only. `ReadLifecyclePlanner.serverReadEffect` mirrors the table locally: Start shows an open read with no progress, Finish closes it with progress = page count, Paused and Did Not Finish keep it (read history shows an open read on a DNF book as "not finished"). Every status change (status menu, Library swipes and menus, read-history suggestions, Home, intents) goes through `ReadingProgressManager`.
+- Adoption: after `insert_user_book` or `update_user_book` with status 2 syncs, the queue adopts Hardcover's open read: the id it already knows (resume), the `open_reads` in the mutation's reply, or a look-up repeated over `MutationQueue.openReadLookupDelays` (1 + 2 + 3 + 4 + 5 s, for the read lag). A failed look-up does not fail the status write. Status 3 records the finished read as closed (`LibraryManager.isUsableOpenRead`), so a quick re-read never adopts a read that still lags as open. Deleted reads are skipped the same way.
+- Progress (`update_user_book_read`) resolves the open read when it runs: local id, then the same repeated look-up. Only if the book is status 2 on Hardcover and still has no open read after the whole look-up (for example its read was deleted in read history) does the executor insert one, and it then adopts that id. A timeout on that insert is retried after the read-lag hold (`checksServerBeforeWriting` now includes progress), and the replay finds the read instead of adding another. Progress waits behind a failed Currently Reading status write. Status 4 or 1 on the server fails the row rather than inventing a read.
+- Removed: `SyncManager.enqueueInsertUserBookRead`, the planner's `insertRead` step and finish date, `applyReadInserted`. `insert_user_book_read` is used only for past reads from read history. Rows queued by older builds still run: a legacy open-read insert becomes a progress write, and a legacy finish (insert or update with `finished_at`) is skipped once Hardcover has finished the read.
+- Queue state: queued status changes to 2 or 3 count as read writes (`pendingReadWrites`, `queuedOpenReadState`, the reload overlay), so offline relaunches and reloads keep the expected open read and progress.
+- Live harness hang (root cause): `LiveTestCase.setUp` set `continueAfterFailure = false`. In an async test with an async `@MainActor` teardown block (every write test's cleanup), a failed assertion makes XCTest try to interrupt the test; the session log ends with "Preparing to exit process to interrupt test (... isInvocationAsync=1, overridesAsyncSetUpOrTearDown=1)" and "entering indefinite wait loop" for the teardown block, which can never get the main actor. Reproduced in a throwaway unit test (hung past 90 s; without the teardown block it ended in 0.2 s). The failing assertion was the old test's "two open reads" check. Fix: `continueAfterFailure` stays true, stop-worthy checks throw (`try XCTUnwrap`, `require`), each `eventually` probe is limited to 45 s, the app-path drain to 120 s, and `executionTimeAllowance` is 240 s when test timeouts are on (`-test-timeouts-enabled YES`).
 
 ## Needs the user (cannot be verified by agents)
 - Physical-device scanner check: barcode and text (ISBN) recognition, batch mode haptics and the sound (system sound 1057), camera restart, and scanner overlay `.glassEffect` look.

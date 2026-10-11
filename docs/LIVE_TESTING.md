@@ -36,7 +36,7 @@ xcodebuild passes any `TEST_RUNNER_<NAME>` variable to the test process as `<NAM
 ```bash
 TEST_RUNNER_DJ_LIVE_TOKEN_FILE="$HOME/.config/dustjacket/live-token" \
 xcodebuild -project Dustjacket.xcodeproj -scheme DustjacketLive \
-  -destination 'platform=iOS Simulator,name=iPhone 17' \
+  -destination 'platform=iOS Simulator,name=iPhone 17' -test-timeouts-enabled YES \
   test -only-testing:DustjacketLiveTests/LiveReadTests
 ```
 
@@ -47,7 +47,7 @@ TEST_RUNNER_DJ_LIVE_TOKEN_FILE="$HOME/.config/dustjacket/live-token" \
 TEST_RUNNER_DJ_LIVE_ALLOW_WRITES=1 \
 TEST_RUNNER_DJ_LIVE_ACCOUNT="your-test-username" \
 xcodebuild -project Dustjacket.xcodeproj -scheme DustjacketLive \
-  -destination 'platform=iOS Simulator,name=iPhone 17' test
+  -destination 'platform=iOS Simulator,name=iPhone 17' -test-timeouts-enabled YES test
 ```
 
 | Variable (without `TEST_RUNNER_`) | Meaning |
@@ -56,6 +56,8 @@ xcodebuild -project Dustjacket.xcodeproj -scheme DustjacketLive \
 | `DJ_LIVE_TOKEN` | The token itself. Avoid it: it ends up in shell history and process listings. |
 | `DJ_LIVE_ALLOW_WRITES` | `1` enables the write tests. Without it they skip. |
 | `DJ_LIVE_ACCOUNT` | The test account's username. Write tests skip without it, and **fail without writing anything** if the token belongs to a different account. |
+
+`-test-timeouts-enabled YES` makes XCTest end any live test that runs longer than its 240-second allowance, so nothing can hang a run. The tests also bound themselves: each poll of Hardcover is limited to 45 seconds and each wait for the app's queue to 120 seconds, and a failed check either records and continues or throws, never `continueAfterFailure = false` (see "Why a test once hung" below).
 
 The results bundle path is printed at the end of the run. Open it in Xcode (or run `xcrun xcresulttool`) to read the recorded observations. Each one is an activity and an attachment named after what it checks, for example "edition_owned called twice".
 
@@ -88,19 +90,24 @@ An agent may run these only when you ask it to in the conversation. It needs no 
 
 ### Writes (`LiveWriteTests`, test account only)
 
-Each test picks a well-known book (by searching "Project Hail Mary", "The Hobbit", "Dune", and so on) that is **not** in the test library, works on it, and removes everything it added in teardown blocks that run even when the test fails.
+Each test picks a well-known book (by searching "Project Hail Mary", "The Hobbit", "Dune", and so on) that is **not** in the test library, works on it, and removes everything it added in teardown blocks that run even when the test fails. Library entries are created Private (`insert_user_book` with `privacy_setting_id: 3`), so status, rating and review changes never show as public activity.
 
 | Test | Proves |
 | --- | --- |
-| `testUserBookStatusRatingAndReviewRoundTrip` | `insert_user_book`; `update_user_book` through statuses 2, 3, 4, 5, 6 and back to 1; a rating of 3.5, then cleared with an explicit `null`; a `review_slate` save fills `review_raw`, and the app reads the same text back. |
-| `testReadLifecycleKeepsOneOpenRead` | `insert_user_book_read` with `started_at` and `edition_id`; two progress-only `update_user_book_read` calls leave **one** open read at the latest page; the library's `open_reads` alias finds it; finishing sets `finished_at`; `delete_user_book_read` removes it, and a second delete is treated as done. It also checks that a partial update keeps `started_at`, `edition_id` and `progress_pages` (the app sends only changed fields). |
+| `testUserBookStatusRatingAndReviewRoundTrip` | `insert_user_book` (Private from creation); `update_user_book` through statuses 2, 3, 4, 5, 6 and back to 1; a rating of 3.5, then cleared with an explicit `null`; a `review_slate` save fills `review_raw`, and the app reads the same text back. |
+| `testReadLifecycleKeepsOneOpenRead` | The app's own write path (`ReadingProgressManager` and `MutationQueue`, pointed at the live service with an in-memory store) against Hardcover's server-managed reads. Insert with status 1 (no read) → Start (status 2 only): **exactly one** open read, created by Hardcover, and the app adopts its id → two progress updates through the app update that read (still one read; `started_at` kept; the `open_reads` alias finds it) → Finish (status 3 only): that read is finished and no second read appears → Re-read (status 2): a **new** open read, the finished one kept, and the app adopts the new id. Records the reads after each step. |
+| `testStatusChangesManageReadsOnTheServer` | The table in `docs/LIVE_RESULTS.md` with `update_user_book(status_id:)` alone: insert 1 (no read), 1 → 2 (one open read), 2 → 3 (that read finished), 3 → 2 (a new open read, the old one kept), then 2 → 4, 4 → 2, 2 → 5 and 5 → 1 each leave the reads unchanged for 6 seconds. |
 | `testEditionOwnedCalledTwiceIsRecorded` | `edition_owned` adds the edition to the Owned list, and the Owned-list queries find it. Calls it a second time and records whether it **toggles** or is **idempotent** (the recorded note says which). Then un-owns it with `delete_list_book`. |
 | `testWishlistCreateFindInsertAndDelete` | Finds or creates the private "Dustjacket Wishlist" (privacy 3), finds it again by name without a second list, adds a specific edition with `insert_list_book` (`edition_id` kept), finds the row, and removes it. Deletes the list only if the test created it. |
-| `testPrivateNotesAndPrivacyUpdate` | `update_user_book` with `private_notes` and `privacy_setting_id`; saving notes alone leaves privacy unchanged; an empty string clears the notes; privacy is restored. |
+| `testPrivateNotesAndPrivacyUpdate` | The entry starts Private; `update_user_book` with `private_notes` and `privacy_setting_id` 2 (Followers, never Public) saves both; saving notes alone leaves privacy at 2; an empty string clears the notes; privacy is set back to Private. |
 
 The whole run goes through the app's shared rate limiter (10-token burst, 1 token a second, one token per top-level field), and reads retry a 429, so the suite paces itself.
 
 Reads straight after a write can lag by a few seconds, so the tests poll for up to 20 seconds before deciding.
+
+## Why a test once hung
+
+On 2026-10-11, `testReadLifecycleKeepsOneOpenRead` failed an assertion and then hung for over 35 minutes instead of failing. The harness set `continueAfterFailure = false`. In an async test with an async `@MainActor` teardown block (the cleanup every write test registers), a failed assertion makes XCTest try to interrupt the test, and it then waits forever for the teardown block, which cannot run while the interrupted test still holds the main actor. The session log ended with "Preparing to exit process to interrupt test" and "entering indefinite wait loop". The harness now keeps `continueAfterFailure` on and stops with thrown errors, and every wait is bounded.
 
 ## After a run
 

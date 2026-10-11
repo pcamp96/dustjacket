@@ -1,4 +1,5 @@
 import XCTest
+import SwiftData
 @testable import Dustjacket
 
 // MARK: - Configuration
@@ -54,6 +55,10 @@ enum LiveHardcover {
 enum LiveSetupError: LocalizedError {
     case wrongAccount
     case noCandidate(String)
+    /// A probe (one read against Hardcover) did not answer in time.
+    case probeTimedOut(TimeInterval)
+    /// A check the rest of the test depends on failed. The failure is already recorded.
+    case stopped(String)
 
     var errorDescription: String? {
         switch self {
@@ -61,6 +66,10 @@ enum LiveSetupError: LocalizedError {
             return "Refusing to write: the token does not belong to the account named in DJ_LIVE_ACCOUNT. Nothing was changed."
         case .noCandidate(let what):
             return "Could not find \(what) to test with. Nothing was changed."
+        case .probeTimedOut(let seconds):
+            return "A Hardcover read did not answer within \(Int(seconds)) s."
+        case .stopped(let reason):
+            return "Stopped: \(reason)"
         }
     }
 }
@@ -68,13 +77,26 @@ enum LiveSetupError: LocalizedError {
 // MARK: - Base classes
 
 /// Every live test skips unless a token is configured.
+///
+/// Tests stop on a failed precondition by throwing (`try XCTUnwrap`, `require`), never with
+/// `continueAfterFailure = false`. In an async test that has async teardown blocks, a failed assertion with
+/// `continueAfterFailure = false` makes XCTest try to interrupt the test, and it then waits forever for the
+/// `@MainActor` teardown block while the interrupted test still holds the main actor. That is what hung
+/// `testReadLifecycleKeepsOneOpenRead` for 35+ minutes on 2026-10-11 (the session log ends with "Preparing to
+/// exit process to interrupt test ... entering indefinite wait loop").
 @MainActor
 class LiveTestCase: XCTestCase {
     var service: HardcoverService { LiveHardcover.service }
 
+    /// The longest one probe in `eventually` may take, so a stuck request cannot stall a test.
+    static let probeTimeout: TimeInterval = 45
+
     override func setUp() async throws {
         try await super.setUp()
-        continueAfterFailure = false
+        // Keep going after a failed assertion. Checks that later steps depend on throw instead (see above).
+        continueAfterFailure = true
+        // Enforced only when test timeouts are on (`-test-timeouts-enabled YES`, see docs/LIVE_TESTING.md).
+        executionTimeAllowance = 240
         guard LiveConfig.token != nil else {
             throw XCTSkip("Live Hardcover tests are opt-in. Set TEST_RUNNER_DJ_LIVE_TOKEN_FILE (see docs/LIVE_TESTING.md).")
         }
@@ -92,18 +114,67 @@ class LiveTestCase: XCTestCase {
 
     var today: String { HardcoverDateFormat.string(from: .now) }
 
+    /// Records a failure and stops the test (by throwing) when a check that later steps depend on fails.
+    func require(
+        _ condition: Bool,
+        _ message: @autoclosure () -> String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) throws {
+        guard !condition else { return }
+        let text = message()
+        XCTFail(text, file: file, line: line)
+        throw LiveSetupError.stopped(text)
+    }
+
     /// Polls until `probe` returns a value, because Hardcover's reads can lag its writes by a few seconds.
-    func eventually<T>(
+    /// Returns nil once `timeout` has passed. Each probe is limited to `probeTimeout`, so the whole call ends
+    /// within about `timeout + probeTimeout` even if a request never answers.
+    func eventually<T: Sendable>(
         timeout: TimeInterval = 20,
         interval: Duration = .seconds(2),
-        _ probe: () async throws -> T?
+        _ probe: @escaping @MainActor @Sendable () async throws -> T?
     ) async throws -> T? {
         let deadline = Date.now.addingTimeInterval(timeout)
-        repeat {
-            if let value = try await probe() { return value }
+        while true {
+            if let value = try await withTimeout(Self.probeTimeout, probe) { return value }
+            if Date.now >= deadline { return nil }
             try await Task.sleep(for: interval)
-        } while Date.now < deadline
-        return try await probe()
+        }
+    }
+
+    /// Checks that `condition` holds on every probe for `duration` (a status change that must leave the reads
+    /// alone). Returns the last value, or nil as soon as the condition fails.
+    func stays<T: Sendable>(
+        for duration: TimeInterval = 6,
+        interval: Duration = .seconds(2),
+        _ probe: @escaping @MainActor @Sendable () async throws -> T?
+    ) async throws -> T? {
+        let end = Date.now.addingTimeInterval(duration)
+        var last: T?
+        repeat {
+            guard let value = try await withTimeout(Self.probeTimeout, probe) else { return nil }
+            last = value
+            try await Task.sleep(for: interval)
+        } while Date.now < end
+        return last
+    }
+
+    /// Runs `operation`, or throws `probeTimedOut` if it has not finished after `seconds` (and cancels it).
+    func withTimeout<T: Sendable>(
+        _ seconds: TimeInterval,
+        _ operation: @escaping @MainActor @Sendable () async throws -> T
+    ) async throws -> T {
+        try await withThrowingTaskGroup(of: T.self) { group in
+            group.addTask { try await operation() }
+            group.addTask {
+                try await Task.sleep(for: .seconds(seconds))
+                throw LiveSetupError.probeTimedOut(seconds)
+            }
+            defer { group.cancelAll() }
+            guard let first = try await group.next() else { throw LiveSetupError.probeTimedOut(seconds) }
+            return first
+        }
     }
 
     /// The first search hit for each query, in order.
@@ -121,6 +192,9 @@ class LiveTestCase: XCTestCase {
 /// Write tests: also need `DJ_LIVE_ALLOW_WRITES=1` and `DJ_LIVE_ACCOUNT` matching the token's account.
 @MainActor
 class LiveWriteTestCase: LiveTestCase {
+    /// The in-memory store behind `useAppWritePath()`. Kept alive for the whole test.
+    private var appContainer: ModelContainer?
+
     /// Well-known books with many editions, tried in order.
     static let candidateQueries = ["Project Hail Mary", "The Hobbit", "Dune", "Pride and Prejudice", "The Martian"]
 
@@ -157,23 +231,66 @@ class LiveWriteTestCase: LiveTestCase {
         throw LiveSetupError.noCandidate("an edition of book \(bookId)")
     }
 
-    /// Adds the book to the library, makes the entry Private right away (so later status, rating and
-    /// review writes don't show up as public activity on the account), and removes it again when the
-    /// test ends, pass or fail.
+    /// Adds the book to the library as Private from the start (`insert_user_book` with
+    /// `privacy_setting_id: 3`), so its status, rating and review writes never show up as public activity on
+    /// the account, and removes it again when the test ends, pass or fail.
     func insertTemporaryUserBook(bookId: Int, statusId: Int, editionId: Int? = nil) async throws -> HardcoverUserBook {
-        let userBook = try await service.insertUserBook(bookId: bookId, statusId: statusId, editionId: editionId)
+        let userBook = try await service.insertUserBook(
+            bookId: bookId,
+            statusId: statusId,
+            editionId: editionId,
+            privacySettingId: Self.privatePrivacySettingId
+        )
         let userBookId = userBook.id
-        addTeardownBlock { @MainActor in
+        addTeardownBlock {
             try? await LiveHardcover.service.deleteUserBook(id: userBookId)
         }
-        try await service.updateUserBookPrivacy(id: userBookId, privacySettingId: 3, privateNotes: nil)
-        let isPrivate = try await eventually { () async throws -> Bool? in
-            try await self.service.fetchUserBookDetail(bookId: bookId)?.privacy_setting_id == 3 ? true : nil
-        }
-        guard isPrivate == true else {
-            throw LiveSetupError.noCandidate("a Private temporary library entry (privacy did not change to 3)")
-        }
+        try require(
+            userBook.privacy_setting_id == Self.privatePrivacySettingId,
+            "insert_user_book did not create a Private entry (privacy_setting_id \(userBook.privacy_setting_id.map(String.init) ?? "nil"))"
+        )
         return userBook
+    }
+
+    static let privatePrivacySettingId = 3
+
+    // MARK: - The app's own write path
+
+    /// Points the app's shared queue and library at the live service with an in-memory store, so a test can
+    /// write through `ReadingProgressManager` and `MutationQueue` exactly as the app does. Restored in teardown.
+    func useAppWritePath() throws {
+        let container = try ModelContainer(
+            for: Schema(AppEnvironment.schemaModels),
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true)
+        )
+        appContainer = container
+        Self.detachAppWritePath()
+        MutationQueue.shared.connectivityCheck = { true }
+        MutationQueue.shared.configure(service: LiveHardcover.service, context: container.mainContext)
+        LibraryManager.shared.configure(service: LiveHardcover.service, context: container.mainContext)
+        addTeardownBlock { @MainActor in
+            Self.detachAppWritePath()
+        }
+    }
+
+    private static func detachAppWritePath() {
+        LibraryManager.shared.resetState(clearConfiguration: true)
+        MutationQueue.shared.resetState(clearConfiguration: true)
+        SyncManager.shared.resetState()
+    }
+
+    /// Sends whatever the app queued and waits for the queue (including its look-ups for Hardcover's read)
+    /// to finish. Fails the test if rows are left or failed.
+    func drainAppQueue(file: StaticString = #filePath, line: UInt = #line) async throws {
+        try await withTimeout(120) {
+            await MutationQueue.shared.processQueue(userInitiated: true)
+            while MutationQueue.shared.isProcessing {
+                try await Task.sleep(for: .milliseconds(200))
+            }
+        }
+        let failed = MutationQueue.shared.failedMutations()
+        try require(failed.isEmpty, "The app's queue failed: \(failed.map { "\($0.type): \($0.lastError ?? "")" })", file: file, line: line)
+        try require(MutationQueue.shared.pendingCount() == 0, "The app's queue still has \(MutationQueue.shared.pendingCount()) rows", file: file, line: line)
     }
 }
 

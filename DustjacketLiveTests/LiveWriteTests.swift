@@ -51,57 +51,155 @@ final class LiveWriteTests: LiveWriteTestCase {
 
     // MARK: - Read lifecycle
 
-    /// Start a read, update progress twice (still one open read), finish it, then delete it.
+    /// The book's reads on Hardcover, newest first.
+    private func reads(of bookId: Int) async throws -> [HardcoverUserBookRead] {
+        try await service.fetchUserBookDetail(bookId: bookId)?.user_book_reads ?? []
+    }
+
+    private func describe(_ reads: [HardcoverUserBookRead]) -> String {
+        reads.map { "#\($0.id) \($0.started_at ?? "-")..\($0.finished_at ?? "open") p\($0.progress_pages.map(String.init) ?? "-")" }
+            .joined(separator: ", ")
+    }
+
+    /// The app's contract with Hardcover's own read handling (docs/LIVE_RESULTS.md): status changes go through
+    /// `ReadingProgressManager` and the queue, Hardcover opens and finishes the reads, and the app's progress
+    /// goes to the read Hardcover opened. Start, progress twice, finish, re-read: one read at a time, never a
+    /// duplicate, and no read written by the app.
     func testReadLifecycleKeepsOneOpenRead() async throws {
         let bookId = try await bookNotInLibrary()
         let edition = try await printEdition(of: bookId)
-        let userBook = try await insertTemporaryUserBook(bookId: bookId, statusId: 2, editionId: edition.id)
-        let started = today
+        let userBook = try await insertTemporaryUserBook(bookId: bookId, statusId: 1, editionId: edition.id)
+        try useAppWritePath()
+        let library = LibraryManager.shared
+        library.upsertBook(Book(from: userBook))
+        func current() throws -> Book { try XCTUnwrap(library.book(withID: bookId), "The book left the app's library") }
 
-        let readId = try await service.insertUserBookRead(
-            userBookId: userBook.id,
-            read: HardcoverReadInput(editionId: edition.id, startedAt: started)
-        )
-        try await service.updateUserBookRead(id: readId, read: HardcoverReadInput(progressPages: 10))
-        try await service.updateUserBookRead(id: readId, read: HardcoverReadInput(progressPages: 20))
-
-        let open = try await eventually { () async throws -> [HardcoverUserBookRead]? in
-            let reads = try await self.service.fetchUserBookDetail(bookId: bookId)?.user_book_reads ?? []
-            let open = reads.filter { $0.finished_at == nil }
-            return open.first?.progress_pages == 20 ? open : nil
+        let none = try await stays(for: 4) { () async throws -> [HardcoverUserBookRead]? in
+            let reads = try await self.reads(of: bookId)
+            return reads.isEmpty ? reads : nil
         }
-        let openReads = try XCTUnwrap(open, "The second progress update never showed")
-        XCTAssertEqual(openReads.count, 1, "Progress updates must not open a second read")
-        XCTAssertEqual(openReads.first?.id, readId)
-        // The app sends only the changed fields. If Hardcover replaced the whole read, these would be lost.
-        record(
-            "Partial update_user_book_read",
-            "started_at \(openReads.first?.started_at ?? "nil") (sent \(started)), edition_id \(openReads.first?.edition_id.map(String.init) ?? "nil") (sent \(edition.id))"
-        )
-        XCTAssertEqual(openReads.first?.started_at, started, "A progress-only update cleared started_at")
-        XCTAssertEqual(openReads.first?.edition_id, edition.id, "A progress-only update cleared edition_id")
+        try require(none != nil, "A Want to Read entry already has a read")
 
+        // Start: the app sends status 2 only. Hardcover opens one read, and the app adopts it.
+        ReadingProgressManager.shared.start(book: try current())
+        try await drainAppQueue()
+        let opened = try await eventually(timeout: 25) { () async throws -> [HardcoverUserBookRead]? in
+            let reads = try await self.reads(of: bookId)
+            return reads.isEmpty ? nil : reads
+        }
+        let afterStart = try XCTUnwrap(opened, "Hardcover did not open a read when the status became Currently Reading")
+        record("Reads after start", describe(afterStart))
+        try require(afterStart.count == 1 && afterStart[0].finished_at == nil, "Expected exactly one open read, got \(describe(afterStart))")
+        let readId = afterStart[0].id
+        XCTAssertEqual(library.openReadId(for: bookId), readId, "The app did not adopt the read Hardcover opened")
+
+        // Progress through the app: updates that read, never opens another.
+        try ReadingProgressManager.shared.updateProgress(book: try current(), update: .pages(10))
+        try await drainAppQueue()
+        try ReadingProgressManager.shared.updateProgress(book: try current(), update: .pages(20))
+        try await drainAppQueue()
+        let progressed = try await eventually { () async throws -> [HardcoverUserBookRead]? in
+            let reads = try await self.reads(of: bookId)
+            return reads.first { $0.id == readId }?.progress_pages == 20 ? reads : nil
+        }
+        let afterProgress = try XCTUnwrap(progressed, "Progress 20 never reached read \(readId)")
+        record("Reads after progress", describe(afterProgress))
+        XCTAssertEqual(afterProgress.count, 1, "Progress must not add a read")
+        XCTAssertEqual(afterProgress.filter { $0.finished_at == nil }.map(\.id), [readId])
+        // The app sends only progress. A partial update must keep what Hardcover set when it opened the read.
+        XCTAssertEqual(afterProgress.first?.started_at, afterStart[0].started_at, "A progress-only update changed started_at")
         // The library query's open-read alias finds the same read.
         let page = try await service.getUserBooks(statusId: 2, limit: 100, offset: 0)
         XCTAssertEqual(page.first { $0.id == userBook.id }?.open_reads?.first?.id, readId)
 
-        try await service.updateUserBookRead(id: readId, read: HardcoverReadInput(finishedAt: today))
-        let finished = try await eventually { () async throws -> HardcoverUserBookRead? in
-            let reads = try await self.service.fetchUserBookDetail(bookId: bookId)?.user_book_reads ?? []
-            return reads.first { $0.id == readId && $0.finished_at != nil }
+        // Finish through the app: status 3 only. Hardcover finishes that read.
+        ReadingProgressManager.shared.finish(book: try current())
+        try await drainAppQueue()
+        let finished = try await eventually { () async throws -> [HardcoverUserBookRead]? in
+            let reads = try await self.reads(of: bookId)
+            return reads.first { $0.id == readId }?.finished_at != nil ? reads : nil
         }
-        XCTAssertEqual(finished?.finished_at, today)
-        XCTAssertEqual(finished?.started_at, started, "Finishing cleared started_at")
-        XCTAssertEqual(finished?.progress_pages, 20, "Finishing cleared progress_pages")
+        let afterFinish = try XCTUnwrap(finished, "Hardcover did not finish read \(readId) when the status became Read")
+        record("Reads after finish", describe(afterFinish) + " (today \(today), edition pages \(edition.pages.map(String.init) ?? "nil"))")
+        XCTAssertEqual(afterFinish.count, 1, "Finishing must not add a second read")
+        XCTAssertTrue(afterFinish.allSatisfy { $0.finished_at != nil }, "No read may stay open after finishing")
+        XCTAssertNil(library.openReadId(for: bookId))
+        XCTAssertFalse(library.hasOpenRead(bookId: bookId))
 
-        try await service.deleteUserBookRead(id: readId)
-        let gone = try await eventually { () async throws -> Bool? in
-            let reads = try await self.service.fetchUserBookDetail(bookId: bookId)?.user_book_reads ?? []
-            return reads.contains { $0.id == readId } ? nil : true
+        // Re-read through the app: status 2 again. Hardcover opens a new read and keeps the finished one.
+        ReadingProgressManager.shared.start(book: try current())
+        try await drainAppQueue()
+        let reopened = try await eventually(timeout: 25) { () async throws -> [HardcoverUserBookRead]? in
+            let reads = try await self.reads(of: bookId)
+            return reads.contains { $0.finished_at == nil } ? reads : nil
         }
-        XCTAssertEqual(gone, true, "delete_user_book_read did not remove the read")
-        // Deleting again: the app treats a null result as already deleted.
-        try await service.deleteUserBookRead(id: readId)
+        let afterReread = try XCTUnwrap(reopened, "Hardcover did not open a new read for the re-read")
+        record("Reads after re-read", describe(afterReread))
+        let openNow = afterReread.filter { $0.finished_at == nil }
+        XCTAssertEqual(openNow.count, 1, "A re-read must leave exactly one open read")
+        XCTAssertNotEqual(openNow.first?.id, readId, "The re-read must open a new read")
+        XCTAssertEqual(afterReread.count, 2, "The finished read is kept")
+        XCTAssertEqual(library.openReadId(for: bookId), openNow.first?.id, "The app did not adopt the re-read's read")
+    }
+
+    /// The status-change table in docs/LIVE_RESULTS.md, with `update_user_book(status_id:)` alone.
+    func testStatusChangesManageReadsOnTheServer() async throws {
+        let bookId = try await bookNotInLibrary()
+        let userBook = try await insertTemporaryUserBook(bookId: bookId, statusId: 1)
+        var log: [String] = []
+
+        func setStatus(_ statusId: Int) async throws {
+            let updated = try await service.updateUserBook(id: userBook.id, statusId: statusId, rating: nil, editionId: nil)
+            try require(updated.status_id == statusId, "update_user_book did not return status \(statusId)")
+        }
+
+        let start = try await stays(for: 4) { () async throws -> [HardcoverUserBookRead]? in
+            let reads = try await self.reads(of: bookId)
+            return reads.isEmpty ? reads : nil
+        }
+        try require(start != nil, "Insert with status 1 created a read")
+        log.append("insert 1: none")
+
+        // 1 -> 2 opens a read.
+        try await setStatus(2)
+        let opened = try await eventually(timeout: 25) { () async throws -> [HardcoverUserBookRead]? in
+            let reads = try await self.reads(of: bookId)
+            return reads.count == 1 && reads[0].finished_at == nil ? reads : nil
+        }
+        let first = try XCTUnwrap(opened?.first, "1 -> 2 did not open exactly one read")
+        log.append("1->2: \(describe(opened ?? []))")
+
+        // 2 -> 3 finishes it, with progress set.
+        try await setStatus(3)
+        let finished = try await eventually { () async throws -> [HardcoverUserBookRead]? in
+            let reads = try await self.reads(of: bookId)
+            return reads.count == 1 && reads[0].id == first.id && reads[0].finished_at != nil ? reads : nil
+        }
+        XCTAssertNotNil(finished, "2 -> 3 did not finish the open read")
+        log.append("2->3: \(describe(finished ?? []))")
+
+        // 3 -> 2 opens a new read and keeps the finished one.
+        try await setStatus(2)
+        let reread = try await eventually(timeout: 25) { () async throws -> [HardcoverUserBookRead]? in
+            let reads = try await self.reads(of: bookId)
+            return reads.count == 2 && reads.contains(where: { $0.finished_at == nil && $0.id != first.id }) ? reads : nil
+        }
+        let second = try XCTUnwrap(reread?.first { $0.finished_at == nil }, "3 -> 2 did not open a new read")
+        log.append("3->2: \(describe(reread ?? []))")
+
+        /// Exactly the finished first read and the open second read.
+        let unchanged: @MainActor @Sendable () async throws -> [HardcoverUserBookRead]? = {
+            let reads = try await self.reads(of: bookId)
+            let open = reads.filter { $0.finished_at == nil }
+            return reads.count == 2 && open.map(\.id) == [second.id] ? reads : nil
+        }
+        for (statusId, label) in [(4, "2->4"), (2, "4->2"), (5, "2->5"), (1, "5->1")] {
+            try await setStatus(statusId)
+            let after = try await stays(for: 6, unchanged)
+            XCTAssertNotNil(after, "\(label) changed the reads (expected read \(second.id) to stay the only open one)")
+            log.append("\(label): \(after.map(describe) ?? "changed")")
+        }
+        record("Status changes and reads", log.joined(separator: " | "))
     }
 
     // MARK: - edition_owned
@@ -203,21 +301,24 @@ final class LiveWriteTests: LiveWriteTestCase {
 
     // MARK: - Private notes and privacy
 
-    /// Saves private notes and per-book privacy, reads them back, then clears the notes.
+    /// Saves private notes with a privacy change, checks that saving notes alone keeps the privacy, clears
+    /// the notes, then restores Private. The entry is Private from creation, so it moves to Followers (2)
+    /// here: never Public.
     func testPrivateNotesAndPrivacyUpdate() async throws {
         let bookId = try await bookNotInLibrary()
         let userBook = try await insertTemporaryUserBook(bookId: bookId, statusId: 1)
-        let original = try await service.fetchUserBookDetail(bookId: bookId)
-        let originalPrivacy = original?.privacy_setting_id ?? 1
+        let original = try await eventually { try await self.service.fetchUserBookDetail(bookId: bookId) }
+        XCTAssertEqual(original?.privacy_setting_id, Self.privatePrivacySettingId, "The temporary entry is not Private")
 
         let note = "Dustjacket live test note"
-        try await service.updateUserBookPrivacy(id: userBook.id, privacySettingId: 3, privateNotes: note)
+        let followers = 2
+        try await service.updateUserBookPrivacy(id: userBook.id, privacySettingId: followers, privateNotes: note)
         let saved = try await eventually { () async throws -> HardcoverUserBook? in
             let detail = try await self.service.fetchUserBookDetail(bookId: bookId)
-            return detail?.private_notes == note ? detail : nil
+            return detail?.private_notes == note && detail?.privacy_setting_id == followers ? detail : nil
         }
         XCTAssertEqual(saved?.private_notes, note)
-        XCTAssertEqual(saved?.privacy_setting_id, 3)
+        XCTAssertEqual(saved?.privacy_setting_id, followers, "privacy_setting_id was not changed with the notes")
 
         // Only the notes change: privacy must stay as it is.
         try await service.updateUserBookPrivacy(id: userBook.id, privacySettingId: nil, privateNotes: "")
@@ -226,14 +327,14 @@ final class LiveWriteTests: LiveWriteTestCase {
             return (detail?.private_notes ?? "").isEmpty ? detail : nil
         }
         XCTAssertNotNil(clearedNotes, "An empty string did not clear private_notes")
-        XCTAssertEqual(clearedNotes?.privacy_setting_id, 3, "Saving notes alone changed the privacy")
+        XCTAssertEqual(clearedNotes?.privacy_setting_id, followers, "Saving notes alone changed the privacy")
         record("Cleared notes", "private_notes is \(clearedNotes?.private_notes == nil ? "null" : "an empty string") after saving \"\"")
 
-        try await service.updateUserBookPrivacy(id: userBook.id, privacySettingId: originalPrivacy, privateNotes: nil)
+        try await service.updateUserBookPrivacy(id: userBook.id, privacySettingId: Self.privatePrivacySettingId, privateNotes: nil)
         let restored = try await eventually { () async throws -> HardcoverUserBook? in
             let detail = try await self.service.fetchUserBookDetail(bookId: bookId)
-            return detail?.privacy_setting_id == originalPrivacy ? detail : nil
+            return detail?.privacy_setting_id == Self.privatePrivacySettingId ? detail : nil
         }
-        XCTAssertNotNil(restored, "Privacy was not restored to \(originalPrivacy)")
+        XCTAssertNotNil(restored, "Privacy was not restored to Private")
     }
 }
