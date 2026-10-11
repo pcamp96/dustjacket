@@ -43,6 +43,21 @@ final class DJListMigrationManager: ObservableObject {
     /// Shown when the lists changed after the preview, so the deletion stopped.
     @Published private(set) var cleanupNotice: String?
 
+    // MARK: Progress shown while work runs
+
+    /// What the preview, run or cleanup is doing right now ("Checking your [DJ] lists…"). Nil when idle.
+    @Published private(set) var statusText: String?
+    /// The book the current step is about, shown under the status line.
+    @Published private(set) var currentItem: String?
+    /// Counted steps of the preview (edition lookups, one per book) and the cleanup (one per list).
+    /// The run itself uses `completed` and `total`.
+    @Published private(set) var stepCompleted = 0
+    @Published private(set) var stepTotal = 0
+    /// True while the `[DJ]` lists are being read, so an empty result is not shown as "none found" too early.
+    @Published private(set) var isDetecting = false
+    /// True while the old lists are being deleted.
+    @Published private(set) var isDeleting = false
+
     /// The lists and books the preview was built from. Deletion is limited to these, so a book added
     /// to an old list after the preview (for example, from another device) is never deleted unmigrated.
     private var plannedSources: [Int: Set<Int>] = [:]
@@ -88,6 +103,8 @@ final class DJListMigrationManager: ObservableObject {
     func detectLegacyLists() async -> [LegacyDJSource] {
         guard let service else { return [] }
         detectionError = nil
+        isDetecting = true
+        defer { isDetecting = false }
         do {
             let lists = try await service.getUserLists()
             let sources: [LegacyDJSource] = lists.compactMap { list in
@@ -124,6 +141,16 @@ final class DJListMigrationManager: ObservableObject {
         cleanupNotice = nil
         plan = DJListMigrationPlan()
         plannedSources = [:]
+        stepCompleted = 0
+        stepTotal = 0
+        currentItem = nil
+        statusText = "Checking your [DJ] lists…"
+        defer {
+            if prepareGeneration == generation {
+                statusText = nil
+                currentItem = nil
+            }
+        }
 
         let sources = await detectLegacyLists()
         if let detectionError {
@@ -139,6 +166,7 @@ final class DJListMigrationManager: ObservableObject {
             // Ownership and books must be current before the plan is made. `refreshAll` waits for a load
             // already in flight and then loads again. A plan built from a partial or cached library could
             // pick the wrong editions or add duplicates, so a failed load stops here.
+            statusText = "Loading your library…"
             guard await LibraryManager.shared.refreshAll() else {
                 phase = .failed("Couldn't load your library from Hardcover, so the preview was not built. \(LibraryManager.shared.errorMessage ?? "")")
                 return
@@ -146,8 +174,13 @@ final class DJListMigrationManager: ObservableObject {
 
             let bookIds = Set(sources.flatMap(\.bookIds))
             var editions: [Int: [MigrationEdition]] = [:]
+            statusText = "Looking up editions…"
+            stepTotal = bookIds.count
             for bookId in bookIds.sorted() {
+                guard prepareGeneration == generation else { return }
+                currentItem = title(for: bookId)
                 let fetched = try await service.getEditionsByBookId(bookId)
+                stepCompleted += 1
                 editions[bookId] = fetched.map { edition in
                     MigrationEdition(
                         editionId: edition.id,
@@ -160,6 +193,8 @@ final class DJListMigrationManager: ObservableObject {
 
             // Signed out meanwhile: the preview would describe the next account's library.
             guard prepareGeneration == generation else { return }
+            statusText = "Building the preview…"
+            currentItem = nil
             let library = LibraryManager.shared
             var books: [Int: MigrationBook] = [:]
             for bookId in bookIds {
@@ -217,6 +252,14 @@ final class DJListMigrationManager: ObservableObject {
         total = plan.actions.count
         failures = []
         verified = false
+        currentItem = nil
+        statusText = "Reading your Owned list and wishlist…"
+        defer {
+            if isCurrent() {
+                statusText = nil
+                currentItem = nil
+            }
+        }
 
         // The migration writes directly (it has its own progress and failure list). The offline queue is
         // paused meanwhile, so a queued `edition_owned` cannot toggle an edition between the server check
@@ -240,9 +283,11 @@ final class DJListMigrationManager: ObservableObject {
             return
         }
 
+        statusText = "Applying changes"
         for action in plan.actions {
             // Signed out meanwhile: stop. Sign-out already reset the queue, so it is not resumed here.
             guard isCurrent() else { return }
+            currentItem = title(for: action.bookId)
             do {
                 switch action {
                 case .markOwned(let key, _):
@@ -282,13 +327,15 @@ final class DJListMigrationManager: ObservableObject {
                 completed += 1
             } catch {
                 guard isCurrent() else { return }
-                failures.append(Failure(description: Self.describe(action), message: error.localizedDescription))
+                failures.append(Failure(description: describe(action), message: error.localizedDescription))
             }
         }
 
         guard isCurrent() else { return }
         await MutationQueue.shared.resume()
         guard isCurrent() else { return }
+        statusText = "Refreshing your library…"
+        currentItem = nil
         await library.refreshAll()
         guard isCurrent() else { return }
         verified = failures.isEmpty
@@ -300,19 +347,36 @@ final class DJListMigrationManager: ObservableObject {
     /// Deletes the `[DJ]` lists. Does nothing unless `confirmed` is true, and only after a migration has finished.
     /// Call this only from a destructive confirmation in the UI.
     func deleteLegacyLists(confirmed: Bool) async {
-        guard confirmed, canDeleteLegacyLists, let service else { return }
+        guard confirmed, canDeleteLegacyLists, let service, !isDeleting else { return }
+        let deleteGeneration = generation
         cleanupFailures = []
         cleanupNotice = nil
+        isDeleting = true
+        stepCompleted = 0
+        stepTotal = 0
+        statusText = "Checking the old lists…"
+        defer {
+            if deleteGeneration == generation {
+                isDeleting = false
+                statusText = nil
+                currentItem = nil
+            }
+        }
 
         // Read the lists again. Only lists whose books were all in the preview are deleted.
         let current = await detectLegacyLists()
         if detectionError != nil { return }
         var changed: [String] = []
+        statusText = "Deleting old lists"
+        stepTotal = current.count
         for source in current {
+            guard deleteGeneration == generation else { return }
+            defer { stepCompleted += 1 }
             guard let planned = plannedSources[source.listId], Set(source.bookIds).isSubset(of: planned) else {
                 changed.append(source.name)
                 continue
             }
+            currentItem = source.name
             do {
                 try await service.deleteList(id: source.listId)
             } catch {
@@ -342,16 +406,71 @@ final class DJListMigrationManager: ObservableObject {
         plannedSources = [:]
         plannedFormats = [:]
         lastDetection = nil
+        statusText = nil
+        currentItem = nil
+        stepCompleted = 0
+        stepTotal = 0
+        isDetecting = false
+        isDeleting = false
     }
 
-    private static func describe(_ action: MigrationAction) -> String {
+    private func title(for bookId: Int) -> String {
+        LibraryManager.shared.anyBook(withID: bookId)?.title ?? "Book \(bookId)"
+    }
+
+    private func describe(_ action: MigrationAction) -> String {
         switch action {
         case .markOwned(let key, let list):
-            return "Own edition \(key.editionId) of book \(key.bookId) (\(list))"
+            return "Mark \(title(for: key.bookId)) owned (edition \(key.editionId), \(list))"
         case .addToWishlist(let key, let list):
-            return "Wishlist edition \(key.editionId) of book \(key.bookId) (\(list))"
+            return "Wishlist \(title(for: key.bookId)) (edition \(key.editionId), \(list))"
         case .setWantToRead(let bookId):
-            return "Want to Read for book \(bookId)"
+            return "Set \(title(for: bookId)) to Want to Read"
         }
     }
 }
+
+private extension MigrationAction {
+    var bookId: Int {
+        switch self {
+        case .markOwned(let key, _), .addToWishlist(let key, _): return key.bookId
+        case .setWantToRead(let bookId): return bookId
+        }
+    }
+}
+
+#if DEBUG
+// MARK: - Previews
+
+extension DJListMigrationManager {
+    /// A detached manager in a fixed state, for SwiftUI previews only. It never talks to Hardcover.
+    static func preview(
+        phase: Phase,
+        lists: [LegacyDJSource] = [],
+        plan: DJListMigrationPlan = DJListMigrationPlan(),
+        statusText: String? = nil,
+        currentItem: String? = nil,
+        step: (Int, Int) = (0, 0),
+        progress: (Int, Int) = (0, 0),
+        failures: [Failure] = [],
+        isDetecting: Bool = false,
+        verified: Bool = false
+    ) -> DJListMigrationManager {
+        let manager = DJListMigrationManager()
+        manager.phase = phase
+        manager.legacyLists = lists
+        manager.plan = plan
+        manager.statusText = statusText
+        manager.currentItem = currentItem
+        manager.stepCompleted = step.0
+        manager.stepTotal = step.1
+        manager.completed = progress.0
+        manager.total = progress.1
+        manager.failures = failures
+        manager.isDetecting = isDetecting
+        manager.verified = verified
+        manager.lastDetection = .now
+        return manager
+    }
+}
+#endif

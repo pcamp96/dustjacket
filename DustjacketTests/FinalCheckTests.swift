@@ -302,4 +302,40 @@ final class FinalCheckTests: XCTestCase {
         XCTAssertNil(LibraryManager.shared.book(withID: 3), "The old account's book is not put in the new session")
         XCTAssertEqual(migration.phase, .idle)
     }
+
+    // MARK: - Migration progress shown to the user
+
+    func testMigrationReportsEachStepAndClearsItsStatusWhenDone() async throws {
+        let service = TestHardcoverService()
+        service.userListsResults = [[
+            makeList(id: 50, name: "[DJ] Want · Hardback", listBooks: [
+                makeListBook(id: 1, bookId: 3),
+                makeListBook(id: 2, bookId: 4),
+            ])
+        ]]
+        service.editionsByBookResult = [makeEdition(id: 500, bookId: 3)]
+        service.insertUserBookResult = makeUserBook(id: 200, bookId: 3)
+        _ = try configured(service)
+        let migration = DJListMigrationManager.shared
+
+        await migration.prepareMigration()
+        XCTAssertEqual(migration.phase, .ready)
+        XCTAssertEqual(migration.stepTotal, 2, "One edition lookup per book is counted")
+        XCTAssertEqual(migration.stepCompleted, 2)
+        XCTAssertNil(migration.statusText, "No status line once the preview is ready")
+        XCTAssertNil(migration.currentItem)
+        XCTAssertFalse(migration.isDetecting)
+
+        service.insertUserBookDelay = .milliseconds(300)
+        let run = Task { await migration.runMigration() }
+        await waitUntil { !service.insertUserBookCalls.isEmpty }
+        XCTAssertEqual(migration.phase, .running)
+        XCTAssertEqual(migration.statusText, "Applying changes")
+        XCTAssertNotNil(migration.currentItem, "The book being migrated is named")
+        await run.value
+
+        XCTAssertEqual(migration.phase, .finished)
+        XCTAssertNil(migration.statusText)
+        XCTAssertNil(migration.currentItem)
+    }
 }
