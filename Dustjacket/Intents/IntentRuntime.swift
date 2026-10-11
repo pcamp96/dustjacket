@@ -46,6 +46,19 @@ enum IntentRuntime {
     static func drainQueue() async {
         await SyncManager.shared.drainQueue()
     }
+
+    /// Appended to a write intent's reply while the Hardcover session needs signing in again. The change is
+    /// saved on the device and queued; it syncs after the user signs in again in the app.
+    static var syncNote: String {
+        IntentSyncNote.text(pausedForSignIn: SyncManager.shared.isPausedForAuthorization)
+    }
+}
+
+/// Pure text for intent replies, so it can be tested without the managers.
+enum IntentSyncNote {
+    static func text(pausedForSignIn: Bool) -> String {
+        pausedForSignIn ? " It will sync to Hardcover after you sign in again in Dustjacket." : ""
+    }
 }
 
 /// Pure checks for intent input, kept separate so they can be tested without the managers.

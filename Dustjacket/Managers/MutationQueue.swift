@@ -60,7 +60,8 @@ final class MutationQueue: ObservableObject {
     func configure(service: HardcoverServiceProtocol, context: ModelContext) {
         self.hardcoverService = service
         self.modelContext = context
-        isPausedForAuthorization = false
+        // A session that ended (and was not signed in again) before a relaunch stays paused.
+        isPausedForAuthorization = SessionReauthentication.isRequired
         recoverInterruptedMutations()
         purgeStaleDeleteListBookMutations()
     }
@@ -85,8 +86,14 @@ final class MutationQueue: ObservableObject {
         }
     }
 
-    /// Clears the authorization pause after a valid token for the same account was saved, then drains.
+    /// Stops sending writes until the user signs in again. Rows stay pending.
+    func pauseForAuthorization() {
+        isPausedForAuthorization = true
+    }
+
+    /// Clears the authorization pause after a valid session for the same account was saved, then drains.
     func resumeAfterReauthorization() async {
+        SessionReauthentication.clearFlag()
         isPausedForAuthorization = false
         SyncManager.shared.refreshStateFromQueue()
         await processQueue(userInitiated: true)
@@ -594,6 +601,8 @@ final class MutationQueue: ObservableObject {
                     try? context.save()
                     isPausedForAuthorization = true
                     Logger.sync.error("Sync paused: Hardcover rejected the token.")
+                    // Shows the sign-in-again prompt (and keeps the pause across a relaunch).
+                    SessionReauthentication.markRequired()
                     outcome = .stopped
                     break queue
                 }
@@ -856,6 +865,12 @@ final class MutationQueue: ObservableObject {
             try ensureCurrent()
             if let bookId = payload.bookId, let statusId = payload.statusId {
                 try await adoptServerReads(bookId: bookId, statusId: statusId, response: synced, service: service, generation: currentGeneration)
+            } else if let bookId = payload.bookId, let rating = payload.rating, rating > 0,
+                      synced.status_id == ReadLifecyclePlanner.readStatusId {
+                // A rating queued by an older build (no status in the payload) on a Want to Read or Currently
+                // Reading book: Hardcover made it Read and finished the open read. That read is closed now and
+                // must never be adopted as the open read.
+                library.applyOpenReadClosed(bookId: bookId)
             }
 
         case "update_user_book_privacy":

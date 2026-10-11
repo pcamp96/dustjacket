@@ -3,7 +3,6 @@ import SwiftUI
 /// Pending and failed writes, with Retry and Discard for failures. Used by Settings and the sync sheet.
 struct SyncStatusSection: View {
     @ObservedObject private var syncManager = SyncManager.shared
-    @State private var showReplaceToken = false
 
     var body: some View {
         Section {
@@ -20,18 +19,16 @@ struct SyncStatusSection: View {
 
             if syncManager.isPausedForAuthorization {
                 Label {
-                    Text("Hardcover rejected your token, so syncing is paused. Enter a new token for the same account to resume. Your queued changes are kept. Signing out would discard them.")
+                    Text(SessionReauthentication.promptMessage(pendingCount: syncManager.pendingCount)
+                         + " Your changes are kept until then. Use the same Hardcover account.")
                         .font(.caption)
                 } icon: {
                     Image(systemName: "lock.trianglebadge.exclamationmark")
                 }
                 .foregroundStyle(.red)
 
-                Button {
-                    showReplaceToken = true
-                } label: {
-                    Label("Replace Token", systemImage: "key")
-                }
+                SignInAgainButton(prominent: false)
+
             }
 
             ForEach(syncManager.failedMutations) { failed in
@@ -66,9 +63,6 @@ struct SyncStatusSection: View {
             Text("Sync")
         } footer: {
             syncFooter
-        }
-        .sheet(isPresented: $showReplaceToken) {
-            ReplaceTokenView()
         }
     }
 
@@ -112,7 +106,18 @@ struct SyncStatusToolbarModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .toolbar {
-                if syncManager.failedCount > 0 {
+                if syncManager.isPausedForAuthorization {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button {
+                            showSheet = true
+                        } label: {
+                            Label("Sign in again", systemImage: "person.crop.circle.badge.exclamationmark")
+                        }
+                        .tint(.orange)
+                        .accessibilityLabel("Syncing paused: sign in to Hardcover again")
+                        .accessibilityHint("Shows the changes waiting to sync")
+                    }
+                } else if syncManager.failedCount > 0 {
                     ToolbarItem(placement: .topBarLeading) {
                         Button {
                             showSheet = true

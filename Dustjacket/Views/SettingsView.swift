@@ -17,7 +17,6 @@ struct SettingsView: View {
     @AppStorage(PrivacyDefaults.journalPrivacyKey) private var journalPrivacy = 1
     @ObservedObject private var syncManager = SyncManager.shared
     @State private var showSignOutConfirmation = false
-    @State private var showReplaceToken = false
 
     var body: some View {
         List {
@@ -60,16 +59,6 @@ struct SettingsView: View {
                     Label("Dustjacket Website", systemImage: "globe")
                 }
 
-                Link(destination: URL(string: "https://hardcover.app/account/api")!) {
-                    Label("Manage Your Token on Hardcover", systemImage: "key")
-                }
-
-                Button {
-                    showReplaceToken = true
-                } label: {
-                    Label("Replace Token", systemImage: "key.horizontal")
-                }
-
                 Link(destination: URL(string: "https://hardcover.app")!) {
                     Label("Hardcover Website", systemImage: "safari")
                 }
@@ -97,9 +86,6 @@ struct SettingsView: View {
         } message: {
             Text(signOutMessage)
         }
-        .sheet(isPresented: $showReplaceToken) {
-            ReplaceTokenView()
-        }
     }
 
     private var signOutMessage: String {
@@ -107,7 +93,7 @@ struct SettingsView: View {
         let base = "This signs you out of Hardcover on this device and removes your cached library."
         guard unsynced > 0 else { return base }
         let changes = unsynced == 1 ? "1 change that has not reached" : "\(unsynced) changes that have not reached"
-        return base + " It also discards \(changes) Hardcover. To keep them after a token problem, use Replace Token instead."
+        return base + " It also discards \(changes) Hardcover. To keep them, sign in again with the same account instead."
     }
 
     private var appVersion: String {

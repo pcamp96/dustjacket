@@ -50,7 +50,7 @@ Deleting the old lists is a separate step. It appears only after a migration has
 
 - iOS 26.0 or later
 - Xcode 26 or later
-- A [Hardcover](https://hardcover.app) account with an API token that can write to your library
+- A [Hardcover](https://hardcover.app) account
 
 ## Getting started
 
@@ -70,9 +70,9 @@ Deleting the old lists is a separate step. It appears only after a migration has
 
 3. Set your signing team for the `Dustjacket` and `DustjacketWidgets` targets under **Signing & Capabilities**. The App Group `group.com.campanale.dustjacket` is needed for widgets to show data.
 4. Build and run on a device or a simulator.
-5. In Dustjacket's sign-in screen, open the token page, create a token with library write access, and paste it. Dustjacket removes a copied `Bearer ` prefix, saves the token to the Keychain, and checks it with Hardcover. If the check fails, the token is removed again.
+5. Tap **Sign in with Hardcover** and approve Dustjacket on Hardcover (OAuth with PKCE; see [docs/OAUTH.md](docs/OAUTH.md)). Sign in with Hardcover is the only sign-in option. No token or key is built into the app, and you never paste one.
 
-Your token is stored in the Keychain. Signing out removes the token and the cached library, pending writes, pending scan imports, widget data and Spotlight entries.
+Your sign-in is stored in the Keychain. A personal access token saved by an older version keeps working until Hardcover rejects it; then the app asks you to sign in with Hardcover again. Signing out revokes the sign-in and removes the cached library, pending writes, pending scan imports, widget data and Spotlight entries.
 
 ## Development
 
@@ -106,8 +106,9 @@ An opt-in `DustjacketLiveTests` target (scheme `DustjacketLive`) checks the real
 - **Every write is queued and ordered.** Status, rating, progress, reads (including read-history edits, deletes and past reads), reviews, journal entries, private notes and visibility, owned editions, the wishlist and goals all go through one offline queue. Writes that depend on an id resolve it when they run (locally, then on Hardcover). Consecutive progress updates merge, and repeated note, visibility, review or read edits keep only the latest values. Removing something that has not synced cancels the pending add. The one-time `[DJ]` migration writes directly, with its own progress and failure list, and pauses the queue while it runs.
 - **No blind retries.** Nothing is sent while offline, and an offline attempt is not counted. Rate limits and server errors on writes that are safe to repeat are retried with backoff. A timeout or server error on a write that is not safe to repeat is marked "outcome unknown" for you to check, so a write is never applied twice. The queue checks Hardcover's state before toggling an owned edition, adding a library entry, or opening or finishing a read. Writes that depend on a failed add wait for it instead of failing too.
 - **Server state, with local edits kept.** A library reload keeps queued status, rating, edition, progress and read edits, and keeps a book you removed hidden until the removal syncs.
-- **A rejected token pauses syncing.** Replace Token (Settings, or the Sync sheet) saves a new token for the same account and resumes, keeping every queued change. Signing out discards queued changes, and the confirmation says how many.
-- **Reviews are saved as `review_slate`.** A saved slate always wins over `review_raw`, so an edit is never hidden by an older value.
+- **An expired session pauses syncing, it does not sign you out.** When Hardcover ends the session (`invalid_grant`, or a token it keeps rejecting), the queue pauses, every queued change and the cached library are kept, and a banner says "Your Hardcover session expired. Sign in again to sync N changes." Signing in again is accepted only for the same Hardcover account (checked with `me { id }`); a different account is refused, with "Sign Out and Discard N Changes" as the explicit alternative. Shortcuts still queue changes while paused and say they will sync after you sign in again.
+- **A rating can change the status, as on Hardcover.** Rating a Want to Read or Currently Reading book makes it Read (and finishes the current read); the app asks first, sends that status with the rating, and shows it at once. Paused and Did Not Finish are unchanged, and clearing a rating never changes the status back.
+- **Reviews are saved as `review_slate`.** Each blank-line-separated block is a paragraph, which matches how Hardcover builds `review_raw`, so saving an unchanged review never adds blank lines. A saved slate is read first, with `review_raw` as the fallback.
 - **No third-party packages.** Images use `AsyncImage` with a larger `URLCache`.
 
 ## Known limits

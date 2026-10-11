@@ -366,6 +366,8 @@ func resetSharedState() {
     DJListMigrationManager.shared.reset()
     GoalManager.shared.resetState(clearConfiguration: true)
     ActivityManager.shared.resetState(clearConfiguration: true)
+    // The queue reads this flag when it is configured; a test that ended the session must not pause the next.
+    SessionReauthentication.clearFlag()
 }
 
 func makeUser(id: Int = 1, username: String = "reader") -> HardcoverUser {

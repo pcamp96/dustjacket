@@ -1,7 +1,8 @@
 import Foundation
 
-/// Saves a new token without signing out, so writes queued while the old token was rejected are kept
-/// and sent. The new token must belong to the signed-in account: queued writes are never sent to another.
+/// Checks that a new sign-in belongs to the signed-in
+/// account before it replaces a rejected one, so writes queued meanwhile are kept and never sent to another
+/// account.
 @MainActor
 enum TokenReplacement {
     enum Decision: Equatable {
@@ -20,16 +21,11 @@ enum TokenReplacement {
         return user.id == signedInUserId ? .sameAccount : .differentAccount(username: user.username)
     }
 
-    /// Checks the token against Hardcover (`me`) without touching the stored one.
+    /// Checks the token against Hardcover (`me`) without touching the stored one. A fixed-token client: it never
+    /// refreshes and never touches `AuthSession`.
     static func validate(_ token: String) async throws -> HardcoverUser {
         let client = GraphQLClient(tokenProvider: { token })
         return try await HardcoverService(client: client).validateToken()
     }
 
-    /// Stores the token, records the account, and resumes syncing.
-    static func apply(_ token: String, user: HardcoverUser) async throws {
-        try await AuthSession.shared.signIn(.personalToken(token))
-        SessionCleanup.recordSignedInUser(user)
-        await MutationQueue.shared.resumeAfterReauthorization()
-    }
 }

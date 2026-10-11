@@ -26,7 +26,7 @@ struct UpdateProgressIntent: AppIntent {
         try ReadingIntentValidation.validatePages(page, totalPages: current.effectivePageCount)
         try ReadingProgressManager.shared.updateProgress(book: current, update: .pages(page))
         await IntentRuntime.drainQueue()
-        return .result(dialog: "Updated \(current.title) to page \(page).")
+        return .result(dialog: "Updated \(current.title) to page \(page).\(IntentRuntime.syncNote)")
     }
 }
 
@@ -47,7 +47,7 @@ struct MarkAsFinishedIntent: AppIntent {
         let current = try IntentRuntime.libraryBook(id: book.id)
         ReadingProgressManager.shared.finish(book: current)
         await IntentRuntime.drainQueue()
-        return .result(dialog: "\(current.title) is marked as finished.")
+        return .result(dialog: "\(current.title) is marked as finished.\(IntentRuntime.syncNote)")
     }
 }
 

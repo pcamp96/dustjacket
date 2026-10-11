@@ -34,6 +34,7 @@ enum SessionCleanup {
         AuthSession.shared.noteSignedOut()
         UserDefaults.standard.set(false, forKey: SessionCleanup.isLoggedInKey)
         UserDefaults.standard.removeObject(forKey: SessionCleanup.signedInUserIdKey)
+        SessionReauthentication.clearFlag()
     }
 
     /// Runs at the end of every sign-out. Resets `AppEnvironment` so the next sign-in configures the

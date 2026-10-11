@@ -89,6 +89,10 @@ struct ContentView: View {
                 }
             }
         }
+        // The session expired: a persistent, non-blocking prompt above every tab. Queued changes are kept.
+        .safeAreaInset(edge: .top, spacing: 0) {
+            SessionExpiredBanner()
+        }
         .task {
             AppEnvironment.shared.configureManagers()
             await libraryManager.fetchLibrary()

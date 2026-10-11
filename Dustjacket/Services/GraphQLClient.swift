@@ -61,7 +61,7 @@ enum GraphQLClientError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .noToken:
-            return "No authentication token found. Please sign in."
+            return "Not signed in to Hardcover. Sign in again to sync."
         case .unauthorized:
             return "Hardcover rejected your sign-in. Sign in again to resume syncing."
         case .httpError(let code):
@@ -441,7 +441,11 @@ final class GraphQLClient: GraphQLClientProtocol, @unchecked Sendable {
                 }
                 return try decode(data, responseKeyPath: responseKeyPath, responseType: responseType)
             } catch GraphQLClientError.unauthorized {
-                guard !retriedAfterUnauthorized else { throw GraphQLClientError.unauthorized }
+                guard !retriedAfterUnauthorized else {
+                    // Rejected again after the refresh: the session is over until the user signs in again.
+                    await auth.tokenRejected(token)
+                    throw GraphQLClientError.unauthorized
+                }
                 retriedAfterUnauthorized = true
                 // The token was rejected before the request ran (401 or `invalid-jwt`), so sending it again is
                 // safe, writes included. Refresh once (OAuth only) and retry once.
@@ -454,7 +458,11 @@ final class GraphQLClient: GraphQLClientProtocol, @unchecked Sendable {
                 } catch {
                     throw GraphQLClientError.unauthorized
                 }
-                guard let replacement, replacement != token else { throw GraphQLClientError.unauthorized }
+                guard let replacement, replacement != token else {
+                    // A personal token (nothing to refresh) or no session: Hardcover will keep rejecting it.
+                    await auth.tokenRejected(token)
+                    throw GraphQLClientError.unauthorized
+                }
                 token = replacement
                 attempt = 0
                 continue

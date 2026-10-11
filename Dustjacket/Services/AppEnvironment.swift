@@ -28,12 +28,11 @@ final class AppEnvironment {
         // OAuth refresh-token rotation happens in one place.
         let client = GraphQLClient(auth: AuthSession.shared)
         hardcoverService = HardcoverService(client: client)
-        let container = modelContainer
         Task {
             await AuthSession.shared.setSessionExpiredHandler {
-                // `invalid_grant` on refresh: the session is over. Sign out cleanly and say why.
-                SessionCleanup.signOut(context: container.mainContext)
-                SessionCleanup.authNotice = AuthSession.sessionExpiredMessage
+                // `invalid_grant` on refresh, or a token Hardcover keeps rejecting. Not a sign-out: the queue
+                // pauses with every change kept, and the app asks the user to sign in again.
+                SessionReauthentication.markRequired()
             }
         }
     }

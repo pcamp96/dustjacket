@@ -7,7 +7,8 @@ import Security
 /// What the Keychain holds for the signed-in account.
 enum Credential: Codable, Sendable, Equatable {
     case oauth(OAuthCredential)
-    /// A personal access token pasted by the user (and every token stored before OAuth existed).
+    /// A personal access token stored by an older version. Still read and used until Hardcover rejects it;
+    /// the app no longer offers a way to enter one.
     case personalToken(String)
 
     var bearerToken: String {
@@ -94,6 +95,9 @@ protocol BearerTokenProvider: Sendable {
     /// Called once after Hardcover rejected `rejected` (401). Returns a different token to retry with,
     /// or nil when there is nothing better (a personal token, or signed out).
     func tokenAfterUnauthorized(rejected: String) async throws -> String?
+    /// Hardcover rejected `rejected` for good: after the one refresh and retry (OAuth), or at once (a
+    /// personal token). The session needs the user to sign in again.
+    func tokenRejected(_ rejected: String) async
 }
 
 /// A fixed token, for validating a pasted token and for the live tests.
@@ -101,6 +105,7 @@ struct StaticTokenProvider: BearerTokenProvider {
     let token: @Sendable () -> String?
     func validAccessToken() async throws -> String? { token() }
     func tokenAfterUnauthorized(rejected: String) async throws -> String? { nil }
+    func tokenRejected(_ rejected: String) async {}
 }
 
 // MARK: - Session
@@ -113,11 +118,16 @@ struct StaticTokenProvider: BearerTokenProvider {
 /// - the new pair is saved to the Keychain before any waiter gets the new token;
 /// - a refresh whose outcome is unknown is never retried automatically. The old pair is kept, and the next
 ///   attempt waits out `ambiguousRefreshCooldown`. If that attempt gets `invalid_grant`, the session ends.
+///
+/// When the session ends on its own (`invalid_grant`, or a token Hardcover keeps rejecting), the dead
+/// credential is removed and `onSessionExpired` runs. The app does not sign out: it pauses the offline queue,
+/// keeps every queued change and the cached library, and asks the user to sign in again
+/// (`SessionReauthentication`). The new session is accepted only for the same Hardcover account.
 actor AuthSession: BearerTokenProvider {
     static let shared = AuthSession(store: KeychainCredentialStore(), oauth: HardcoverOAuth())
 
     enum AuthError: LocalizedError, Equatable {
-        /// The refresh token was rejected. The user has been signed out.
+        /// The refresh token was rejected. The user has to sign in again; queued changes are kept.
         case sessionExpired
         /// A refresh failed in a way that may have reached Hardcover; it is not retried right away.
         case refreshUnavailable
@@ -130,7 +140,7 @@ actor AuthSession: BearerTokenProvider {
         }
     }
 
-    static let sessionExpiredMessage = "Session expired, sign in again."
+    static let sessionExpiredMessage = "Your Hardcover session expired. Sign in again."
     /// Refresh this long before the access token expires.
     static let refreshLeeway: TimeInterval = 300
     static let ambiguousRefreshCooldown: TimeInterval = 30
@@ -148,7 +158,8 @@ actor AuthSession: BearerTokenProvider {
     private nonisolated let epoch = OSAllocatedUnfairLock(initialState: 0)
     private var cachedEpoch = 0
 
-    /// Runs on the main actor after `invalid_grant` ended the session. The app signs out and shows the message.
+    /// Runs on the main actor after the session ended on its own (`invalid_grant`, or a token Hardcover keeps
+    /// rejecting). The app pauses syncing and asks the user to sign in again; it does not sign out.
     private var onSessionExpired: (@MainActor @Sendable () -> Void)?
 
     init(store: any CredentialStore, oauth: HardcoverOAuth, now: @escaping @Sendable () -> Date = { .now }) {
@@ -202,6 +213,19 @@ actor AuthSession: BearerTokenProvider {
         // Another caller refreshed while this request was in flight.
         if oauthCredential.accessToken != rejected { return oauthCredential.accessToken }
         return try await refresh().accessToken
+    }
+
+    /// The stored token was rejected for good. Removes it (revoking an OAuth refresh token, best effort, so no
+    /// live authorization is left behind) and asks the app to get a new session. A token that is no longer
+    /// the stored one (a refresh or a new sign-in happened meanwhile) is ignored.
+    func tokenRejected(_ rejected: String) async {
+        guard let credential = currentCredential(), credential.bearerToken == rejected else { return }
+        let rejectedEpoch = epoch.withLock { $0 }
+        await endSession(expectedEpoch: rejectedEpoch)
+        if case .oauth(let oauthCredential) = credential {
+            let endpoints = await resolvedEndpoints()
+            await oauth.revoke(token: oauthCredential.refreshToken, endpoints: endpoints)
+        }
     }
 
     // MARK: Refresh
@@ -287,9 +311,22 @@ actor AuthSession: BearerTokenProvider {
 
     /// Exchanges an authorization code and stores the OAuth credential.
     func completeSignIn(code: String, codeVerifier: String) async throws {
+        try signIn(.oauth(try await exchange(code: code, codeVerifier: codeVerifier)))
+    }
+
+    /// Exchanges an authorization code without storing the result. Signing in again after the session expired
+    /// checks the account first (`SessionReauthentication`) and stores the credential with `signIn` only when it
+    /// is the same account. The exchange is not a refresh, so it does not touch the stored pair.
+    func exchange(code: String, codeVerifier: String) async throws -> OAuthCredential {
         let endpoints = await resolvedEndpoints()
         let response = try await oauth.exchange(code: code, codeVerifier: codeVerifier, endpoints: endpoints)
-        try signIn(.oauth(try OAuthCredential(response: response, now: now())))
+        return try OAuthCredential(response: response, now: now())
+    }
+
+    /// Revokes a refresh token that was never stored (a sign-in for the wrong account). Best effort.
+    func revoke(refreshToken: String) async {
+        let endpoints = await resolvedEndpoints()
+        await oauth.revoke(token: refreshToken, endpoints: endpoints)
     }
 
     /// Revokes the refresh token (best effort), then clears the Keychain. `SessionCleanup` runs after.
