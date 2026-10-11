@@ -82,3 +82,18 @@ Also, inserting an entry directly with status 2 creates an open read. The first 
 - Change the status, then adopt the read the server created: fetch it, with retries for read lag.
 - Progress updates go to that open read.
 - `insert_user_book_read` is only for adding a past read in read history, or for logging progress on a book with status 2 that has no open read.
+
+## A rating changes the status; a review does not (live, 2026-10-11)
+These were tested on temporary entries that were Private from creation, then deleted.
+
+| Status when `update_user_book(rating:)` is sent | Server effect |
+| --- | --- |
+| 1 Want to Read | **status becomes 3 (Read)**. The mutation's reply already shows status 3. |
+| 2 Currently Reading | **status becomes 3, and the open read is finished** (`finished_at` = today, `progress_pages` = the full page count, `read_count` 1) |
+| 4 Paused | no change |
+| 5 DNF | no change |
+
+- Clearing the rating (`rating: null`) does **not** change the status back.
+- Saving `review_slate` does **not** change the status in either 1 or 2, and creates no read.
+- `review_raw` joins slate paragraphs with a blank line: two paragraphs `"Probe one."` and `"Probe two."` are stored as `"Probe one.\n\nProbe two."`. Text typed with single newlines therefore reads back with double newlines when taken from `review_raw`.
+- Several quick status changes (`2 → 3 → 1`, and `2 → 3 → 4 → 5 → 6 → 1`) all stuck at the final value, so there is no race there. In the live write test, the "final status 3 instead of 1" came from the **rating** step that followed, not from the status changes.
