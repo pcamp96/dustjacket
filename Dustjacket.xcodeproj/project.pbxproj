@@ -571,10 +571,15 @@
 				BuildIndependentTargetsInParallel = YES;
 				LastUpgradeCheck = 1500;
 				TargetAttributes = {
+					7907AD21D6C577F0F30D130F = {
+						DevelopmentTeam = 7YRDJ7AV9J;
+					};
 					8793D27E3B8462B5860901BF = {
+						DevelopmentTeam = 7YRDJ7AV9J;
 						ProvisioningStyle = Automatic;
 					};
 					B363456C3C43B3E9DD7E3454 = {
+						DevelopmentTeam = 7YRDJ7AV9J;
 						ProvisioningStyle = Automatic;
 					};
 				};
@@ -875,6 +880,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
 				DEBUG_INFORMATION_FORMAT = dwarf;
+				DEVELOPMENT_TEAM = 7YRDJ7AV9J;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
 				GCC_C_LANGUAGE_STANDARD = gnu11;
@@ -989,6 +995,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DEVELOPMENT_TEAM = 7YRDJ7AV9J;
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				GCC_C_LANGUAGE_STANDARD = gnu11;
