@@ -297,6 +297,12 @@ struct HardcoverTrendingBook: Codable, Sendable {
     let users_count: Int?
 }
 
+/// The `books_trending` payload: book ids in trending order, or an error message.
+struct HardcoverTrendingIDsResponse: Codable, Sendable {
+    let ids: [Int?]?
+    let error: String?
+}
+
 // MARK: - Goals
 
 struct HardcoverGoal: Codable, Sendable {
@@ -372,3 +378,27 @@ struct HardcoverListIDMutationResponse: Codable, Sendable {
     let list: HardcoverOptionalIDResponse?
 }
 
+
+// MARK: - Finished reads (stats)
+
+/// A `{ pages }` reference, used for an edition or a book.
+struct HardcoverPagesRef: Codable, Sendable {
+    let pages: Int?
+}
+
+struct HardcoverFinishedRead: Codable, Sendable {
+    let id: Int
+    let finished_at: String?
+    let edition: HardcoverPagesRef?
+}
+
+/// A library entry with the reads that finished in the requested window.
+struct HardcoverFinishedUserBook: Codable, Sendable {
+    let id: Int
+    let book: HardcoverPagesRef?
+    let user_book_reads: [HardcoverFinishedRead]?
+}
+
+struct HardcoverMeFinishedUserBooks: Codable, Sendable {
+    let user_books: [HardcoverFinishedUserBook]
+}

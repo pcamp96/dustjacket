@@ -4,6 +4,7 @@ import SwiftUI
 /// or the edition for an ISBN, including the missing-ISBN import flow.
 struct SearchView: View {
     let hardcoverService: HardcoverServiceProtocol
+    var currentUserId: Int? = nil
 
     @State private var query = ""
     @State private var results: [HardcoverSearchResult] = []
@@ -38,6 +39,13 @@ struct SearchView: View {
         .listStyle(.insetGrouped)
         .searchable(text: $query, prompt: "Books, authors, or ISBN")
         .navigationDestination(for: Book.self) { BookDetailView(book: $0) }
+        .navigationDestination(for: PublicListRoute.self) { route in
+            ListDetailView(
+                title: route.name,
+                publicListID: route.id,
+                hardcoverService: hardcoverService
+            )
+        }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
@@ -90,14 +98,7 @@ struct SearchView: View {
             Text("Scan the barcode on the back of a book. You can also type an ISBN into search.")
         }
 
-        if recents.queries.isEmpty {
-            ContentUnavailableView(
-                "Search Hardcover",
-                systemImage: "magnifyingglass",
-                description: Text("Search by title, author, or ISBN.")
-            )
-            .listRowBackground(Color.clear)
-        } else {
+        if !recents.queries.isEmpty {
             Section {
                 ForEach(recents.queries, id: \.self) { recent in
                     Button {
@@ -120,6 +121,8 @@ struct SearchView: View {
                 }
             }
         }
+
+        DiscoverSections(hardcoverService: hardcoverService, currentUserId: currentUserId)
     }
 
     // MARK: - Results

@@ -55,24 +55,28 @@ struct ContentView: View {
             Tab("Home", systemImage: "house", value: AppTab.home) {
                 NavigationStack {
                     HomeView()
+                        .syncStatusToolbar()
                 }
             }
 
             Tab("Library", systemImage: "books.vertical", value: AppTab.library) {
                 NavigationStack {
                     LibraryView()
+                        .syncStatusToolbar()
                 }
             }
 
             Tab("Search", systemImage: "magnifyingglass", value: AppTab.search, role: .search) {
                 NavigationStack {
-                    SearchView(hardcoverService: hardcoverService)
+                    SearchView(hardcoverService: hardcoverService, currentUserId: currentUser?.id)
+                        .syncStatusToolbar()
                 }
             }
 
             Tab("You", systemImage: "person.crop.circle", value: AppTab.you) {
                 NavigationStack {
                     YouView(user: currentUser, hardcoverService: hardcoverService)
+                        .syncStatusToolbar()
                 }
             }
         }
@@ -119,7 +123,6 @@ struct ContentView: View {
         SyncManager.shared.configure(service: hardcoverService, context: modelContext)
         GoalManager.shared.configure(service: hardcoverService)
         ActivityManager.shared.configure(service: hardcoverService)
-        ProfileManager.shared.configure(service: hardcoverService)
         EditionImportManager.shared.configure(service: hardcoverService, context: modelContext)
     }
 

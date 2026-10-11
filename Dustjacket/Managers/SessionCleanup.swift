@@ -16,7 +16,6 @@ enum SessionCleanup {
         DJListMigrationManager.shared.reset()
         GoalManager.shared.resetState(clearConfiguration: true)
         ActivityManager.shared.resetState(clearConfiguration: true)
-        ProfileManager.shared.resetState(clearConfiguration: true)
 
         // The token is removed here too, so every sign-out path ends the session the same way.
         KeychainManager.deleteToken()

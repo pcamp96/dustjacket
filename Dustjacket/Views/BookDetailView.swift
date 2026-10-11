@@ -705,7 +705,7 @@ struct BookDetailView: View {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let entry = trimmed.isEmpty ? nil : trimmed
         model.addPendingJournal(event: event, entry: entry, bookId: book.id)
-        SyncManager.shared.enqueueInsertReadingJournal(bookId: book.id, event: event, entry: entry, privacySettingId: 1)
+        SyncManager.shared.enqueueInsertReadingJournal(bookId: book.id, event: event, entry: entry, privacySettingId: PrivacyDefaults.journalPrivacyId)
     }
 
     private func saveNotes(_ text: String) {

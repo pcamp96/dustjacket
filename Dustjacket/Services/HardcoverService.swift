@@ -15,6 +15,8 @@ protocol HardcoverServiceProtocol: Sendable {
     func upsertBookByISBN(_ isbn: String) async throws -> ISBNImportSubmissionResult
     func getEditionsByBookId(_ bookId: Int) async throws -> [HardcoverEdition]
     func getTrendingBooks(from: String, to: String, limit: Int, offset: Int) async throws -> [HardcoverTrendingBook]
+    /// The signed-in user's reads finished on or after `since` (yyyy-MM-dd), grouped by library entry.
+    func getFinishedReads(since: String) async throws -> [HardcoverFinishedUserBook]
 
     // Library (user_books)
     func getUserBooks(statusId: Int?, limit: Int, offset: Int) async throws -> [HardcoverUserBook]
@@ -371,37 +373,44 @@ final class HardcoverService: HardcoverServiceProtocol, @unchecked Sendable {
         )
     }
 
+    /// Trending books for a date range. `books_trending` returns only ids, so the books are fetched by id
+    /// afterwards and kept in trending order.
     func getTrendingBooks(from: String, to: String, limit: Int = 20, offset: Int = 0) async throws -> [HardcoverTrendingBook] {
         let query = """
-        query TrendingBooks($from: date!, $to: date!, $limit: Int!, $offset: Int!) {
+        query TrendingIDs($from: date!, $to: date!, $limit: Int!, $offset: Int!) {
             books_trending(from: $from, to: $to, limit: $limit, offset: $offset) {
-                book {
-                    id
-                    title
-                    slug
-                    pages
-                    image {
-                        url
-                    }
-                    cached_contributors
-                    book_series {
-                        series {
-                            id
-                            name
-                        }
-                        position
-                    }
-                }
-                users_count
+                ids
+                error
             }
         }
         """
-        return try await client.execute(
+        let response: HardcoverTrendingIDsResponse = try await client.execute(
             query: query,
             variables: ["from": from, "to": to, "limit": limit, "offset": offset],
             responseKeyPath: "books_trending",
-            responseType: [HardcoverTrendingBook].self
+            responseType: HardcoverTrendingIDsResponse.self
         )
+        if let error = response.error, !error.isEmpty {
+            throw GraphQLClientError.graphQLErrors([error])
+        }
+        let ids = (response.ids ?? []).compactMap { $0 }
+        guard !ids.isEmpty else { return [] }
+
+        let booksQuery = """
+        query BooksByIDs($ids: [Int!]!) {
+            books(where: { id: { _in: $ids } }) {
+                \(HardcoverSelections.book)
+            }
+        }
+        """
+        let books: [HardcoverBook] = try await client.execute(
+            query: booksQuery,
+            variables: ["ids": ids],
+            responseKeyPath: "books",
+            responseType: [HardcoverBook].self
+        )
+        let byID = Dictionary(books.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return ids.compactMap { id in byID[id].map { HardcoverTrendingBook(book: $0, users_count: nil) } }
     }
 
     // MARK: - Goals

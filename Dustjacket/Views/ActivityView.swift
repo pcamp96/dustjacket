@@ -6,45 +6,36 @@ struct ActivityView: View {
     var body: some View {
         Group {
             if activityManager.isLoading && activityManager.activities.isEmpty {
-                ProgressView("Loading activity...")
+                ProgressView("Loading activity…")
             } else if activityManager.activities.isEmpty {
                 ContentUnavailableView(
-                    "No Activity Yet",
-                    systemImage: "bell.fill",
-                    description: Text("Your reading activity will appear here as you add and read books.")
+                    activityManager.errorMessage == nil ? "No Activity Yet" : "Could Not Load Activity",
+                    systemImage: activityManager.errorMessage == nil ? "clock.arrow.circlepath" : "exclamationmark.triangle",
+                    description: Text(activityManager.errorMessage ?? "Your recent library changes will appear here as you add and read books.")
                 )
             } else {
                 List(activityManager.activities) { activity in
                     HStack(spacing: 12) {
-                        if let coverURL = activity.bookCoverURL, let url = URL(string: coverURL) {
-                            AsyncImage(url: url) { image in
-                                image.resizable().scaledToFill()
-                            } placeholder: {
-                                RoundedRectangle(cornerRadius: 4).fill(.quaternary)
-                            }
-                            .frame(width: 40, height: 60)
-                            .clipShape(RoundedRectangle(cornerRadius: 4))
-                        }
+                        BookCoverView(url: activity.bookCoverURL, width: 40, height: 60, cornerRadius: 4)
 
-                        VStack(alignment: .leading, spacing: 2) {
+                        VStack(alignment: .leading, spacing: 3) {
                             if let title = activity.bookTitle {
                                 Text(title)
                                     .font(.subheadline.bold())
-                                    .lineLimit(1)
+                                    .lineLimit(2)
                             }
-
-                            Text("You \(activity.event)")
+                            Text(activity.event)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
-
-                            if !activity.createdAt.isEmpty {
-                                Text(activity.createdAt.prefix(10))
+                            if let date = HardcoverDateFormat.isoDate(from: activity.createdAt) {
+                                Text(date, style: .relative)
                                     .font(.caption2)
                                     .foregroundStyle(.tertiary)
                             }
                         }
                     }
                     .padding(.vertical, 2)
+                    .accessibilityElement(children: .combine)
                 }
                 .listStyle(.plain)
             }

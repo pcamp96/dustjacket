@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The You tab: the account header and the places that hang off it.
+/// The You tab: the account header, reading stats and goals, the user's lists and activity, and Settings.
 struct YouView: View {
     let user: HardcoverUser?
     let hardcoverService: HardcoverServiceProtocol
@@ -15,6 +15,12 @@ struct YouView: View {
 
             Section("Reading") {
                 NavigationLink {
+                    StatsView(hardcoverService: hardcoverService)
+                } label: {
+                    Label("Stats", systemImage: "chart.bar")
+                }
+
+                NavigationLink {
                     GoalsView()
                 } label: {
                     Label("Goals", systemImage: "target")
@@ -23,13 +29,7 @@ struct YouView: View {
                 NavigationLink {
                     ActivityView()
                 } label: {
-                    Label("Activity", systemImage: "bell")
-                }
-
-                NavigationLink {
-                    StatsView(user: user)
-                } label: {
-                    Label("Stats", systemImage: "chart.bar")
+                    Label("Activity", systemImage: "clock.arrow.circlepath")
                 }
             }
 
@@ -40,24 +40,16 @@ struct YouView: View {
                     Label("Lists", systemImage: "list.bullet")
                 }
 
-                NavigationLink {
-                    LegacyListMigrationView()
-                } label: {
-                    LabeledContent {
-                        if !migration.legacyLists.isEmpty {
-                            Text("\(migration.legacyLists.count) found")
-                        }
+                if !migration.legacyLists.isEmpty {
+                    NavigationLink {
+                        LegacyListMigrationView()
                     } label: {
-                        Label("Migrate [DJ] Lists", systemImage: "arrow.triangle.swap")
+                        LabeledContent {
+                            Text("\(migration.legacyLists.count) found")
+                        } label: {
+                            Label("Migrate [DJ] Lists", systemImage: "arrow.triangle.swap")
+                        }
                     }
-                }
-            }
-
-            Section("Discover") {
-                NavigationLink {
-                    ExploreView(hardcoverService: hardcoverService)
-                } label: {
-                    Label("Explore", systemImage: "safari")
                 }
             }
 
@@ -88,15 +80,14 @@ struct YouView: View {
                 .clipShape(Circle())
                 .accessibilityHidden(true)
 
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text(user?.username ?? "Your account")
                     .font(.headline)
-                HStack(spacing: 6) {
-                    if let count = user?.books_count {
-                        Text("\(count) books")
-                    }
-                    if let followers = user?.followers_count {
-                        Text("· \(followers) followers")
+                    .lineLimit(1)
+                ViewThatFits(in: .horizontal) {
+                    countsLine
+                    VStack(alignment: .leading, spacing: 2) {
+                        countsLine
                     }
                 }
                 .font(.caption)
@@ -105,6 +96,20 @@ struct YouView: View {
         }
         .padding(.vertical, 4)
         .accessibilityElement(children: .combine)
+    }
+
+    private var countsLine: some View {
+        HStack(spacing: 6) {
+            if let count = user?.books_count {
+                Text("\(count) \(count == 1 ? "book" : "books")")
+            }
+            if let followers = user?.followers_count {
+                Text("· \(followers) \(followers == 1 ? "follower" : "followers")")
+            }
+            if let following = user?.followed_users_count {
+                Text("· \(following) following")
+            }
+        }
     }
 
     @ViewBuilder

@@ -245,10 +245,10 @@ Stage 2 deferred:
 - [x] Library (Owned / Wishlist / All segments, format, status and series filters, sort, search, grid and list, context menus, swipe actions, series view with owned, read and missing volumes)
 - [x] Search + scanner + scan result sheet + batch scan (Stage 3b)
 - [x] Book detail + copies + status menu + progress sheet + read history + review/journal/notes (Stage 3b)
-- [ ] You: profile, stats (Charts), goals, lists + list detail, activity, settings (sync status, failed mutations, migration) (Stage 3b; the shell, migration entry and sign-out are in place)
-- [ ] Explore fixed/relocated (Stage 3b; Explore is reachable from You > Discover and still uses the old `getUserLists` popular query)
-- [ ] Accessibility, haptics, empty states, image caching (Stage 3a covers Home, Library, sign-in and the cover cache; the rest is Stage 3b)
-  - Deferred: Dynamic Type, VoiceOver and layout passes on device have not been run. See the Stage 3b notes.
+- [x] You: profile, stats (Charts), goals, lists + list detail, activity, settings (sync status, failed mutations, migration) (Stage 3c)
+- [x] Explore fixed/relocated (Stage 3c; Discover sections in Search's browse state, featured and popular public lists, trending, your own lists excluded)
+- [ ] Accessibility, haptics, empty states, image caching (Stage 3a covers Home, Library, sign-in and the cover cache; Stage 3c adds labels, relative dates and empty states on the You, Search and list screens)
+  - Deferred: Dynamic Type, VoiceOver and layout passes on device have not been run. See the Stage 3c notes.
 
 Stage 3a notes:
 - Liquid Glass is applied with `.buttonStyle(.glass)` only on the Reading Now progress button. The tab bar and toolbars use the system glass. `GlassModifiers` is deleted.
@@ -284,6 +284,17 @@ Stage 3b deferred (not done, and why):
 - Audiobook copies added from the edition picker show no length until the owned list reloads, because `Edition` has no `audio_seconds`.
 - Batch-add sound (system sound 1057), the camera flow and the scanner overlays need a physical-device check.
 - The `edition_owned` toggle behaviour is still unverified against a live token (see "Needs the user").
+
+Stage 3c notes:
+- You tab: profile header (username, books, followers, following), Reading (Stats, Goals, Activity), Collection (Lists, and Migrate [DJ] Lists only when old lists are found), Settings and the Hardcover profile link. The stub `ProfileManager` and `UserProfile` are deleted. No Social screen existed in the code, so there was nothing to remove.
+- Stats (`StatsView`, Swift Charts): tiles for books finished this year, pages finished and owned copies. Charts for finishes by month, owned copies by format and books by status. The pure logic is `ReadingStats`, with 5 tests. Finished reads come from the new `getFinishedReads(since:)` (`me.user_books` filtered by `user_book_reads.finished_at`). Pages use the edition's pages, falling back to the book's. This query has not been checked against the live API.
+- Lists: `AllListsView` shows your lists (hides legacy `[DJ]` lists). Each list opens `ListDetailView`, which shows its books and opens Book detail. Public lists load through `getPublicListDetail`.
+- Explore: `ExploreView` is deleted. `DiscoverSections` sits in Search's browse state and shows Trending, Featured and Popular public lists. Public lists are queried with `getPublicLists`. Lists owned by the signed-in user are excluded, which fixes the bug where your own lists showed as "Popular".
+- Trending bug fixed: `books_trending` returns `{ ids, error }` in the schema, not a list of `{ book }`. `getTrendingBooks` now reads the ids and then fetches the books with `books(where: { id: { _in } })`, keeping the trending order. This is a schema-based fix, not verified live.
+- Sync: `SyncStatusSection` (pending, failed, Retry, Discard) is used by Settings and the sync sheet. `syncStatusToolbar()` adds a toolbar item to each tab while writes are pending or failed.
+- Settings: sync, migration, journal privacy default (`PrivacyDefaults`, used by new journal entries), About (version, website, token page on Hardcover) and Sign Out through `SessionCleanup`.
+- Activity: relative dates (`Text(date, style: .relative)`). Event labels now read as sentences.
+- Verification: build succeeds and the full suite passes (110 tests, 0 failures). Not verified: the look of the new screens on device or simulator, the live Hardcover queries for finished reads and trending, and VoiceOver and Dynamic Type passes.
 
 ### Stage 4: System integration
 - [ ] Widgets + App Group snapshot

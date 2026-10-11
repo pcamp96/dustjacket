@@ -29,18 +29,22 @@ final class ActivityManager: ObservableObject {
     func fetchActivities() async {
         guard let service = hardcoverService else { return }
         isLoading = true
+        errorMessage = nil
+        defer { isLoading = false }
 
-        // Use getUserBooks as a proxy for activity — shows recent library changes
+        // Recent library changes, newest first. Hardcover has no separate activity feed for this view.
         do {
             let userBooks = try await service.getUserBooks(statusId: nil, limit: 20, offset: 0)
-            activities = userBooks.enumerated().map { index, ub in
+            activities = userBooks.map { ub in
                 let statusLabel: String
                 switch ub.status_id {
-                case 1: statusLabel = "wants to read"
-                case 2: statusLabel = "started reading"
-                case 3: statusLabel = "finished"
-                case 5: statusLabel = "did not finish"
-                default: statusLabel = "added"
+                case 1: statusLabel = "Added to Want to Read"
+                case 2: statusLabel = "Started reading"
+                case 3: statusLabel = "Finished reading"
+                case 4: statusLabel = "Paused"
+                case 5: statusLabel = "Did not finish"
+                case 6: statusLabel = "Ignored"
+                default: statusLabel = "Added to library"
                 }
 
                 return ActivityItem(
@@ -55,8 +59,6 @@ final class ActivityManager: ObservableObject {
         } catch {
             errorMessage = error.localizedDescription
         }
-
-        isLoading = false
     }
 }
 

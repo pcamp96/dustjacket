@@ -181,6 +181,12 @@ final class TestHardcoverService: HardcoverServiceProtocol, @unchecked Sendable 
         trendingResult
     }
 
+    var finishedReadsResult: [HardcoverFinishedUserBook] = []
+
+    func getFinishedReads(since: String) async throws -> [HardcoverFinishedUserBook] {
+        finishedReadsResult
+    }
+
     var bookDescriptionResult: String?
 
     func getBookDescription(bookId: Int) async throws -> String? {
@@ -296,7 +302,6 @@ func resetSharedState() {
     DJListMigrationManager.shared.reset()
     GoalManager.shared.resetState(clearConfiguration: true)
     ActivityManager.shared.resetState(clearConfiguration: true)
-    ProfileManager.shared.resetState(clearConfiguration: true)
 }
 
 func makeUser(id: Int = 1, username: String = "reader") -> HardcoverUser {
