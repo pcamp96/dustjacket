@@ -376,6 +376,11 @@ struct HardcoverListBookIDResponse: Codable, Sendable {
     let list_book: HardcoverOptionalIDResponse?
 }
 
+/// `delete_list` (ListDeleteType). The schema has no `id` on this type.
+struct HardcoverSuccessResponse: Codable, Sendable {
+    let success: Bool
+}
+
 /// `insert_list` (ListIdType).
 struct HardcoverListIDMutationResponse: Codable, Sendable {
     let id: Int?

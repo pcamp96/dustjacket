@@ -17,6 +17,8 @@ struct Edition: Identifiable, Codable, Hashable, Sendable {
     let seriesID: Int?
     let seriesName: String?
     let seriesPosition: Double?
+    /// Total audio length, for audiobook editions.
+    var audioSeconds: Int? = nil
 }
 
 extension Edition {
@@ -34,7 +36,9 @@ extension Edition {
         self.title = hcEdition.title
         self.isbn13 = hcEdition.isbn_13
         self.isbn10 = hcEdition.isbn_10
-        self.format = BookFormat.from(editionFormat: hcEdition.edition_format)
+        // Edition, physical and reading format, like ownership and the Library filter.
+        self.format = BookFormat.detect(hcEdition)
+        self.audioSeconds = hcEdition.audio_seconds
         self.pageCount = hcEdition.pages
         self.releaseDate = hcEdition.release_date
         self.coverURL = hcEdition.image?.url ?? hcEdition.book?.image?.url

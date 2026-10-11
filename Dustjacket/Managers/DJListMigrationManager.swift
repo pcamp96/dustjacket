@@ -38,12 +38,27 @@ final class DJListMigrationManager: ObservableObject {
     /// True only after a run with no failures, or a preview that found nothing left to migrate.
     /// Deleting old lists requires it, so a partial migration never loses the only copy of its data.
     @Published private(set) var verified = false
+    /// Set when the user accepted that the books in `plan.notMigrated` lose their only record.
+    @Published private(set) var unmigratedAcknowledged = false
+    /// Shown when the lists changed after the preview, so the deletion stopped.
+    @Published private(set) var cleanupNotice: String?
+
+    /// The lists and books the preview was built from. Deletion is limited to these, so a book added
+    /// to an old list after the preview (for example, from another device) is never deleted unmigrated.
+    private var plannedSources: [Int: Set<Int>] = [:]
 
     private init() {}
 
-    /// The delete action is offered only when the migration finished cleanly in this session.
+    /// The delete action is offered only when the migration finished cleanly in this session, and every
+    /// entry is on Hardcover natively (or the user accepted losing the ones that cannot be migrated).
     var canDeleteLegacyLists: Bool {
         phase == .finished && verified && failures.isEmpty && !legacyLists.isEmpty
+            && (plan.notMigrated.isEmpty || unmigratedAcknowledged)
+    }
+
+    /// The user confirmed that books with no edition in the list's format may lose their `[DJ]` record.
+    func acknowledgeUnmigrated() {
+        unmigratedAcknowledged = true
     }
 
     private var service: HardcoverServiceProtocol? {
@@ -87,7 +102,10 @@ final class DJListMigrationManager: ObservableObject {
         phase = .loading
         failures = []
         verified = false
+        unmigratedAcknowledged = false
+        cleanupNotice = nil
         plan = DJListMigrationPlan()
+        plannedSources = [:]
 
         let sources = await detectLegacyLists()
         if let detectionError {
@@ -100,8 +118,13 @@ final class DJListMigrationManager: ObservableObject {
         }
 
         do {
-            // Ownership and books must be current before the plan is made.
-            await LibraryManager.shared.refreshAll()
+            // Ownership and books must be current before the plan is made. `refreshAll` waits for a load
+            // already in flight and then loads again. A plan built from a partial or cached library could
+            // pick the wrong editions or add duplicates, so a failed load stops here.
+            guard await LibraryManager.shared.refreshAll() else {
+                phase = .failed("Couldn't load your library from Hardcover, so the preview was not built. \(LibraryManager.shared.errorMessage ?? "")")
+                return
+            }
 
             let bookIds = Set(sources.flatMap(\.bookIds))
             var editions: [Int: [MigrationEdition]] = [:]
@@ -121,11 +144,16 @@ final class DJListMigrationManager: ObservableObject {
             var books: [Int: MigrationBook] = [:]
             for bookId in bookIds {
                 let book = library.book(withID: bookId)
+                // The user's edition format is read from the fetched editions, which use the same detection
+                // (edition, physical and reading format) as the candidates.
+                let userEditionFormat = book?.editionId.flatMap { editionId in
+                    editions[bookId]?.first { $0.editionId == editionId }?.format
+                } ?? book?.editionFormat.flatMap { BookFormat.from(editionFormat: $0) }
                 books[bookId] = MigrationBook(
                     bookId: bookId,
                     inLibrary: book?.userBookId != nil,
                     userBookEditionId: book?.editionId,
-                    userBookEditionFormat: book?.editionFormat.flatMap { BookFormat.from(editionFormat: $0) }
+                    userBookEditionFormat: userEditionFormat
                 )
             }
 
@@ -134,8 +162,11 @@ final class DJListMigrationManager: ObservableObject {
                 books: books,
                 editions: editions,
                 owned: library.ownedEditionKeys(),
-                wanted: library.wishedEditionKeys()
+                wanted: library.wishedEditionKeys(),
+                ownedFormats: library.ownedFormatKeys(),
+                wantedFormats: library.wishedFormatKeys()
             )
+            plannedSources = Dictionary(sources.map { ($0.listId, Set($0.bookIds)) }, uniquingKeysWith: { $0.union($1) })
             // Nothing left to migrate, so the old lists hold nothing that is missing from Hardcover.
             verified = plan.isEmpty
             phase = plan.isEmpty ? .finished : .ready
@@ -157,12 +188,23 @@ final class DJListMigrationManager: ObservableObject {
         failures = []
         verified = false
 
-        // edition_owned is a toggle. Read the server's Owned list once, then skip anything already there.
+        // The migration writes directly (it has its own progress and failure list). The offline queue is
+        // paused meanwhile, so a queued `edition_owned` cannot toggle an edition between the server check
+        // below and the migration's own call.
+        await MutationQueue.shared.suspend()
+
+        // edition_owned is a toggle, and wishlist rows can duplicate. Read both from the server once,
+        // then skip anything already there.
         var ownedOnServer: Set<Int>
+        var wishedOnServer: Set<EditionKey>
         do {
             ownedOnServer = Set(try await service.fetchOwnedListEntries().compactMap(\.edition_id))
+            wishedOnServer = Set(try await service.fetchWishlistEntries().compactMap { row in
+                row.edition_id.map { EditionKey(bookId: row.book_id, editionId: $0) }
+            })
         } catch {
-            phase = .failed("Couldn't read your Owned list from Hardcover. Nothing was changed. \(error.localizedDescription)")
+            await MutationQueue.shared.resume()
+            phase = .failed("Couldn't read your Owned list and wishlist from Hardcover. Nothing was changed. \(error.localizedDescription)")
             return
         }
 
@@ -176,13 +218,16 @@ final class DJListMigrationManager: ObservableObject {
                     }
 
                 case .addToWishlist(let key, _):
-                    if !library.isEditionWanted(bookId: key.bookId, editionId: key.editionId) {
+                    if !wishedOnServer.contains(key) {
                         let listId = try await service.findOrCreateWishlistListId()
                         _ = try await service.addEditionToList(bookId: key.bookId, editionId: key.editionId, listId: listId)
+                        wishedOnServer.insert(key)
                     }
 
                 case .setWantToRead(let bookId):
-                    if library.userBookId(for: bookId) == nil {
+                    // The entry may exist on Hardcover even when the local library does not show it.
+                    if library.userBookId(for: bookId) == nil,
+                       try await service.fetchUserBookDetail(bookId: bookId) == nil {
                         _ = try await service.insertUserBook(bookId: bookId, statusId: ReadLifecyclePlanner.wantToReadStatusId, editionId: nil)
                     }
                 }
@@ -192,6 +237,7 @@ final class DJListMigrationManager: ObservableObject {
             }
         }
 
+        await MutationQueue.shared.resume()
         await library.refreshAll()
         verified = failures.isEmpty
         phase = .finished
@@ -204,12 +250,27 @@ final class DJListMigrationManager: ObservableObject {
     func deleteLegacyLists(confirmed: Bool) async {
         guard confirmed, canDeleteLegacyLists, let service else { return }
         cleanupFailures = []
-        for source in legacyLists {
+        cleanupNotice = nil
+
+        // Read the lists again. Only lists whose books were all in the preview are deleted.
+        let current = await detectLegacyLists()
+        if detectionError != nil { return }
+        var changed: [String] = []
+        for source in current {
+            guard let planned = plannedSources[source.listId], Set(source.bookIds).isSubset(of: planned) else {
+                changed.append(source.name)
+                continue
+            }
             do {
                 try await service.deleteList(id: source.listId)
             } catch {
                 cleanupFailures.append(Failure(description: source.name, message: error.localizedDescription))
             }
+        }
+        if !changed.isEmpty {
+            // Something was added after the preview. It has not been migrated, so preview again first.
+            verified = false
+            cleanupNotice = "Not deleted because they changed after the preview: \(changed.joined(separator: ", ")). Preview the migration again."
         }
         await detectLegacyLists()
     }
@@ -223,6 +284,9 @@ final class DJListMigrationManager: ObservableObject {
         cleanupFailures = []
         detectionError = nil
         verified = false
+        unmigratedAcknowledged = false
+        cleanupNotice = nil
+        plannedSources = [:]
     }
 
     private static func describe(_ action: MigrationAction) -> String {

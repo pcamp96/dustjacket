@@ -60,9 +60,37 @@ struct ProgressUpdateSheet: View {
 
         _mode = State(initialValue: initialMode)
         _pages = State(initialValue: currentPage)
-        _percent = State(initialValue: min(max(currentPercent, 0), 100))
+        _percent = State(initialValue: Self.initialPercent(
+            currentPercent: currentPercent,
+            currentPage: currentPage,
+            totalPages: totalPages,
+            currentSeconds: currentSeconds,
+            totalSeconds: totalSeconds,
+            isAudiobook: isAudiobook
+        ))
         _hours = State(initialValue: currentSeconds / 3600)
         _minutes = State(initialValue: (currentSeconds % 3600) / 60)
+    }
+
+    /// The percent to start from. A local update clears the server percent, so it is derived from the
+    /// current pages (or time) when needed. Starting at 0 would let a small nudge move progress backwards.
+    static func initialPercent(
+        currentPercent: Double,
+        currentPage: Int,
+        totalPages: Int?,
+        currentSeconds: Int,
+        totalSeconds: Int?,
+        isAudiobook: Bool
+    ) -> Double {
+        var value = currentPercent
+        if value <= 0 {
+            if isAudiobook, let totalSeconds, totalSeconds > 0 {
+                value = Double(currentSeconds) / Double(totalSeconds) * 100
+            } else if !isAudiobook, let totalPages, totalPages > 0 {
+                value = Double(currentPage) / Double(totalPages) * 100
+            }
+        }
+        return min(max(value.rounded(), 0), 100)
     }
 
     /// Percent needs a known total. Without one, the sheet offers only pages or time.

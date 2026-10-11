@@ -110,9 +110,10 @@ final class ReadLifecyclePlannerTests: XCTestCase {
 
     func testFinishWithoutAnOpenReadRecordsAFinishedRead() {
         let plan = ReadLifecyclePlanner.finish(state: state(status: 2, openRead: false), today: today)
+        // The start date is unknown, so none is invented.
         XCTAssertEqual(plan, [
             .setStatus(3),
-            .insertRead(editionId: 10, startedAt: today, finishedAt: today, progressPages: nil, progressSeconds: nil)
+            .insertRead(editionId: 10, startedAt: nil, finishedAt: today, progressPages: nil, progressSeconds: nil)
         ])
     }
 
@@ -131,7 +132,7 @@ final class ReadLifecyclePlannerTests: XCTestCase {
         let plan = ReadLifecyclePlanner.finish(state: state(status: 1, openRead: false), today: today)
         XCTAssertEqual(plan, [
             .setStatus(3),
-            .insertRead(editionId: 10, startedAt: today, finishedAt: today, progressPages: nil, progressSeconds: nil)
+            .insertRead(editionId: 10, startedAt: nil, finishedAt: today, progressPages: nil, progressSeconds: nil)
         ])
     }
 }

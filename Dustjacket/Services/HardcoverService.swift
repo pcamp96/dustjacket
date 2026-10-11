@@ -39,6 +39,10 @@ protocol HardcoverServiceProtocol: Sendable {
     // Ownership and wishlist
     func fetchOwnedListEntries() async throws -> [HardcoverListBook]
     func fetchWishlistEntries() async throws -> [HardcoverListBook]
+    /// The Owned-list row for one edition on Hardcover, or nil.
+    func ownedListRowId(editionId: Int) async throws -> Int?
+    /// The wishlist row for one edition of a book on Hardcover, or nil.
+    func wishlistRowId(bookId: Int, editionId: Int) async throws -> Int?
     func markEditionOwned(editionId: Int) async throws -> Int
     func removeBookFromList(listBookId: Int) async throws
     func findOrCreateWishlistListId() async throws -> Int
@@ -59,6 +63,10 @@ protocol HardcoverServiceProtocol: Sendable {
     func getUserGoals() async throws -> [HardcoverGoal]
     func insertGoal(metric: String, goal: Int, startDate: String, endDate: String, description: String) async throws -> Int
     func deleteGoal(id: Int) async throws
+
+    // Session
+    /// Forgets anything cached for the signed-in account (the wishlist id). Called at sign-out.
+    func resetSessionCaches()
 }
 
 /// The synopsis and community rating shown on the book detail screen.
@@ -75,12 +83,12 @@ extension HardcoverServiceProtocol {
     /// The Owned-list row for an edition on Hardcover, or nil. Reads the server, not local state,
     /// because `edition_owned` can toggle and local state may be stale.
     func serverOwnedListBookId(editionId: Int) async throws -> Int? {
-        try await fetchOwnedListEntries().first { $0.edition_id == editionId }?.id
+        try await ownedListRowId(editionId: editionId)
     }
 
     /// The wishlist row for a specific edition on Hardcover, or nil.
     func serverWishlistRowId(bookId: Int, editionId: Int) async throws -> Int? {
-        try await fetchWishlistEntries().first { $0.book_id == bookId && $0.edition_id == editionId }?.id
+        try await wishlistRowId(bookId: bookId, editionId: editionId)
     }
 }
 
@@ -213,6 +221,9 @@ final class HardcoverService: HardcoverServiceProtocol, @unchecked Sendable {
     let client: GraphQLClientProtocol
     private let wishlistLock = NSLock()
     private var cachedWishlistListId: Int?
+    /// A lookup or creation in flight. Concurrent callers (the queue and the migration) share it, so
+    /// only one wishlist is ever created.
+    private var wishlistTask: Task<Int, Error>?
 
     init(client: GraphQLClientProtocol) {
         self.client = client
@@ -505,22 +516,25 @@ final class HardcoverService: HardcoverServiceProtocol, @unchecked Sendable {
         if let errors = response.errors, !errors.isEmpty {
             throw GraphQLClientError.graphQLErrors(errors)
         }
-        return response.id ?? 0
+        guard let id = response.id else { throw GraphQLClientError.noData }
+        return id
     }
 
+    /// Deletes a goal. The schema has only the Hasura `delete_goals_by_pk` (no `delete_goal`). A null
+    /// result means the goal is already gone, which counts as deleted.
     func deleteGoal(id: Int) async throws {
         let query = """
         mutation DeleteGoal($id: Int!) {
-            delete_goal(id: $id) {
+            delete_goals_by_pk(id: $id) {
                 id
             }
         }
         """
-        let _: HardcoverIDResponse = try await client.execute(
+        let _: HardcoverOptionalIDResponse? = try await client.execute(
             query: query,
             variables: ["id": id],
-            responseKeyPath: "delete_goal",
-            responseType: HardcoverIDResponse.self
+            responseKeyPath: "delete_goals_by_pk",
+            responseType: HardcoverOptionalIDResponse?.self
         )
     }
 
@@ -559,15 +573,39 @@ final class HardcoverService: HardcoverServiceProtocol, @unchecked Sendable {
 
     // MARK: - Wishlist
 
+    /// The wishlist's list id. Looked up by name (a private match wins), created if missing, then cached.
+    /// Concurrent callers share one lookup, so two lists are never created.
     func findOrCreateWishlistListId() async throws -> Int {
         if let cached = cachedWishlistId() {
             return cached
         }
+        let task: Task<Int, Error> = wishlistLock.withLock {
+            if let running = wishlistTask { return running }
+            let created = Task { try await self.lookUpOrCreateWishlist() }
+            wishlistTask = created
+            return created
+        }
+        defer {
+            wishlistLock.withLock {
+                if wishlistTask == task { wishlistTask = nil }
+            }
+        }
+        return try await task.value
+    }
 
+    func resetSessionCaches() {
+        wishlistLock.withLock {
+            cachedWishlistListId = nil
+            wishlistTask?.cancel()
+            wishlistTask = nil
+        }
+    }
+
+    private func lookUpOrCreateWishlist() async throws -> Int {
         let lookup = """
         query WishlistLookup($name: String!) {
             me {
-                lists(where: { name: { _eq: $name }, privacy_setting_id: { _eq: 3 } }, order_by: { id: asc }, limit: 1) {
+                lists(where: { name: { _eq: $name } }, order_by: [{ privacy_setting_id: desc }, { id: asc }], limit: 1) {
                     id
                     name
                 }

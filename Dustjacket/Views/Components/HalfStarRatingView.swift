@@ -34,6 +34,8 @@ struct HalfStarRatingView: View {
             case .increment:
                 onChange(HalfStarRating.adjusted(rating, by: 1))
             case .decrement:
+                // Half a star down to no rating clears it. Below that there is nothing to change.
+                guard HalfStarRating.snapped(rating) > 0 else { return }
                 onChange(HalfStarRating.adjusted(rating, by: -1))
             @unknown default:
                 break

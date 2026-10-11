@@ -53,7 +53,30 @@ struct LegacyListMigrationView: View {
                     LabeledContent("Editions to mark owned", value: "\(migration.plan.ownedCount)")
                     LabeledContent("Editions to wishlist", value: "\(migration.plan.wishlistCount)")
                     LabeledContent("Books to set Want to Read", value: "\(migration.plan.wantToReadCount)")
-                    LabeledContent("Already up to date", value: "\(migration.plan.skipped.count)")
+                    LabeledContent("Already up to date", value: "\(migration.plan.alreadyDone.count)")
+                    if !migration.plan.notMigrated.isEmpty {
+                        LabeledContent("Cannot be migrated", value: "\(migration.plan.notMigrated.count)")
+                            .foregroundStyle(.orange)
+                    }
+                }
+
+                if !migration.plan.notMigrated.isEmpty {
+                    Section {
+                        ForEach(migration.plan.notMigrated, id: \.self) { skip in
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(bookTitle(skip.bookId))
+                                    .font(.subheadline)
+                                Text(skip.list)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .accessibilityElement(children: .combine)
+                        }
+                    } header: {
+                        Text("Cannot be migrated")
+                    } footer: {
+                        Text("Hardcover has no edition in this format for these books, so nothing records them natively. Mark a copy on each book's page, or keep the old lists.")
+                    }
                 }
             }
 
@@ -108,6 +131,25 @@ struct LegacyListMigrationView: View {
                 Text("Applying changes adds to your Hardcover library. It does not remove anything.")
             }
 
+            if migration.phase == .finished, migration.verified, migration.failures.isEmpty,
+               !migration.plan.notMigrated.isEmpty, !migration.unmigratedAcknowledged, !migration.legacyLists.isEmpty {
+                Section {
+                    Button("Allow deleting the old lists anyway", role: .destructive) {
+                        migration.acknowledgeUnmigrated()
+                    }
+                } footer: {
+                    Text("The \(migration.plan.notMigrated.count) books above would lose their only record of this format.")
+                }
+            }
+
+            if let notice = migration.cleanupNotice {
+                Section {
+                    Text(notice)
+                        .font(.footnote)
+                        .foregroundStyle(.orange)
+                }
+            }
+
             if migration.canDeleteLegacyLists {
                 Section {
                     Button("Delete old [DJ] lists", role: .destructive) {
@@ -155,5 +197,9 @@ struct LegacyListMigrationView: View {
         } message: {
             Text("This cannot be undone.")
         }
+    }
+
+    private func bookTitle(_ bookId: Int) -> String {
+        LibraryManager.shared.anyBook(withID: bookId)?.title ?? "Book \(bookId)"
     }
 }

@@ -23,14 +23,38 @@ enum SessionCleanup {
         DJListMigrationManager.shared.reset()
         GoalManager.shared.resetState(clearConfiguration: true)
         ActivityManager.shared.resetState(clearConfiguration: true)
+        EditionImportManager.shared.resetState(clearConfiguration: true)
+        // Without this, a sign-in in the same process would find the managers unconfigured and every
+        // write would be dropped.
+        onSignOut()
 
         // The token is removed here too, so every sign-out path ends the session the same way.
         KeychainManager.deleteToken()
         UserDefaults.standard.set(false, forKey: SessionCleanup.isLoggedInKey)
+        UserDefaults.standard.removeObject(forKey: SessionCleanup.signedInUserIdKey)
+    }
+
+    /// Runs at the end of every sign-out. Resets `AppEnvironment` so the next sign-in configures the
+    /// managers again. Replaceable in tests, which use their own container.
+    static var onSignOut: @MainActor () -> Void = {
+        AppEnvironment.shared.invalidateManagers()
     }
 
     /// Matches `@AppStorage("isLoggedIn")` in `RootView`.
     static let isLoggedInKey = "isLoggedIn"
+
+    /// The Hardcover user id of the signed-in account. A replacement token must belong to this account,
+    /// so queued writes are never sent to a different one.
+    static let signedInUserIdKey = "signedInUserId"
+
+    static var signedInUserId: Int? {
+        let stored = UserDefaults.standard.integer(forKey: signedInUserIdKey)
+        return stored == 0 ? nil : stored
+    }
+
+    static func recordSignedInUser(_ user: HardcoverUser) {
+        UserDefaults.standard.set(user.id, forKey: signedInUserIdKey)
+    }
 
     private static func deleteAll<Model: PersistentModel>(_ model: Model.Type, from context: ModelContext) {
         let descriptor = FetchDescriptor<Model>()

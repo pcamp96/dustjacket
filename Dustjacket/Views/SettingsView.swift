@@ -15,7 +15,9 @@ struct SettingsView: View {
     @Environment(\.modelContext) private var modelContext
     @ObservedObject private var migration = DJListMigrationManager.shared
     @AppStorage(PrivacyDefaults.journalPrivacyKey) private var journalPrivacy = 1
+    @ObservedObject private var syncManager = SyncManager.shared
     @State private var showSignOutConfirmation = false
+    @State private var showReplaceToken = false
 
     var body: some View {
         List {
@@ -62,6 +64,12 @@ struct SettingsView: View {
                     Label("Manage Your Token on Hardcover", systemImage: "key")
                 }
 
+                Button {
+                    showReplaceToken = true
+                } label: {
+                    Label("Replace Token", systemImage: "key.horizontal")
+                }
+
                 Link(destination: URL(string: "https://hardcover.app")!) {
                     Label("Hardcover Website", systemImage: "safari")
                 }
@@ -83,8 +91,19 @@ struct SettingsView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This removes your API token and cached library from this device.")
+            Text(signOutMessage)
         }
+        .sheet(isPresented: $showReplaceToken) {
+            ReplaceTokenView()
+        }
+    }
+
+    private var signOutMessage: String {
+        let unsynced = syncManager.pendingCount + syncManager.failedCount
+        let base = "This removes your API token and cached library from this device."
+        guard unsynced > 0 else { return base }
+        let changes = unsynced == 1 ? "1 change that has not reached" : "\(unsynced) changes that have not reached"
+        return base + " It also discards \(changes) Hardcover. To keep them after a token problem, use Replace Token instead."
     }
 
     private var appVersion: String {

@@ -104,6 +104,9 @@ final class GraphQLClient: GraphQLClientProtocol, @unchecked Sendable {
     private let tokenProvider: @Sendable () -> String?
     private let rateLimiter = TokenBucketRateLimiter()
 
+    /// GraphQL error codes that mean the token itself was rejected.
+    static let authorizationErrorCodes: Set<String> = ["invalid-jwt"]
+
     init(
         session: URLSession = .shared,
         tokenProvider: @escaping @Sendable () -> String?
@@ -157,6 +160,12 @@ final class GraphQLClient: GraphQLClientProtocol, @unchecked Sendable {
 
             // Check for GraphQL errors
             if let errors = json?["errors"] as? [[String: Any]] {
+                // Hasura reports a rejected or expired JWT as `invalid-jwt` with HTTP 200, not 401.
+                // Treat it like a 401 so the queue pauses instead of failing every row.
+                let codes = errors.compactMap { ($0["extensions"] as? [String: Any])?["code"] as? String }
+                if codes.contains(where: Self.authorizationErrorCodes.contains) {
+                    throw GraphQLClientError.unauthorized
+                }
                 let messages = errors.compactMap { $0["message"] as? String }
                 if !messages.isEmpty {
                     throw GraphQLClientError.graphQLErrors(messages)
@@ -169,7 +178,10 @@ final class GraphQLClient: GraphQLClientProtocol, @unchecked Sendable {
                 throw GraphQLClientError.noData
             }
 
-            let targetJSON = try JSONSerialization.data(withJSONObject: targetData)
+            // A root field can be JSON null (for example a delete of a row that is already gone) or a scalar.
+            // `.fragmentsAllowed` serialises both. Without it, JSONSerialization raises an Objective-C
+            // exception that Swift cannot catch. Callers decode an Optional where the schema allows null.
+            let targetJSON = try JSONSerialization.data(withJSONObject: targetData, options: .fragmentsAllowed)
             do {
                 let decoded = try JSONDecoder().decode(T.self, from: targetJSON)
                 return decoded

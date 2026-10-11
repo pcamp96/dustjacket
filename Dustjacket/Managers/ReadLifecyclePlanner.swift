@@ -79,7 +79,8 @@ enum ReadLifecyclePlanner {
         if state.hasOpenRead {
             plan.append(.updateOpenRead(startedAt: nil, finishedAt: today, progressPages: nil, progressSeconds: nil))
         } else {
-            plan.append(.insertRead(editionId: state.editionId, startedAt: today, finishedAt: today, progressPages: nil, progressSeconds: nil))
+            // The start date is unknown (for example, a book read before it was added), so none is invented.
+            plan.append(.insertRead(editionId: state.editionId, startedAt: nil, finishedAt: today, progressPages: nil, progressSeconds: nil))
         }
         return plan
     }

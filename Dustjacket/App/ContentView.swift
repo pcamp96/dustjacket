@@ -15,6 +15,7 @@ struct RootView: View {
             LoginView(
                 hardcoverService: hardcoverService,
                 onSuccess: { user in
+                    SessionCleanup.recordSignedInUser(user)
                     currentUser = user
                     isLoggedIn = true
                 }
@@ -24,6 +25,10 @@ struct RootView: View {
                 .task {
                     if currentUser == nil {
                         currentUser = try? await hardcoverService.validateToken()
+                        // Installs from before the account id was stored learn it here.
+                        if let currentUser, SessionCleanup.signedInUserId == nil {
+                            SessionCleanup.recordSignedInUser(currentUser)
+                        }
                     }
                 }
         }
@@ -97,7 +102,7 @@ struct ContentView: View {
             guard newPhase == .active else { return }
             Task {
                 await EditionImportManager.shared.refreshPendingImports()
-                await MutationQueue.shared.processQueue()
+                await SyncManager.shared.drainQueue()
                 await libraryManager.fetchLibrary(refresh: true)
             }
         }

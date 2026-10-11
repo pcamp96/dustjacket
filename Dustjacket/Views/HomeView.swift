@@ -253,7 +253,8 @@ struct HomeView: View {
     }
 
     private func reload() async {
-        await MutationQueue.shared.processQueue()
+        // The queue runs its drain in its own task, so leaving the screen mid-refresh cannot cancel a write.
+        await SyncManager.shared.drainQueue()
         await libraryManager.fetchLibrary(refresh: true)
         await goalManager.fetchGoals()
     }

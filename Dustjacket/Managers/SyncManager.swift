@@ -12,7 +12,7 @@ final class SyncManager: ObservableObject {
     @Published var pendingCount = 0
     @Published var failedCount = 0
     @Published private(set) var failedMutations: [FailedMutation] = []
-    /// True when Hardcover rejected the token. Writes stay queued until the user signs in again.
+    /// True when Hardcover rejected the token. Writes stay queued until a valid token is saved.
     @Published private(set) var isPausedForAuthorization = false
 
     private var networkMonitor = NetworkMonitor.shared
@@ -45,9 +45,10 @@ final class SyncManager: ObservableObject {
         isPausedForAuthorization = false
     }
 
+    /// Sends queued writes now, skipping any backoff wait. Used on reconnect and by intents.
     func drainQueue() async {
         guard networkMonitor.isConnected else { return }
-        await MutationQueue.shared.processQueue()
+        await MutationQueue.shared.processQueue(userInitiated: true)
         refreshStateFromQueue()
     }
 
@@ -64,17 +65,99 @@ final class SyncManager: ObservableObject {
         }
     }
 
+    /// Updates the rating (0 clears it) or the reading edition.
     func enqueueUpdateUserBook(bookId: Int, rating: Double? = nil, editionId: Int? = nil) {
         enqueue("update_user_book", MutationPayload(bookId: bookId, rating: rating, editionId: editionId))
     }
 
     /// Removes a book from the library. If its insert has not synced yet, both are cancelled and nothing is sent.
+    /// Call this before removing the book from `LibraryManager`, so the user_book id can be captured.
     func enqueueDeleteUserBook(bookId: Int) {
-        if MutationQueue.shared.cancelUnsyncedUserBook(bookId: bookId) {
+        let queue = MutationQueue.shared
+        if queue.cancelUnsyncedUserBook(bookId: bookId) {
             refreshStateFromQueue()
             return
         }
-        enqueue("delete_user_book", MutationPayload(bookId: bookId))
+        // Queued edits for a book that is being removed would only fail once it is gone.
+        queue.cancelPending(types: MutationQueue.userBookChainTypes.subtracting(["delete_user_book"])) { $0.bookId == bookId }
+        // Captured now: the view removes the book from the library straight after this call, so the id
+        // could not be found when the delete runs.
+        let userBookId = LibraryManager.shared.knownUserBookId(for: bookId)
+        enqueue("delete_user_book", MutationPayload(bookId: bookId, userBookId: userBookId))
+    }
+
+    // MARK: - Notes and privacy
+
+    /// Saves private notes, the book's visibility, or both. A nil value leaves that field unchanged.
+    /// Queued writes for the same book are merged, so the latest values win.
+    func enqueueUpdatePrivacy(bookId: Int, privateNotes: String? = nil, privacySettingId: Int? = nil) {
+        guard privateNotes != nil || privacySettingId != nil else { return }
+        enqueue("update_user_book_privacy", MutationPayload(
+            bookId: bookId,
+            privacySettingId: privacySettingId,
+            privateNotes: privateNotes
+        ))
+    }
+
+    // MARK: - Read history
+
+    /// Edits one read's dates or progress. Fields in `input.clearing` are sent as explicit nulls.
+    func enqueueEditRead(bookId: Int, readId: Int, input: HardcoverReadInput) {
+        enqueue("update_user_book_read_by_id", MutationPayload(
+            bookId: bookId,
+            progressPages: input.progressPages,
+            progressSeconds: input.progressSeconds,
+            startedAt: input.startedAt,
+            finishedAt: input.finishedAt,
+            readId: readId,
+            clearFields: input.clearing.isEmpty ? nil : input.clearing.map(\.rawValue).sorted()
+        ))
+    }
+
+    /// Deletes one read. Queued edits of that read are dropped, since they would target a deleted row.
+    func enqueueDeleteRead(bookId: Int, readId: Int) {
+        MutationQueue.shared.cancelPending(type: "update_user_book_read_by_id") { $0.readId == readId }
+        enqueue("delete_user_book_read", MutationPayload(bookId: bookId, readId: readId))
+    }
+
+    /// Records a finished read from the past. It is inserted as given and never touches the open read.
+    func enqueueAddPastRead(bookId: Int, editionId: Int?, input: HardcoverReadInput) {
+        enqueue("insert_user_book_read", MutationPayload(
+            bookId: bookId,
+            editionId: editionId,
+            progressPages: input.progressPages,
+            progressSeconds: input.progressSeconds,
+            startedAt: input.startedAt,
+            finishedAt: input.finishedAt,
+            isPastRead: true
+        ))
+    }
+
+    // MARK: - Goals
+
+    func enqueueInsertGoal(localId: Int, metric: String, target: Int, startDate: String, endDate: String, description: String) {
+        enqueue("insert_goal", MutationPayload(
+            localGoalId: localId,
+            goalMetric: metric,
+            goalTarget: target,
+            goalStartDate: startDate,
+            goalEndDate: endDate,
+            goalDescription: description
+        ))
+    }
+
+    /// Deletes a goal. A goal that has not synced yet is cancelled instead, and nothing is sent.
+    func enqueueDeleteGoal(id: Int) {
+        if id < 0 {
+            let cancelled = MutationQueue.shared.cancelPending(type: "insert_goal") { $0.localGoalId == id }
+            if cancelled > 0 {
+                refreshStateFromQueue()
+                return
+            }
+            enqueue("delete_goal", MutationPayload(localGoalId: id))
+        } else {
+            enqueue("delete_goal", MutationPayload(goalId: id))
+        }
     }
 
     func enqueueInsertUserBookRead(
@@ -98,6 +181,7 @@ final class SyncManager: ObservableObject {
     /// Updates the open read. Consecutive updates for one book are merged by the queue.
     func enqueueUpdateUserBookRead(
         bookId: Int,
+        editionId: Int? = nil,
         startedAt: String? = nil,
         finishedAt: String? = nil,
         progressPages: Int? = nil,
@@ -105,6 +189,7 @@ final class SyncManager: ObservableObject {
     ) {
         enqueue("update_user_book_read", MutationPayload(
             bookId: bookId,
+            editionId: editionId,
             progressPages: progressPages,
             progressSeconds: progressSeconds,
             startedAt: startedAt,

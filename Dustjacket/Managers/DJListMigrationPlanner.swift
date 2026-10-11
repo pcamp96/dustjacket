@@ -52,7 +52,18 @@ enum MigrationAction: Hashable, Sendable {
 enum MigrationSkipReason: String, Hashable, Sendable {
     case alreadyOwned
     case alreadyWanted
+    /// No edition of the list's format could be found. Nothing records this book natively, so the old
+    /// list is still its only record.
     case noEditionForFormat
+
+    /// True when Hardcover already has the information, so the old list entry can go.
+    var isAlreadyDone: Bool { self != .noEditionForFormat }
+}
+
+/// A book and a format, used to tell whether the user already owns or wants a copy in that format.
+struct BookFormatKey: Hashable, Sendable {
+    let bookId: Int
+    let format: BookFormat
 }
 
 struct MigrationSkip: Hashable, Sendable {
@@ -78,20 +89,30 @@ struct DJListMigrationPlan: Equatable, Sendable {
     }
 
     var isEmpty: Bool { actions.isEmpty }
+
+    /// Entries Hardcover already has.
+    var alreadyDone: [MigrationSkip] { skipped.filter { $0.reason.isAlreadyDone } }
+
+    /// Entries that cannot be migrated. Deleting the old lists would lose them.
+    var notMigrated: [MigrationSkip] { skipped.filter { !$0.reason.isAlreadyDone } }
 }
 
 /// Pure planning for the one-time `[DJ]` migration. No network calls and no state changes.
 ///
-/// Owned · X: mark an edition owned. Use the user_book's edition when its format is X. Otherwise use the
-/// most popular edition of format X.
-/// Want · X: add the most popular edition of format X to the wishlist. Books without a user_book also get Want to Read.
+/// Owned · X: skip when any owned edition of the book already has format X. Otherwise mark an edition owned:
+/// the user_book's edition when its format is X, else the most popular edition of format X.
+/// Want · X: skip when an owned or wished edition already has format X. Otherwise add the most popular
+/// edition of format X to the wishlist. Books without a user_book also get Want to Read, even when no
+/// edition of the format is found.
 enum DJListMigrationPlanner {
     static func plan(
         sources: [LegacyDJSource],
         books: [Int: MigrationBook],
         editions: [Int: [MigrationEdition]],
         owned: Set<EditionKey>,
-        wanted: Set<EditionKey>
+        wanted: Set<EditionKey>,
+        ownedFormats: Set<BookFormatKey> = [],
+        wantedFormats: Set<BookFormatKey> = []
     ) -> DJListMigrationPlan {
         var plan = DJListMigrationPlan()
         var seenActions = Set<MigrationAction>()
@@ -121,8 +142,15 @@ enum DJListMigrationPlanner {
                 )
                 let candidates = editions[bookId] ?? []
 
+                let formatKey = BookFormatKey(bookId: bookId, format: source.format)
                 switch source.ownership {
                 case .owned:
+                    // A copy in this format is already owned (perhaps marked natively). Choosing another
+                    // edition would add a second, wrong copy.
+                    if ownedFormats.contains(formatKey) {
+                        skip(bookId, source.name, .alreadyOwned)
+                        continue
+                    }
                     let editionId: Int?
                     if let userEdition = book.userBookEditionId, book.userBookEditionFormat == source.format {
                         editionId = userEdition
@@ -141,6 +169,14 @@ enum DJListMigrationPlanner {
                     }
 
                 case .want:
+                    // The book itself is wanted whether or not an edition of the format exists.
+                    if !book.inLibrary, wantToReadBooks.insert(bookId).inserted {
+                        append(.setWantToRead(bookId: bookId))
+                    }
+                    if wantedFormats.contains(formatKey) || ownedFormats.contains(formatKey) {
+                        skip(bookId, source.name, .alreadyWanted)
+                        continue
+                    }
                     guard let edition = mostPopularEdition(for: source.format, among: candidates) else {
                         skip(bookId, source.name, .noEditionForFormat)
                         continue
@@ -150,9 +186,6 @@ enum DJListMigrationPlanner {
                         skip(bookId, source.name, .alreadyWanted)
                     } else {
                         append(.addToWishlist(key, list: source.name))
-                    }
-                    if !book.inLibrary, wantToReadBooks.insert(bookId).inserted {
-                        append(.setWantToRead(bookId: bookId))
                     }
                 }
             }

@@ -3,6 +3,7 @@ import SwiftUI
 /// Pending and failed writes, with Retry and Discard for failures. Used by Settings and the sync sheet.
 struct SyncStatusSection: View {
     @ObservedObject private var syncManager = SyncManager.shared
+    @State private var showReplaceToken = false
 
     var body: some View {
         Section {
@@ -19,12 +20,18 @@ struct SyncStatusSection: View {
 
             if syncManager.isPausedForAuthorization {
                 Label {
-                    Text("Hardcover rejected your sign-in, so syncing is paused. Sign out and sign in again to resume. Your changes are kept.")
+                    Text("Hardcover rejected your token, so syncing is paused. Enter a new token for the same account to resume. Your queued changes are kept. Signing out would discard them.")
                         .font(.caption)
                 } icon: {
                     Image(systemName: "lock.trianglebadge.exclamationmark")
                 }
                 .foregroundStyle(.red)
+
+                Button {
+                    showReplaceToken = true
+                } label: {
+                    Label("Replace Token", systemImage: "key")
+                }
             }
 
             ForEach(syncManager.failedMutations) { failed in
@@ -58,6 +65,16 @@ struct SyncStatusSection: View {
         } header: {
             Text("Sync")
         } footer: {
+            syncFooter
+        }
+        .sheet(isPresented: $showReplaceToken) {
+            ReplaceTokenView()
+        }
+    }
+
+    @ViewBuilder
+    private var syncFooter: some View {
+        Group {
             if syncManager.failedCount > 0 {
                 Text("Failed changes were not saved to Hardcover. Retry them, or discard them to drop the change. Check your library before retrying a change marked as outcome unknown.")
             } else {

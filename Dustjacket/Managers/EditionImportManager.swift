@@ -18,6 +18,14 @@ final class EditionImportManager: ObservableObject {
         self.modelContext = context
     }
 
+    /// Called at sign-out, so a poll or lookup from the old account cannot write pending imports again.
+    func resetState(clearConfiguration: Bool = false) {
+        if clearConfiguration {
+            hardcoverService = nil
+            modelContext = nil
+        }
+    }
+
     func lookupISBN(_ isbn: String, source: ISBNImportSource) async throws -> ISBNLookupOutcome {
         guard let cleaned = ISBNLookupService.normalizedISBN(from: isbn) else {
             throw GraphQLClientError.graphQLErrors(["Invalid ISBN"])

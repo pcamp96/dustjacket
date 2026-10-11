@@ -12,6 +12,7 @@ struct LibraryView: View {
     @AppStorage("library.layout") private var layoutRaw = LibraryLayout.grid.rawValue
     @State private var actionTick = 0
     @State private var showEditionNotice = false
+    @State private var editionNoticeIsMultiple = false
 
     private var layout: LibraryLayout { LibraryLayout(rawValue: layoutRaw) ?? .grid }
 
@@ -32,10 +33,12 @@ struct LibraryView: View {
                     await libraryManager.fetchLibrary()
                 }
             }
-            .alert("Choose an Edition", isPresented: $showEditionNotice) {
+            .alert(editionNoticeIsMultiple ? "Choose a Copy" : "Choose an Edition", isPresented: $showEditionNotice) {
                 Button("OK", role: .cancel) {}
             } message: {
-                Text("Open this book and pick an edition before marking it owned or adding it to your wishlist.")
+                Text(editionNoticeIsMultiple
+                     ? "This book has more than one copy. Open it and remove the copy you mean under Your Copies."
+                     : "Open this book and pick an edition before marking it owned or adding it to your wishlist.")
             }
             .sensoryFeedback(.success, trigger: actionTick)
             .sensoryFeedback(.selection, trigger: scope)
@@ -291,17 +294,22 @@ struct LibraryView: View {
     }
 
     private func toggleOwned(_ book: Book) {
-        if BookActions.toggleOwned(book) {
-            actionTick += 1
-        } else {
-            showEditionNotice = true
-        }
+        handle(BookActions.toggleOwned(book))
     }
 
     private func toggleWanted(_ book: Book) {
-        if BookActions.toggleWanted(book) {
+        handle(BookActions.toggleWanted(book))
+    }
+
+    private func handle(_ result: BookActions.ToggleResult) {
+        switch result {
+        case .done:
             actionTick += 1
-        } else {
+        case .needsEdition:
+            editionNoticeIsMultiple = false
+            showEditionNotice = true
+        case .multipleCopies:
+            editionNoticeIsMultiple = true
             showEditionNotice = true
         }
     }
@@ -318,7 +326,8 @@ struct LibraryView: View {
     }
 
     private func reload() async {
-        await MutationQueue.shared.processQueue()
+        // The queue runs its drain in its own task, so leaving the screen mid-refresh cannot cancel a write.
+        await SyncManager.shared.drainQueue()
         await libraryManager.fetchLibrary(refresh: true)
     }
 

@@ -4,23 +4,42 @@ import SwiftData
 
 /// Runs queued Hardcover writes one at a time, in the order they were made.
 ///
-/// Dependent writes store `bookId`, not server ids. Ids are looked up when the write runs, so a
-/// mutation queued before its parent insert has synced still resolves. Successful inserts write
-/// their server ids back to `LibraryManager` before the next write runs.
+/// Dependent writes store `bookId`, not server ids. Ids are looked up when the write runs (locally first,
+/// then on Hardcover), so a mutation queued before its parent insert has synced still resolves. Successful
+/// inserts write their server ids back to `LibraryManager` before the next write runs.
+///
+/// The drain runs in a task the queue owns, so a caller whose task is cancelled (a pull-to-refresh that
+/// ends, a view that goes away) cannot interrupt a write half way.
 @MainActor
 final class MutationQueue: ObservableObject {
     static let shared = MutationQueue()
 
-    /// Transient failures stop the queue (to keep order) and are retried this many times in total.
+    /// Counted failures (rate limits, 5xx on writes that are safe to repeat) are retried this many times in total.
+    /// Offline attempts are not counted: the request never left the device.
     static let maxTransientAttempts = 5
 
-    @Published var isProcessing = false
-    /// Set when Hardcover rejected the token. The queue stops and keeps its rows until the user signs in again.
+    @Published private(set) var isProcessing = false
+    /// Set when Hardcover rejected the token. The queue stops and keeps its rows until a valid token is saved.
     @Published private(set) var isPausedForAuthorization = false
+
+    /// Whether the device is online. Replaced in tests.
+    var connectivityCheck: @MainActor () -> Bool = { NetworkMonitor.shared.isConnected }
 
     private let minimumDelay: Duration = .milliseconds(300)
     private var hardcoverService: HardcoverServiceProtocol?
     private var modelContext: ModelContext?
+
+    /// The drain in progress. Callers that ask for a drain while one runs wait for it.
+    private var drainTask: Task<Void, Never>?
+    /// Set when a drain was asked for while one was running, so rows added meanwhile are not stranded.
+    private var rerunRequested = false
+    /// Bumped at sign-out. A drain from an older session stops at its next check and touches nothing.
+    private var generation = 0
+    /// While set (during the `[DJ]` migration), the queue does not start writes.
+    private(set) var isSuspended = false
+    /// Backoff after a counted transient failure. Automatic triggers wait for it; user actions do not.
+    private var nextAttemptAt: Date?
+    private var retryTask: Task<Void, Never>?
 
     private init() {}
 
@@ -33,8 +52,17 @@ final class MutationQueue: ObservableObject {
     }
 
     func resetState(clearConfiguration: Bool = false) {
+        generation += 1
+        // A drain from the old session may still be waiting on the network. It exits at its next
+        // generation check, so a new drain can start straight away.
+        drainTask = nil
         isProcessing = false
+        rerunRequested = false
         isPausedForAuthorization = false
+        isSuspended = false
+        nextAttemptAt = nil
+        retryTask?.cancel()
+        retryTask = nil
 
         if clearConfiguration {
             hardcoverService = nil
@@ -42,25 +70,39 @@ final class MutationQueue: ObservableObject {
         }
     }
 
+    /// Clears the authorization pause after a valid token for the same account was saved, then drains.
+    func resumeAfterReauthorization() async {
+        isPausedForAuthorization = false
+        SyncManager.shared.refreshStateFromQueue()
+        await processQueue(userInitiated: true)
+    }
+
+    // MARK: - Suspension
+
+    /// Stops new writes and waits for the current drain. Used while the `[DJ]` migration writes directly.
+    func suspend() async {
+        isSuspended = true
+        if let running = drainTask {
+            await running.value
+        }
+    }
+
+    func resume() async {
+        isSuspended = false
+        await processQueue()
+    }
+
     // MARK: - Enqueue
 
-    /// Adds a mutation. A progress update that directly follows another for the same book is merged into it.
+    /// Adds a mutation. Some writes are merged with a queued write for the same target (see `coalesce`).
     func enqueue(mutationType: String, payload: MutationPayload) {
-        guard let context = modelContext else { return }
+        guard let context = modelContext else {
+            // Only possible before sign-in or after sign-out. Logged as a fault so it shows in diagnostics.
+            Logger.sync.fault("Dropped a \(mutationType, privacy: .public) write: the queue is not configured.")
+            return
+        }
 
-        if mutationType == "update_user_book_read",
-           let bookId = payload.bookId,
-           let last = fetchPending(context: context).last,
-           last.status == "pending",
-           last.mutationType == "update_user_book_read",
-           let previous = try? JSONDecoder().decode(MutationPayload.self, from: last.payload),
-           previous.bookId == bookId {
-            var merged = previous
-            merged.progressPages = payload.progressPages ?? previous.progressPages
-            merged.progressSeconds = payload.progressSeconds ?? previous.progressSeconds
-            merged.startedAt = payload.startedAt ?? previous.startedAt
-            merged.finishedAt = payload.finishedAt ?? previous.finishedAt
-            last.payload = (try? JSONEncoder().encode(merged)) ?? last.payload
+        if coalesce(mutationType: mutationType, payload: payload, context: context) {
             try? context.save()
             Task { await processQueue() }
             return
@@ -73,6 +115,74 @@ final class MutationQueue: ObservableObject {
         Task { await processQueue() }
     }
 
+    /// Merges a write into a queued one that has not started. Returns true when merged.
+    private func coalesce(mutationType: String, payload: MutationPayload, context: ModelContext) -> Bool {
+        let rows = fetchPending(context: context)
+        switch mutationType {
+        case "update_user_book_read":
+            // Only a directly preceding progress update is merged, so it never jumps another write.
+            guard let bookId = payload.bookId,
+                  let last = rows.last, last.status == "pending",
+                  last.mutationType == "update_user_book_read",
+                  var merged = decode(last), merged.bookId == bookId else { return false }
+            merged.progressPages = payload.progressPages ?? merged.progressPages
+            merged.progressSeconds = payload.progressSeconds ?? merged.progressSeconds
+            merged.startedAt = payload.startedAt ?? merged.startedAt
+            merged.finishedAt = payload.finishedAt ?? merged.finishedAt
+            merged.editionId = payload.editionId ?? merged.editionId
+            last.payload = (try? JSONEncoder().encode(merged)) ?? last.payload
+            return true
+
+        case "update_user_book_review", "update_user_book_privacy":
+            // Last write wins for these fields, and no other write touches them, so a queued row for the
+            // same book can take the new values wherever it sits.
+            guard let bookId = payload.bookId,
+                  let row = rows.last(where: { $0.status == "pending" && $0.mutationType == mutationType && decode($0)?.bookId == bookId }),
+                  var merged = decode(row) else { return false }
+            if mutationType == "update_user_book_review" {
+                merged.reviewText = payload.reviewText
+                merged.hasSpoilers = payload.hasSpoilers
+            } else {
+                merged.privateNotes = payload.privateNotes ?? merged.privateNotes
+                merged.privacySettingId = payload.privacySettingId ?? merged.privacySettingId
+            }
+            row.payload = (try? JSONEncoder().encode(merged)) ?? row.payload
+            return true
+
+        case "update_user_book_read_by_id":
+            guard let readId = payload.readId,
+                  let row = rows.last(where: { $0.status == "pending" && $0.mutationType == mutationType && decode($0)?.readId == readId }),
+                  let previous = decode(row) else { return false }
+            row.payload = (try? JSONEncoder().encode(Self.mergeReadEdit(previous, payload))) ?? row.payload
+            return true
+
+        default:
+            return false
+        }
+    }
+
+    /// Combines two edits of the same read. Values in `next` win, and a field `next` clears is cleared.
+    nonisolated static func mergeReadEdit(_ previous: MutationPayload, _ next: MutationPayload) -> MutationPayload {
+        var merged = previous
+        let nextClears = Set(next.clearFields ?? [])
+        var clears = Set(previous.clearFields ?? []).union(nextClears)
+
+        func pick<T>(_ newValue: T?, _ oldValue: T?, field: HardcoverReadInput.Field) -> T? {
+            if let newValue {
+                clears.remove(field.rawValue)
+                return newValue
+            }
+            if nextClears.contains(field.rawValue) { return nil }
+            return oldValue
+        }
+        merged.startedAt = pick(next.startedAt, previous.startedAt, field: .startedAt)
+        merged.finishedAt = pick(next.finishedAt, previous.finishedAt, field: .finishedAt)
+        merged.progressPages = pick(next.progressPages, previous.progressPages, field: .progressPages)
+        merged.progressSeconds = pick(next.progressSeconds, previous.progressSeconds, field: .progressSeconds)
+        merged.clearFields = clears.isEmpty ? nil : clears.sorted()
+        return merged
+    }
+
     // MARK: - Queue inspection
 
     /// Pending or running mutations of `type` whose payload matches. Failed mutations are not counted.
@@ -83,9 +193,14 @@ final class MutationQueue: ObservableObject {
     /// Removes pending (not yet started) mutations of `type` whose payload matches. Returns how many were removed.
     @discardableResult
     func cancelPending(type: String, matching predicate: (MutationPayload) -> Bool = { _ in true }) -> Int {
+        cancelPending(types: [type], matching: predicate)
+    }
+
+    @discardableResult
+    func cancelPending(types: Set<String>, matching predicate: (MutationPayload) -> Bool = { _ in true }) -> Int {
         guard let context = modelContext else { return 0 }
         var cancelled = 0
-        for row in pendingRows() where row.status == "pending" && row.mutationType == type && matches(row, predicate) {
+        for row in pendingRows() where row.status == "pending" && types.contains(row.mutationType) && matches(row, predicate) {
             context.delete(row)
             cancelled += 1
         }
@@ -96,6 +211,13 @@ final class MutationQueue: ObservableObject {
         return cancelled
     }
 
+    /// Writes that need the book's user_book, so they depend on its insert.
+    nonisolated static let userBookChainTypes: Set<String> = [
+        "update_user_book", "delete_user_book",
+        "insert_user_book_read", "update_user_book_read", "update_user_book_review",
+        "update_user_book_privacy", "update_user_book_read_by_id", "delete_user_book_read"
+    ]
+
     /// Cancels an add that has not synced yet, together with every queued user_book write for the book.
     /// Returns false, and changes nothing, when the insert is already running or has already synced.
     @discardableResult
@@ -105,10 +227,7 @@ final class MutationQueue: ObservableObject {
         guard rows.contains(where: { $0.status == "pending" && $0.mutationType == "insert_user_book" && decode($0)?.bookId == bookId }) else {
             return false
         }
-        let types: Set<String> = [
-            "insert_user_book", "update_user_book", "delete_user_book",
-            "insert_user_book_read", "update_user_book_read", "update_user_book_review"
-        ]
+        let types = Self.userBookChainTypes.union(["insert_user_book"])
         for row in rows where row.status == "pending" && types.contains(row.mutationType) && decode(row)?.bookId == bookId {
             context.delete(row)
         }
@@ -118,11 +237,7 @@ final class MutationQueue: ObservableObject {
 
     /// Book ids that have an insert_user_book queued and not yet run.
     func pendingUserBookIds() -> Set<Int> {
-        var ids = Set<Int>()
-        for row in pendingRows() where row.mutationType == "insert_user_book" {
-            if let bookId = decode(row)?.bookId { ids.insert(bookId) }
-        }
-        return ids
+        pendingBookIds(ofTypes: ["insert_user_book"])
     }
 
     /// Book ids with a queued write of one of `types`. Used to keep local edits that have not synced yet.
@@ -136,15 +251,71 @@ final class MutationQueue: ObservableObject {
 
     /// The newest queued payload of `type` for a book that has not synced yet, or nil.
     func latestPendingPayload(type: String, bookId: Int) -> MutationPayload? {
-        pendingRows()
-            .last { $0.mutationType == type && decode($0)?.bookId == bookId }
-            .flatMap { decode($0) }
+        pendingPayloads(type: type, bookId: bookId).last
     }
 
-    /// True when any read write (insert or update) is queued for the book.
+    /// Every queued payload of `type` for a book, oldest first.
+    func pendingPayloads(type: String, bookId: Int) -> [MutationPayload] {
+        pendingRows()
+            .filter { $0.mutationType == type }
+            .compactMap { decode($0) }
+            .filter { $0.bookId == bookId }
+    }
+
+    /// Queued read writes of these types for a book, oldest first, with their type.
+    func pendingReadWrites(bookId: Int) -> [(type: String, payload: MutationPayload)] {
+        pendingRows().compactMap { row in
+            guard Self.readTypes.contains(row.mutationType) || row.mutationType == "delete_user_book",
+                  let payload = decode(row), payload.bookId == bookId else { return nil }
+            return (row.mutationType, payload)
+        }
+    }
+
+    nonisolated static let readTypes: Set<String> = [
+        "insert_user_book_read", "update_user_book_read", "update_user_book_read_by_id", "delete_user_book_read"
+    ]
+
+    /// True when any read write is queued for the book.
     func hasPendingReadMutations(bookId: Int) -> Bool {
-        hasPending(type: "insert_user_book_read") { $0.bookId == bookId }
-            || hasPending(type: "update_user_book_read") { $0.bookId == bookId }
+        pendingRows().contains { Self.readTypes.contains($0.mutationType) && decode($0)?.bookId == bookId }
+    }
+
+    /// Whether the book will have an open read once the queue has run, judged from queued read writes only.
+    /// Nil when nothing queued changes it. Survives a relaunch, unlike in-memory flags.
+    func queuedOpenReadState(bookId: Int, serverOpenReadId: Int?) -> Bool? {
+        var state: Bool?
+        for write in pendingReadWrites(bookId: bookId) {
+            let payload = write.payload
+            switch write.type {
+            case "insert_user_book_read":
+                guard payload.isPastRead != true else { continue }
+                state = payload.finishedAt == nil
+            case "update_user_book_read":
+                if payload.finishedAt != nil { state = false }
+            case "update_user_book_read_by_id":
+                if payload.clearFields?.contains(HardcoverReadInput.Field.finishedAt.rawValue) == true {
+                    state = true
+                } else if payload.finishedAt != nil, payload.readId == serverOpenReadId {
+                    state = false
+                }
+            case "delete_user_book_read":
+                if payload.readId == serverOpenReadId { state = false }
+            case "delete_user_book":
+                state = false
+            default:
+                break
+            }
+        }
+        return state
+    }
+
+    /// Queued goal writes of `type`, oldest first.
+    func pendingGoalPayloads(type: String) -> [MutationPayload] {
+        pendingRows().filter { $0.mutationType == type }.compactMap { decode($0) }
+    }
+
+    func hasPendingGoalWrites() -> Bool {
+        pendingRows().contains { $0.mutationType == "insert_goal" || $0.mutationType == "delete_goal" }
     }
 
     func pendingCount() -> Int {
@@ -157,13 +328,7 @@ final class MutationQueue: ObservableObject {
 
     /// Mutations that failed permanently or ran out of retries. They stay until retried or discarded.
     func failedMutations() -> [FailedMutation] {
-        guard let context = modelContext else { return [] }
-        let descriptor = FetchDescriptor<PendingMutation>(
-            predicate: #Predicate { $0.status == "failed" },
-            sortBy: [SortDescriptor(\.createdAt, order: .forward)]
-        )
-        let rows = (try? context.fetch(descriptor)) ?? []
-        return rows.map { row in
+        failedRows().map { row in
             FailedMutation(
                 id: row.id,
                 type: row.mutationType,
@@ -183,7 +348,7 @@ final class MutationQueue: ObservableObject {
         row.lastError = nil
         try? context.save()
         SyncManager.shared.refreshStateFromQueue()
-        await processQueue()
+        await processQueue(userInitiated: true)
     }
 
     /// Removes a failed mutation without running it.
@@ -202,30 +367,118 @@ final class MutationQueue: ObservableObject {
         return try? context.fetch(descriptor).first
     }
 
+    private func failedRows() -> [PendingMutation] {
+        guard let context = modelContext else { return [] }
+        let descriptor = FetchDescriptor<PendingMutation>(
+            predicate: #Predicate { $0.status == "failed" },
+            sortBy: [SortDescriptor(\.createdAt, order: .forward)]
+        )
+        return (try? context.fetch(descriptor)) ?? []
+    }
+
     // MARK: - Process queue
 
-    func processQueue() async {
-        guard !isProcessing else { return }
-        guard let context = modelContext, hardcoverService != nil else { return }
+    /// Sends queued writes. Does nothing offline, while paused for authorization, or while suspended.
+    /// `userInitiated` (pull to refresh, Retry, reconnect) skips the backoff wait after a counted failure.
+    func processQueue(userInitiated: Bool = false) async {
+        if userInitiated {
+            nextAttemptAt = nil
+        }
+        if let running = drainTask {
+            rerunRequested = true
+            await running.value
+            return
+        }
+        guard modelContext != nil, hardcoverService != nil else { return }
+        guard !isSuspended, !isPausedForAuthorization, connectivityCheck() else {
+            SyncManager.shared.refreshStateFromQueue()
+            return
+        }
+        if let nextAttemptAt, nextAttemptAt > .now { return }
 
+        let currentGeneration = generation
+        let task = Task { await self.drainLoop(generation: currentGeneration) }
+        drainTask = task
         isProcessing = true
-        defer { isProcessing = false }
+        await task.value
+    }
 
+    private enum DrainOutcome {
+        /// Ran out of rows it could send.
+        case finished
+        /// Stopped early (offline, transient failure, paused, signed out). Rerunning now would not help.
+        case stopped
+    }
+
+    private func drainLoop(generation currentGeneration: Int) async {
+        defer {
+            if currentGeneration == generation {
+                drainTask = nil
+                isProcessing = false
+            }
+        }
+        var outcome: DrainOutcome
+        repeat {
+            rerunRequested = false
+            outcome = await drainOnce(generation: currentGeneration)
+        } while outcome == .finished && rerunRequested && currentGeneration == generation
+    }
+
+    private func drainOnce(generation currentGeneration: Int) async -> DrainOutcome {
+        guard let context = modelContext else { return .stopped }
         var didProcessAny = false
+        var skipped = Set<UUID>()
+        var outcome = DrainOutcome.finished
 
-        queue: while let mutation = fetchPending(context: context).first {
+        queue: while true {
+            guard currentGeneration == generation else { return .stopped }
+            guard !isSuspended, !isPausedForAuthorization, connectivityCheck() else {
+                outcome = .stopped
+                break queue
+            }
+            guard let mutation = fetchPending(context: context).first(where: { !skipped.contains($0.id) }) else { break queue }
+            let payload = decode(mutation)
+
+            // A write whose parent failed waits (still pending) until the parent is retried or discarded,
+            // instead of failing with an unresolved id.
+            if isBlockedByFailedParent(mutation, payload: payload) {
+                skipped.insert(mutation.id)
+                continue
+            }
+
             mutation.status = "processing"
             try? context.save()
+            // Read before the row can be deleted below.
+            let mutationType = mutation.mutationType
 
             do {
-                try await executeMutation(mutation)
+                try await executeMutation(mutation, payload: payload, generation: currentGeneration)
+                guard currentGeneration == generation else { return .stopped }
                 context.delete(mutation)
                 try? context.save()
                 didProcessAny = true
-                try await Task.sleep(for: minimumDelay)
+                // Hardcover's reads can lag behind a write, so the reload below keeps the local result for a while.
+                if let bookId = payload?.bookId,
+                   mutationType == "insert_user_book" || Self.userBookChainTypes.subtracting(["delete_user_book"]).contains(mutationType) {
+                    LibraryManager.shared.noteUserBookWriteSynced(bookId: bookId)
+                }
+                nextAttemptAt = nil
+                // Spacing between writes. Never throws into the catch below, which would touch the deleted row.
+                try? await Task.sleep(for: minimumDelay)
             } catch {
+                // Signed out while this write was in flight: the row and the library belong to the old session.
+                guard currentGeneration == generation else { return .stopped }
+                let kind = Self.classify(error, mutationType: mutation.mutationType, payload: payload)
                 mutation.lastError = error.localizedDescription
-                switch Self.classify(error, mutationType: mutation.mutationType) {
+                switch kind {
+                case .notSent:
+                    // The request never reached Hardcover (offline, or cancelled before sending). Not an attempt.
+                    mutation.status = "pending"
+                    mutation.lastError = nil
+                    try? context.save()
+                    outcome = .stopped
+                    break queue
+
                 case .permanent:
                     Logger.sync.error(
                         "Mutation \(mutation.mutationType, privacy: .public) failed permanently: \(error.localizedDescription, privacy: .public)"
@@ -236,7 +489,7 @@ final class MutationQueue: ObservableObject {
 
                 case .ambiguous:
                     // The write may have reached Hardcover, so it is never retried automatically.
-                    // The user checks the library and retries or discards it.
+                    // The user checks the library and retries or discards it. Its dependents wait.
                     Logger.sync.error(
                         "Mutation \(mutation.mutationType, privacy: .public) outcome unknown: \(error.localizedDescription, privacy: .public)"
                     )
@@ -247,35 +500,92 @@ final class MutationQueue: ObservableObject {
 
                 case .transient:
                     mutation.retryCount += 1
-                    mutation.status = mutation.retryCount >= Self.maxTransientAttempts ? "failed" : "pending"
+                    let exhausted = mutation.retryCount >= Self.maxTransientAttempts
+                    mutation.status = exhausted ? "failed" : "pending"
                     try? context.save()
                     Logger.sync.error(
                         "Mutation \(mutation.mutationType, privacy: .public) hit a transient error (attempt \(mutation.retryCount)): \(error.localizedDescription, privacy: .public)"
                     )
+                    if exhausted {
+                        // Later rows for other books may run. Dependents of this row wait behind it.
+                        continue queue
+                    }
+                    scheduleRetry(afterAttempt: mutation.retryCount)
                     // Stop here so later writes do not run before this one.
+                    outcome = .stopped
                     break queue
 
                 case .unauthorized:
-                    // Keep the row pending. Nothing is lost, and it runs once the user signs in again.
+                    // Keep the row pending. Nothing is lost, and it runs once a valid token is saved.
                     mutation.status = "pending"
                     try? context.save()
                     isPausedForAuthorization = true
                     Logger.sync.error("Sync paused: Hardcover rejected the token.")
+                    outcome = .stopped
                     break queue
                 }
             }
         }
 
+        guard currentGeneration == generation else { return .stopped }
         if didProcessAny {
             await LibraryManager.shared.refreshAll()
+            await GoalManager.shared.refreshAfterQueueDrain()
         }
         SyncManager.shared.refreshStateFromQueue()
+        return outcome
+    }
+
+    /// Waits, then tries again. 2, 4, 8 ... seconds, capped at two minutes.
+    private func scheduleRetry(afterAttempt attempt: Int) {
+        let seconds = min(120.0, pow(2.0, Double(attempt)))
+        nextAttemptAt = Date.now.addingTimeInterval(seconds)
+        retryTask?.cancel()
+        let currentGeneration = generation
+        retryTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled, let self, self.generation == currentGeneration else { return }
+            self.nextAttemptAt = nil
+            await self.processQueue()
+        }
+    }
+
+    /// True when an earlier write that this one depends on has failed and is waiting for the user.
+    private func isBlockedByFailedParent(_ row: PendingMutation, payload: MutationPayload?) -> Bool {
+        guard let payload else { return false }
+        let failed = failedRows().filter { $0.createdAt <= row.createdAt && $0.id != row.id }
+        guard !failed.isEmpty else { return false }
+
+        func failedParent(_ type: String, _ predicate: (MutationPayload) -> Bool) -> Bool {
+            failed.contains { $0.mutationType == type && (decode($0).map(predicate) ?? false) }
+        }
+
+        if Self.userBookChainTypes.contains(row.mutationType), payload.userBookId == nil, let bookId = payload.bookId,
+           failedParent("insert_user_book", { $0.bookId == bookId }) {
+            return true
+        }
+        if row.mutationType == "update_user_book_read", let bookId = payload.bookId,
+           failedParent("insert_user_book_read", { $0.bookId == bookId && $0.isPastRead != true }) {
+            return true
+        }
+        if row.mutationType == "delete_list_book", payload.listBookId == nil,
+           let bookId = payload.bookId, let editionId = payload.editionId {
+            let addType = payload.listKind == EditionListKind.wish.rawValue ? "insert_wish_edition" : "mark_edition_owned"
+            if failedParent(addType, { $0.bookId == bookId && $0.editionId == editionId }) { return true }
+        }
+        if row.mutationType == "delete_goal", payload.goalId == nil, let localId = payload.localGoalId,
+           failedParent("insert_goal", { $0.localGoalId == localId }) {
+            return true
+        }
+        return false
     }
 
     // MARK: - Classification
 
     enum FailureKind: Equatable {
-        /// The write was not applied, so it is safe to retry later.
+        /// The request never reached Hardcover (offline, or cancelled before it was sent). Not counted as an attempt.
+        case notSent
+        /// The write was not applied, so it is safe to retry later. Counted against `maxTransientAttempts`.
         case transient
         /// The write may have been applied (for example, a timeout after sending). Not retried automatically.
         case ambiguous
@@ -288,10 +598,18 @@ final class MutationQueue: ObservableObject {
     /// Shown in front of the error for writes whose outcome is unknown.
     static let ambiguousMessage = "Outcome unknown. Check your Hardcover library before retrying."
 
-    /// Writes that can be sent again without changing the result. Every other type can duplicate or toggle.
+    /// Writes that can be sent again without changing the result.
     nonisolated static let idempotentTypes: Set<String> = [
         "update_user_book", "update_user_book_read", "update_user_book_review",
-        "delete_user_book", "delete_list_book"
+        "delete_user_book", "delete_list_book",
+        "update_user_book_privacy", "update_user_book_read_by_id", "delete_user_book_read",
+        "delete_goal"
+    ]
+
+    /// Writes whose executor checks Hardcover first and adopts what is already there, so running them
+    /// again after an unknown outcome cannot duplicate or toggle anything.
+    nonisolated static let reconcilingTypes: Set<String> = [
+        "insert_user_book", "mark_edition_owned", "insert_wish_edition"
     ]
 
     /// Errors raised before a connection was opened. The request cannot have reached Hardcover.
@@ -304,9 +622,25 @@ final class MutationQueue: ObservableObject {
         idempotentTypes.contains(mutationType)
     }
 
-    /// Classifies a failed write. A failure after the request may have been sent is ambiguous for any
-    /// non-idempotent write, so it is never run twice. Rate limits and pre-connection failures are safe to retry.
+    /// True when running the write again cannot change the result: idempotent writes, writes that
+    /// reconcile with the server first, and opening a read (the executor reuses an open read).
+    nonisolated static func isReplaySafe(_ mutationType: String, payload: MutationPayload?) -> Bool {
+        if idempotentTypes.contains(mutationType) || reconcilingTypes.contains(mutationType) { return true }
+        if mutationType == "insert_user_book_read", let payload {
+            return payload.finishedAt == nil && payload.isPastRead != true && payload.bookId != nil
+        }
+        return false
+    }
+
     nonisolated static func classify(_ error: Error, mutationType: String) -> FailureKind {
+        classify(error, mutationType: mutationType, payload: nil)
+    }
+
+    /// Classifies a failed write. A failure after the request may have been sent is ambiguous for any
+    /// write that is not replay-safe, so it is never run twice. Rate limits are retried; offline is not an attempt.
+    nonisolated static func classify(_ error: Error, mutationType: String, payload: MutationPayload?) -> FailureKind {
+        let replaySafe = isReplaySafe(mutationType, payload: payload)
+        if error is CancellationError { return .notSent }
         if error is MutationError { return .permanent }
         if let clientError = error as? GraphQLClientError {
             switch clientError {
@@ -317,17 +651,20 @@ final class MutationQueue: ObservableObject {
             case .httpError(let code):
                 if code == 429 { return .transient }
                 if code == 408 || code >= 500 {
-                    return isIdempotent(mutationType) ? .transient : .ambiguous
+                    return replaySafe ? .transient : .ambiguous
                 }
                 return .permanent
-            case .graphQLErrors, .noData, .decodingFailed:
-                // The server replied, so the write was processed and rejected.
+            case .graphQLErrors:
+                // The server replied with a rejection, so the write was not applied.
                 return .permanent
+            case .noData, .decodingFailed:
+                // The server processed the request but its reply could not be read. The write may have applied.
+                return replaySafe ? .permanent : .ambiguous
             }
         }
         if let code = urlErrorCode(error) {
-            if notSentURLErrors.contains(code) { return .transient }
-            return isIdempotent(mutationType) ? .transient : .ambiguous
+            if notSentURLErrors.contains(code) { return .notSent }
+            return replaySafe ? .transient : .ambiguous
         }
         return .permanent
     }
@@ -341,14 +678,19 @@ final class MutationQueue: ObservableObject {
 
     // MARK: - Execute
 
-    private func executeMutation(_ mutation: PendingMutation) async throws {
+    private func executeMutation(_ mutation: PendingMutation, payload: MutationPayload?, generation currentGeneration: Int) async throws {
         guard let service = hardcoverService else {
             throw MutationError.noService
         }
-        guard let payload = decode(mutation) else {
+        guard let payload else {
             throw MutationError.invalidPayload
         }
         let library = LibraryManager.shared
+
+        /// Called after each network await, before any local write-back.
+        func ensureCurrent() throws {
+            guard currentGeneration == generation else { throw MutationError.sessionEnded }
+        }
 
         switch mutation.mutationType {
         case "insert_user_book":
@@ -356,7 +698,7 @@ final class MutationQueue: ObservableObject {
                 throw MutationError.missingFields
             }
             // Already in the library (for example, after a reload): nothing to insert.
-            guard library.userBookId(for: bookId) == nil else { return }
+            guard library.knownUserBookId(for: bookId) == nil else { return }
             // The library entry may already exist on Hardcover (an earlier attempt, or another device).
             // Adopt it and apply the status, instead of inserting a duplicate or failing.
             if let existing = try await service.fetchUserBookDetail(bookId: bookId) {
@@ -366,14 +708,16 @@ final class MutationQueue: ObservableObject {
                 } else {
                     synced = try await service.updateUserBook(id: existing.id, statusId: statusId, rating: nil, editionId: payload.editionId)
                 }
+                try ensureCurrent()
                 library.applyUserBookInserted(bookId: bookId, userBook: synced)
                 return
             }
             let userBook = try await service.insertUserBook(bookId: bookId, statusId: statusId, editionId: payload.editionId)
+            try ensureCurrent()
             library.applyUserBookInserted(bookId: bookId, userBook: userBook)
 
         case "update_user_book":
-            let userBookId = try resolveUserBookId(payload)
+            let userBookId = try await resolveUserBookId(payload, service: service)
             _ = try await service.updateUserBook(
                 id: userBookId,
                 statusId: payload.statusId,
@@ -381,30 +725,57 @@ final class MutationQueue: ObservableObject {
                 editionId: payload.editionId
             )
 
+        case "update_user_book_privacy":
+            let userBookId = try await resolveUserBookId(payload, service: service)
+            try await service.updateUserBookPrivacy(
+                id: userBookId,
+                privacySettingId: payload.privacySettingId,
+                privateNotes: payload.privateNotes
+            )
+
         case "delete_user_book":
-            // Nothing on the server to delete: the book was never inserted.
-            guard let userBookId = payload.userBookId ?? payload.bookId.flatMap({ library.userBookId(for: $0) }) else {
-                return
+            // The id is captured when the delete is queued. Otherwise it is looked up locally, then on Hardcover.
+            var userBookId = payload.userBookId ?? payload.bookId.flatMap { library.knownUserBookId(for: $0) }
+            if userBookId == nil, let bookId = payload.bookId {
+                userBookId = try await service.fetchUserBookDetail(bookId: bookId)?.id
             }
+            // Nothing on the server to delete: the book was never inserted.
+            guard let userBookId else { return }
             try await service.deleteUserBook(id: userBookId)
+            try ensureCurrent()
+            if let bookId = payload.bookId {
+                library.applyUserBookDeleted(bookId: bookId)
+            }
 
         case "insert_user_book_read":
             guard payload.startedAt != nil || payload.finishedAt != nil
                 || payload.progressPages != nil || payload.progressSeconds != nil else {
                 throw MutationError.missingFields
             }
-            let userBookId = try resolveUserBookId(payload)
-            // Never open a second read. An open read may exist on Hardcover that this device does not know about yet.
-            if payload.finishedAt == nil, let bookId = payload.bookId,
+            let userBookId = try await resolveUserBookId(payload, service: service)
+            // Never open a second read, and finish the open read rather than adding a separate finished one.
+            // An open read may exist on Hardcover that this device does not know about yet.
+            if payload.isPastRead != true, let bookId = payload.bookId,
                let detail = try await service.fetchUserBookDetail(bookId: bookId),
                let open = detail.user_book_reads?.first(where: { $0.finished_at == nil }) {
-                if payload.progressPages != nil || payload.progressSeconds != nil {
+                if payload.finishedAt == nil {
+                    if payload.progressPages != nil || payload.progressSeconds != nil {
+                        try await service.updateUserBookRead(id: open.id, read: HardcoverReadInput(
+                            progressPages: payload.progressPages,
+                            progressSeconds: payload.progressSeconds
+                        ))
+                    }
+                    try ensureCurrent()
+                    library.applyReadInserted(bookId: bookId, readId: open.id, isOpen: true)
+                } else {
                     try await service.updateUserBookRead(id: open.id, read: HardcoverReadInput(
+                        finishedAt: payload.finishedAt,
                         progressPages: payload.progressPages,
                         progressSeconds: payload.progressSeconds
                     ))
+                    try ensureCurrent()
+                    library.applyOpenReadClosed(bookId: bookId)
                 }
-                library.applyReadInserted(bookId: bookId, readId: open.id, isOpen: true)
                 return
             }
             let read = HardcoverReadInput(
@@ -415,28 +786,68 @@ final class MutationQueue: ObservableObject {
                 progressSeconds: payload.progressSeconds
             )
             let readId = try await service.insertUserBookRead(userBookId: userBookId, read: read)
-            if let bookId = payload.bookId {
+            try ensureCurrent()
+            if let bookId = payload.bookId, payload.isPastRead != true {
                 library.applyReadInserted(bookId: bookId, readId: readId, isOpen: payload.finishedAt == nil)
             }
 
         case "update_user_book_read":
             guard let bookId = payload.bookId else { throw MutationError.missingFields }
-            guard let readId = library.openReadId(for: bookId) else {
+            var readId = library.openReadId(for: bookId)
+            if readId == nil {
+                // Local state can lag (a cache-only load, or a reload that raced the queue). Ask Hardcover.
+                readId = try await service.fetchUserBookDetail(bookId: bookId)?
+                    .user_book_reads?.first { $0.finished_at == nil }?.id
+            }
+            guard let readId else {
                 throw MutationError.unresolved("open read for book \(bookId)")
             }
             let read = HardcoverReadInput(
+                editionId: payload.editionId,
                 startedAt: payload.startedAt,
                 finishedAt: payload.finishedAt,
                 progressPages: payload.progressPages,
                 progressSeconds: payload.progressSeconds
             )
             try await service.updateUserBookRead(id: readId, read: read)
+            try ensureCurrent()
             if payload.finishedAt != nil {
                 library.applyOpenReadClosed(bookId: bookId)
             }
 
+        case "update_user_book_read_by_id":
+            guard let readId = payload.readId else { throw MutationError.missingFields }
+            let clearing = Set((payload.clearFields ?? []).compactMap(HardcoverReadInput.Field.init(rawValue:)))
+            let read = HardcoverReadInput(
+                startedAt: payload.startedAt,
+                finishedAt: payload.finishedAt,
+                progressPages: payload.progressPages,
+                progressSeconds: payload.progressSeconds,
+                clearing: clearing
+            )
+            try await service.updateUserBookRead(id: readId, read: read)
+            try ensureCurrent()
+            if let bookId = payload.bookId {
+                library.applyReadEdited(bookId: bookId, readId: readId, finished: payload.finishedAt != nil, reopened: clearing.contains(.finishedAt))
+            }
+
+        case "delete_user_book_read":
+            guard let readId = payload.readId else { throw MutationError.missingFields }
+            // A retry after an unknown outcome finds the read already gone. That counts as deleted.
+            var alreadyGone = false
+            if let bookId = payload.bookId, let detail = try await service.fetchUserBookDetail(bookId: bookId) {
+                alreadyGone = !(detail.user_book_reads ?? []).contains { $0.id == readId }
+            }
+            if !alreadyGone {
+                try await service.deleteUserBookRead(id: readId)
+            }
+            try ensureCurrent()
+            if let bookId = payload.bookId {
+                library.applyReadDeleted(bookId: bookId, readId: readId)
+            }
+
         case "update_user_book_review":
-            let userBookId = try resolveUserBookId(payload)
+            let userBookId = try await resolveUserBookId(payload, service: service)
             guard let reviewText = payload.reviewText, let hasSpoilers = payload.hasSpoilers else {
                 throw MutationError.missingFields
             }
@@ -460,10 +871,12 @@ final class MutationQueue: ObservableObject {
             // edition_owned is a toggle. Check the server's Owned list first, because local state can be stale
             // (cache-only load, another device, or a failed refresh). Never toggle an edition that is already owned.
             if let existing = try await service.serverOwnedListBookId(editionId: editionId) {
+                try ensureCurrent()
                 library.applyEditionListRowAdded(kind: .owned, bookId: bookId, editionId: editionId, listBookId: existing)
                 return
             }
             let listBookId = try await service.markEditionOwned(editionId: editionId)
+            try ensureCurrent()
             library.applyEditionListRowAdded(kind: .owned, bookId: bookId, editionId: editionId, listBookId: listBookId)
 
         case "insert_wish_edition":
@@ -476,11 +889,13 @@ final class MutationQueue: ObservableObject {
             }
             // An earlier attempt may have added the row before its outcome was known.
             if let existing = try await service.serverWishlistRowId(bookId: bookId, editionId: editionId) {
+                try ensureCurrent()
                 library.applyEditionListRowAdded(kind: .wish, bookId: bookId, editionId: editionId, listBookId: existing)
                 return
             }
             let listId = try await service.findOrCreateWishlistListId()
             let listBookId = try await service.addEditionToList(bookId: bookId, editionId: editionId, listId: listId)
+            try ensureCurrent()
             library.applyEditionListRowAdded(kind: .wish, bookId: bookId, editionId: editionId, listBookId: listBookId)
 
         case "delete_list_book":
@@ -492,6 +907,7 @@ final class MutationQueue: ObservableObject {
                     return
                 }
                 try await service.removeBookFromList(listBookId: listBookId)
+                try ensureCurrent()
                 library.applyListRowRemoved(kind: kind, bookId: bookId, editionId: editionId)
             } else {
                 // Legacy form: a plain list-row id.
@@ -506,19 +922,48 @@ final class MutationQueue: ObservableObject {
             }
             try await service.addBookToList(bookId: bookId, listId: listId)
 
+        case "insert_goal":
+            guard let metric = payload.goalMetric, let target = payload.goalTarget,
+                  let startDate = payload.goalStartDate, let endDate = payload.goalEndDate else {
+                throw MutationError.missingFields
+            }
+            let goalId = try await service.insertGoal(
+                metric: metric,
+                goal: target,
+                startDate: startDate,
+                endDate: endDate,
+                description: payload.goalDescription ?? ""
+            )
+            try ensureCurrent()
+            if let localId = payload.localGoalId {
+                GoalManager.shared.applyGoalInserted(localId: localId, serverId: goalId)
+            }
+
+        case "delete_goal":
+            let goalId = payload.goalId ?? payload.localGoalId.flatMap { GoalManager.shared.serverGoalId(forLocalId: $0) }
+            // The goal was never created on Hardcover.
+            guard let goalId else { return }
+            try await service.deleteGoal(id: goalId)
+            try ensureCurrent()
+            GoalManager.shared.applyGoalDeleted(id: goalId)
+
         default:
             throw MutationError.unknownType(mutation.mutationType)
         }
     }
 
-    /// The user_book id for a write. Uses an id stored in the payload (older queues) or the id resolved from bookId.
-    private func resolveUserBookId(_ payload: MutationPayload) throws -> Int {
+    /// The user_book id for a write: the id stored in the payload (older queues), the id known locally,
+    /// or, when local state has lost it, the id on Hardcover.
+    private func resolveUserBookId(_ payload: MutationPayload, service: HardcoverServiceProtocol) async throws -> Int {
         if let userBookId = payload.userBookId { return userBookId }
         guard let bookId = payload.bookId else { throw MutationError.missingFields }
-        guard let userBookId = LibraryManager.shared.userBookId(for: bookId) else {
-            throw MutationError.unresolved("user book for book \(bookId)")
+        if let userBookId = LibraryManager.shared.knownUserBookId(for: bookId) {
+            return userBookId
         }
-        return userBookId
+        if let fetched = try await service.fetchUserBookDetail(bookId: bookId) {
+            return fetched.id
+        }
+        throw MutationError.unresolved("user book for book \(bookId)")
     }
 
     // MARK: - Helpers
@@ -545,13 +990,13 @@ final class MutationQueue: ObservableObject {
         return predicate(payload)
     }
 
-    /// Rows left as "processing" when the app quit. Idempotent writes go back to pending. Any other write
+    /// Rows left as "processing" when the app quit. Replay-safe writes go back to pending. Any other write
     /// may already have reached Hardcover, so it is marked failed for the user to check.
     private func recoverInterruptedMutations() {
         guard let context = modelContext, !isProcessing else { return }
         let descriptor = FetchDescriptor<PendingMutation>(predicate: #Predicate { $0.status == "processing" })
         for row in (try? context.fetch(descriptor)) ?? [] {
-            if Self.isIdempotent(row.mutationType) {
+            if Self.isReplaySafe(row.mutationType, payload: decode(row)) {
                 row.status = "pending"
             } else {
                 row.status = "failed"
@@ -582,11 +1027,16 @@ final class MutationQueue: ObservableObject {
         case "insert_user_book", "update_user_book": return "Library status"
         case "delete_user_book": return "Remove from library"
         case "insert_user_book_read", "update_user_book_read": return "Reading progress"
+        case "update_user_book_read_by_id": return "Edit read"
+        case "delete_user_book_read": return "Delete read"
         case "update_user_book_review": return "Review"
+        case "update_user_book_privacy": return "Private notes and visibility"
         case "insert_reading_journal": return "Journal entry"
         case "mark_edition_owned": return "Mark edition owned"
         case "insert_wish_edition": return "Add to wishlist"
         case "delete_list_book", "insert_list_book": return "List change"
+        case "insert_goal": return "New goal"
+        case "delete_goal": return "Delete goal"
         default: return "Sync change"
         }
     }
@@ -604,11 +1054,12 @@ struct FailedMutation: Identifiable, Equatable {
 
 // MARK: - Mutation Payload
 
-struct MutationPayload: Codable, Sendable {
+struct MutationPayload: Codable, Sendable, Equatable {
     var bookId: Int?
     var listId: Int?
     var statusId: Int?
     var userBookId: Int?
+    /// 0.5 to 5. 0 clears the rating.
     var rating: Double?
     var editionId: Int?
     var listBookId: Int?
@@ -622,7 +1073,24 @@ struct MutationPayload: Codable, Sendable {
     var hasSpoilers: Bool?
     var journalEvent: String?
     var journalEntry: String?
+    /// Journal entry privacy, or the book's privacy for `update_user_book_privacy`.
     var privacySettingId: Int?
+    /// Private notes for `update_user_book_privacy`. An empty string clears them.
+    var privateNotes: String?
+    /// A specific read (read-history edits and deletes).
+    var readId: Int?
+    /// `DatesReadInput` fields to send as explicit nulls (raw values of `HardcoverReadInput.Field`).
+    var clearFields: [String]?
+    /// A read added from read history. It is inserted as given and never merged with the open read.
+    var isPastRead: Bool?
+    var goalId: Int?
+    /// A negative id for a goal created on this device that has not synced.
+    var localGoalId: Int?
+    var goalMetric: String?
+    var goalTarget: Int?
+    var goalStartDate: String?
+    var goalEndDate: String?
+    var goalDescription: String?
 }
 
 // MARK: - Errors
@@ -633,6 +1101,8 @@ enum MutationError: LocalizedError {
     case missingFields
     case unknownType(String)
     case unresolved(String)
+    /// The account signed out while the write was in flight.
+    case sessionEnded
 
     var errorDescription: String? {
         switch self {
@@ -641,6 +1111,7 @@ enum MutationError: LocalizedError {
         case .missingFields: return "Missing required fields"
         case .unknownType(let type): return "Unknown mutation type: \(type)"
         case .unresolved(let what): return "Could not find \(what)"
+        case .sessionEnded: return "Signed out before the change finished"
         }
     }
 }

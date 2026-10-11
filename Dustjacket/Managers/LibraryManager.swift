@@ -39,6 +39,28 @@ final class LibraryManager: ObservableObject {
     /// They let the lifecycle plan the next step before the queue has run.
     private var optimisticallyOpenedReads: Set<Int> = []
     private var optimisticallyClosedReads: Set<Int> = []
+    /// user_book ids returned by inserts in this session, by book id. A delete queued while the insert
+    /// was in flight resolves its id here even after the book left `books`.
+    private var insertedUserBookIds: [Int: Int] = [:]
+
+    /// The load in flight. Callers that ask for a load while one runs wait for it, then get a fresh one.
+    private var loadTask: Task<Bool, Never>?
+    private var reloadRequested = false
+    /// Bumped at sign-out, so a load from the old session cannot publish its results.
+    private var generation = 0
+    /// Bumped whenever the queue writes server ids back. A snapshot fetched before a write-back is stale.
+    private var writeBackStamp = 0
+
+    /// Hardcover's reads can lag its writes by a few seconds (observed live on 2026-10-10, docs/LIVE_RESULTS.md).
+    /// For this long after a write syncs, a reload keeps the local result instead of the possibly stale server copy.
+    static let settleWindow: TimeInterval = 60
+    /// Books with a user_book write that synced recently, by when.
+    private var recentlySynced: [Int: Date] = [:]
+    /// Books whose removal synced recently.
+    private var recentlyDeleted: [Int: Date] = [:]
+    /// Edition-list rows added or removed recently, by `listChangeKey`.
+    private var recentListAdds: [String: Date] = [:]
+    private var recentListRemovals: [String: Date] = [:]
 
     private init() {}
 
@@ -57,6 +79,14 @@ final class LibraryManager: ObservableObject {
         lastRefreshTime = .distantPast
         optimisticallyOpenedReads = []
         optimisticallyClosedReads = []
+        insertedUserBookIds = [:]
+        recentlySynced = [:]
+        recentlyDeleted = [:]
+        recentListAdds = [:]
+        recentListRemovals = [:]
+        generation += 1
+        loadTask = nil
+        reloadRequested = false
 
         if clearConfiguration {
             hardcoverService = nil
@@ -74,22 +104,65 @@ final class LibraryManager: ObservableObject {
         await performFullLoad()
     }
 
-    /// Full reload with no debounce. Used after a migration or a queue drain.
-    func refreshAll() async {
+    /// Full reload with no debounce. Used after a migration or a queue drain. If a load is already
+    /// running, this waits for it and then loads again, so the result is never older than the call.
+    /// Returns true when the library was loaded from Hardcover.
+    @discardableResult
+    func refreshAll() async -> Bool {
         await performFullLoad()
     }
 
-    private func performFullLoad() async {
-        guard let service = hardcoverService, !isLoading else { return }
+    @discardableResult
+    private func performFullLoad() async -> Bool {
+        if let running = loadTask {
+            reloadRequested = true
+            return await running.value
+        }
+        guard hardcoverService != nil else { return false }
+        let currentGeneration = generation
+        let task = Task { await self.loadLoop(generation: currentGeneration) }
+        loadTask = task
+        let result = await task.value
+        if currentGeneration == generation {
+            loadTask = nil
+        }
+        return result
+    }
+
+    private func loadLoop(generation currentGeneration: Int) async -> Bool {
         isLoading = true
+        defer {
+            if currentGeneration == generation { isLoading = false }
+        }
+        var succeeded = false
+        var passes = 0
+        repeat {
+            reloadRequested = false
+            passes += 1
+            succeeded = await loadOnce(generation: currentGeneration)
+            // Bounded, so a queue that keeps writing cannot keep the loader busy forever.
+        } while reloadRequested && passes < 4 && currentGeneration == generation
+        return succeeded
+    }
+
+    private func loadOnce(generation currentGeneration: Int) async -> Bool {
+        guard let service = hardcoverService else { return false }
         errorMessage = nil
         lastRefreshTime = .now
-        defer { isLoading = false }
+        let stampAtStart = writeBackStamp
 
         do {
             let userBooks = try await service.fetchAllUserBooks(pageSize: HardcoverPagination.defaultPageSize)
             let ownedRows = try await service.fetchOwnedListEntries()
             let wishRows = try await service.fetchWishlistEntries()
+            // Signed out meanwhile: these rows belong to the previous account.
+            guard currentGeneration == generation else { return false }
+            // The queue wrote ids back while this snapshot was being fetched, so it may predate them.
+            // Fetch again rather than overwrite the newer local state.
+            guard stampAtStart == writeBackStamp else {
+                reloadRequested = true
+                return false
+            }
 
             applyServerState(
                 userBooks: userBooks,
@@ -97,14 +170,17 @@ final class LibraryManager: ObservableObject {
                 wishRows: wishRows
             )
             cacheAll()
+            return true
         } catch {
-            let isCancelled = (error as NSError).code == NSURLErrorCancelled
-            guard !isCancelled else { return }
+            guard currentGeneration == generation else { return false }
+            let isCancelled = (error as NSError).code == NSURLErrorCancelled || error is CancellationError
+            guard !isCancelled else { return false }
             Logger.library.error("Library load failed: \(String(describing: error), privacy: .private)")
             errorMessage = error.localizedDescription
             if books.isEmpty && ownedEditionsByBook.isEmpty {
                 loadFromCache()
             }
+            return false
         }
     }
 
@@ -116,29 +192,55 @@ final class LibraryManager: ObservableObject {
         // Library: server rows first, then queued adds that the server does not have yet.
         // Queued status, rating and progress edits are not on the server yet. Keep the local values for them
         // so a refresh does not briefly revert what the user just changed.
+        // Everything here is keyed by book id (`Book.id`), never by the user_book id.
         let queue = MutationQueue.shared
+        pruneSettledChanges()
+        // Writes that synced moments ago may not show in this snapshot yet, so they count as pending.
+        let settling = Set(recentlySynced.keys)
         let localById = Dictionary(books.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let pendingStatus = queue.pendingBookIds(ofTypes: ["insert_user_book", "update_user_book"])
-        let pendingReads = queue.pendingBookIds(ofTypes: ["insert_user_book_read", "update_user_book_read"])
-        let serverBooks = userBooks.map { server -> Book in
-            guard let local = localById[server.id] else { return Book(from: server) }
+        let pendingStatus = queue.pendingBookIds(ofTypes: ["insert_user_book", "update_user_book"]).union(settling)
+        let pendingEdition = Set(
+            (queue.pendingBookIds(ofTypes: ["update_user_book"])).filter { bookId in
+                queue.pendingPayloads(type: "update_user_book", bookId: bookId).contains { $0.editionId != nil }
+            }
+        ).union(settling)
+        let pendingReads = queue.pendingBookIds(ofTypes: MutationQueue.readTypes).union(settling)
+        // A book being removed stays removed until its delete has synced and settled.
+        let pendingDeletes = queue.pendingBookIds(ofTypes: ["delete_user_book"]).union(recentlyDeleted.keys)
+        var seenBookIds = Set<Int>()
+        let serverBooks = userBooks.compactMap { server -> Book? in
+            let bookId = server.book.id
+            // Offset paging can return a row twice when rows are added between pages.
+            guard seenBookIds.insert(bookId).inserted, !pendingDeletes.contains(bookId) else { return nil }
+            guard let local = localById[bookId] else { return Book(from: server) }
             var merged = Book(from: server)
-            if pendingStatus.contains(server.id) {
+            if pendingStatus.contains(bookId) {
                 merged = merged.with(statusId: .some(local.statusId), rating: .some(local.rating))
             }
-            if pendingReads.contains(server.id) {
+            if pendingEdition.contains(bookId) {
+                merged = merged.with(
+                    coverURL: .some(local.coverURL),
+                    editionId: .some(local.editionId),
+                    editionPageCount: .some(local.editionPageCount),
+                    editionFormat: .some(local.editionFormat),
+                    editionAudioSeconds: .some(local.editionAudioSeconds)
+                )
+            }
+            if pendingReads.contains(bookId) {
                 merged = merged.with(
                     currentProgress: .some(local.currentProgress),
                     progressPercent: .some(local.progressPercent),
                     progressSeconds: .some(local.progressSeconds),
-                    openReadId: .some(local.openReadId)
+                    openReadId: .some(local.openReadId),
+                    lastReadAt: .some(local.lastReadAt)
                 )
             }
             return merged
         }
         let serverIds = Set(serverBooks.map(\.id))
-        let queuedAdds = queue.pendingUserBookIds()
-        let localOnly = books.filter { !serverIds.contains($0.id) && queuedAdds.contains($0.id) }
+        // Queued adds, and adds that synced moments ago but are not in this snapshot yet.
+        let queuedAdds = queue.pendingUserBookIds().union(settling)
+        let localOnly = books.filter { !serverIds.contains($0.id) && queuedAdds.contains($0.id) && !pendingDeletes.contains($0.id) }
         books = serverBooks + localOnly
 
         // Read state comes from the server where nothing is queued for the book.
@@ -179,6 +281,8 @@ final class LibraryManager: ObservableObject {
         var serverKeys = Set<String>()
 
         for var entry in server {
+            // Removed moments ago: this snapshot may predate the removal.
+            if recentListRemovals[Self.listChangeKey(kind, entry.bookId, entry.editionId)] != nil { continue }
             serverKeys.insert(entry.id)
             let bookId = entry.bookId
             let editionId = entry.editionId
@@ -190,11 +294,16 @@ final class LibraryManager: ObservableObject {
 
         let addType = kind == .owned ? "mark_edition_owned" : "insert_wish_edition"
         for entries in local.values {
-            for entry in entries where entry.listBookId == nil && !serverKeys.contains(entry.id) {
-                let queued = MutationQueue.shared.hasPending(type: addType) { payload in
-                    payload.bookId == entry.bookId && payload.editionId == entry.editionId
-                }
-                if queued {
+            for entry in entries where !serverKeys.contains(entry.id) {
+                if entry.listBookId == nil {
+                    let queued = MutationQueue.shared.hasPending(type: addType) { payload in
+                        payload.bookId == entry.bookId && payload.editionId == entry.editionId
+                    }
+                    if queued {
+                        result[entry.bookId, default: []].append(entry)
+                    }
+                } else if recentListAdds[Self.listChangeKey(kind, entry.bookId, entry.editionId)] != nil {
+                    // Added moments ago and not in this snapshot yet.
                     result[entry.bookId, default: []].append(entry)
                 }
             }
@@ -217,12 +326,22 @@ final class LibraryManager: ObservableObject {
         book(withID: bookId)?.userBookId
     }
 
+    /// The user_book id from the library, or from an insert that synced in this session. Used by the queue,
+    /// so a write still finds its id after the book was removed locally.
+    func knownUserBookId(for bookId: Int) -> Int? {
+        userBookId(for: bookId) ?? insertedUserBookIds[bookId]
+    }
+
     func openReadId(for bookId: Int) -> Int? {
         book(withID: bookId)?.openReadId
     }
 
     /// True when an unfinished read exists, or one was started locally and has not synced.
+    /// Queued read writes are consulted first, so the answer survives a relaunch before the queue runs.
     func hasOpenRead(bookId: Int) -> Bool {
+        if let queued = MutationQueue.shared.queuedOpenReadState(bookId: bookId, serverOpenReadId: openReadId(for: bookId)) {
+            return queued
+        }
         if optimisticallyOpenedReads.contains(bookId) { return true }
         if optimisticallyClosedReads.contains(bookId) { return false }
         return openReadId(for: bookId) != nil
@@ -276,6 +395,20 @@ final class LibraryManager: ObservableObject {
         Set(ownedEditionsByBook.values.flatMap { $0 }
             .filter { !$0.pendingRemoval }
             .map { EditionKey(bookId: $0.bookId, editionId: $0.editionId) })
+    }
+
+    /// Book and format pairs for every visible owned edition with a known format. Used by the migration planner.
+    func ownedFormatKeys() -> Set<BookFormatKey> {
+        Set(ownedEditionsByBook.values.flatMap { $0 }
+            .filter { !$0.pendingRemoval }
+            .compactMap { entry in entry.format.map { BookFormatKey(bookId: entry.bookId, format: $0) } })
+    }
+
+    /// Book and format pairs for every visible wishlisted edition with a known format.
+    func wishedFormatKeys() -> Set<BookFormatKey> {
+        Set(wishedEditionsByBook.values.flatMap { $0 }
+            .filter { !$0.pendingRemoval }
+            .compactMap { entry in entry.format.map { BookFormatKey(bookId: entry.bookId, format: $0) } })
     }
 
     /// Every visible wishlisted edition, as keys. Used by the migration planner.
@@ -429,8 +562,32 @@ final class LibraryManager: ObservableObject {
 
     // MARK: - Write-back from the queue
 
+    private static func listChangeKey(_ kind: EditionListKind, _ bookId: Int, _ editionId: Int) -> String {
+        "\(kind.rawValue)-\(bookId)-\(editionId)"
+    }
+
+    /// Called by the queue after a write for this book's library entry synced.
+    func noteUserBookWriteSynced(bookId: Int) {
+        recentlySynced[bookId] = .now
+    }
+
+    private func pruneSettledChanges(now: Date = .now) {
+        let window = Self.settleWindow
+        recentlySynced = recentlySynced.filter { now.timeIntervalSince($0.value) < window }
+        recentlyDeleted = recentlyDeleted.filter { now.timeIntervalSince($0.value) < window }
+        recentListAdds = recentListAdds.filter { now.timeIntervalSince($0.value) < window }
+        recentListRemovals = recentListRemovals.filter { now.timeIntervalSince($0.value) < window }
+    }
+
     /// Stores the server id of a new user_book, so queued dependents can resolve it.
     func applyUserBookInserted(bookId: Int, userBook: HardcoverUserBook) {
+        writeBackStamp += 1
+        insertedUserBookIds[bookId] = userBook.id
+        // The user removed the book while its insert was in flight. Keep the id for the queued delete,
+        // but do not bring the book back.
+        if MutationQueue.shared.hasPending(type: "delete_user_book", matching: { $0.bookId == bookId }) {
+            return
+        }
         let synced = Book(from: userBook)
         if let index = books.firstIndex(where: { $0.id == bookId }) {
             books[index] = books[index].merged(with: synced)
@@ -443,8 +600,20 @@ final class LibraryManager: ObservableObject {
         }
     }
 
+    /// Called after a library entry was deleted on the server.
+    func applyUserBookDeleted(bookId: Int) {
+        writeBackStamp += 1
+        insertedUserBookIds.removeValue(forKey: bookId)
+        recentlySynced.removeValue(forKey: bookId)
+        recentlyDeleted[bookId] = .now
+        // Re-added since the delete was queued: keep the new local entry.
+        guard !MutationQueue.shared.hasPending(type: "insert_user_book", matching: { $0.bookId == bookId }) else { return }
+        books.removeAll { $0.id == bookId }
+    }
+
     /// Stores the id of a read that was just inserted. Finished reads leave no open read.
     func applyReadInserted(bookId: Int, readId: Int, isOpen: Bool) {
+        writeBackStamp += 1
         optimisticallyOpenedReads.remove(bookId)
         guard isOpen else { return }
         setBook(bookId) { $0 = $0.with(openReadId: .some(readId)) }
@@ -456,14 +625,30 @@ final class LibraryManager: ObservableObject {
         applyOpenReadClosed(bookId: bookId)
     }
 
+    /// Called after a read was edited from read history. Finishing the open read closes it, and clearing
+    /// a read's finish date makes it the open read.
+    func applyReadEdited(bookId: Int, readId: Int, finished: Bool, reopened: Bool) {
+        if reopened {
+            writeBackStamp += 1
+            setBook(bookId) { $0 = $0.with(openReadId: .some(readId)) }
+        } else if finished, openReadId(for: bookId) == readId {
+            applyOpenReadClosed(bookId: bookId)
+        }
+    }
+
     /// Clears the open read after it is finished on the server.
     func applyOpenReadClosed(bookId: Int) {
+        writeBackStamp += 1
         optimisticallyClosedReads.remove(bookId)
         setBook(bookId) { $0 = $0.with(openReadId: .some(nil)) }
     }
 
     /// Stores the list-row id of an edition that was just added to the Owned list or the wishlist.
     func applyEditionListRowAdded(kind: EditionListKind, bookId: Int, editionId: Int, listBookId: Int) {
+        writeBackStamp += 1
+        let key = Self.listChangeKey(kind, bookId, editionId)
+        recentListAdds[key] = .now
+        recentListRemovals.removeValue(forKey: key)
         setEntries(kind: kind, bookId: bookId) { rows in
             for index in rows.indices where rows[index].editionId == editionId {
                 rows[index].listBookId = listBookId
@@ -473,6 +658,10 @@ final class LibraryManager: ObservableObject {
 
     /// Removes an edition row after its removal has synced.
     func applyListRowRemoved(kind: EditionListKind, bookId: Int, editionId: Int) {
+        writeBackStamp += 1
+        let key = Self.listChangeKey(kind, bookId, editionId)
+        recentListRemovals[key] = .now
+        recentListAdds.removeValue(forKey: key)
         setEntries(kind: kind, bookId: bookId) { rows in
             rows.removeAll { $0.editionId == editionId }
         }
@@ -513,24 +702,36 @@ final class LibraryManager: ObservableObject {
             $0 = $0.with(
                 currentProgress: .some(currentProgress),
                 progressPercent: .some(progressPercent),
-                progressSeconds: .some(progressSeconds)
+                progressSeconds: .some(progressSeconds),
+                lastReadAt: .some(HardcoverDateFormat.string(from: .now))
             )
         }
     }
 
-    func updateBookEditionOptimistically(bookId: Int, coverURL: String? = nil, editionId: Int, editionPageCount: Int?, editionFormat: String? = nil) {
+    /// Switches the reading edition. `editionAudioSeconds` is the new edition's audio length (nil for print),
+    /// so percent conversions use the new edition's total.
+    func updateBookEditionOptimistically(
+        bookId: Int,
+        coverURL: String? = nil,
+        editionId: Int,
+        editionPageCount: Int?,
+        editionFormat: String? = nil,
+        editionAudioSeconds: Int? = nil
+    ) {
         setBook(bookId) {
             $0 = $0.with(
                 coverURL: coverURL,
                 editionId: editionId,
-                editionPageCount: editionPageCount,
-                editionFormat: .some(editionFormat)
+                editionPageCount: .some(editionPageCount),
+                editionFormat: .some(editionFormat),
+                editionAudioSeconds: .some(editionAudioSeconds)
             )
         }
     }
 
+    /// Sets the rating. 0 clears it.
     func updateBookRatingOptimistically(bookId: Int, rating: Double) {
-        setBook(bookId) { $0 = $0.with(rating: rating) }
+        setBook(bookId) { $0 = $0.with(rating: .some(rating > 0 ? rating : nil)) }
     }
 
     /// Marks a read as started locally, before the queue runs.
@@ -554,6 +755,43 @@ final class LibraryManager: ObservableObject {
     }
 
     // MARK: - Cache
+
+    /// The user's notes, visibility and review as last loaded from Hardcover, for offline editing.
+    struct CachedDetail: Equatable {
+        var privateNotes: String
+        var privacySettingId: Int
+        var reviewText: String
+        var reviewHasSpoilers: Bool
+        var cachedAt: Date
+    }
+
+    func cachedDetail(bookId: Int) -> CachedDetail? {
+        guard let row = cachedBookRow(bookId), let cachedAt = row.detailCachedAt else { return nil }
+        return CachedDetail(
+            privateNotes: row.privateNotes ?? "",
+            privacySettingId: row.privacySettingId ?? 1,
+            reviewText: row.reviewText ?? "",
+            reviewHasSpoilers: row.reviewHasSpoilers ?? false,
+            cachedAt: cachedAt
+        )
+    }
+
+    /// Stores the detail fields after a successful load. Only books in the library have a cache row.
+    func storeCachedDetail(bookId: Int, privateNotes: String, privacySettingId: Int, reviewText: String, reviewHasSpoilers: Bool) {
+        guard let context = modelContext, let row = cachedBookRow(bookId) else { return }
+        row.privateNotes = privateNotes
+        row.privacySettingId = privacySettingId
+        row.reviewText = reviewText
+        row.reviewHasSpoilers = reviewHasSpoilers
+        row.detailCachedAt = .now
+        try? context.save()
+    }
+
+    private func cachedBookRow(_ bookId: Int) -> CachedBook? {
+        guard let context = modelContext else { return nil }
+        let descriptor = FetchDescriptor<CachedBook>(predicate: #Predicate { $0.hardcoverID == bookId })
+        return try? context.fetch(descriptor).first
+    }
 
     private func upsertCachedBooks(_ booksToCache: [Book]) {
         guard let context = modelContext else { return }
@@ -672,6 +910,7 @@ final class LibraryManager: ObservableObject {
         cached.editionFormat = book.editionFormat
         cached.editionAudioSeconds = book.editionAudioSeconds
         cached.openReadId = book.openReadId
+        cached.lastReadAt = book.lastReadAt
         cached.lastSynced = .now
     }
 }

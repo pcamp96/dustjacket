@@ -1,0 +1,506 @@
+import XCTest
+import SwiftData
+@testable import Dustjacket
+
+/// Regression tests for the offline queue: connectivity, removal, dependents, sign-out, and the writes
+/// that used to go straight to Hardcover (notes, privacy, read history, goals).
+@MainActor
+final class OfflineQueueTests: XCTestCase {
+    private var container: ModelContainer?
+
+    override func setUp() async throws {
+        try await super.setUp()
+        resetSharedState()
+    }
+
+    override func tearDown() async throws {
+        await waitForQueueToSettle()
+        resetSharedState()
+        container = nil
+        try await super.tearDown()
+    }
+
+    private func configured(_ service: TestHardcoverService) throws -> ModelContext {
+        let made = try makeInMemoryModelContainer()
+        container = made
+        let context = made.mainContext
+        MutationQueue.shared.configure(service: service, context: context)
+        LibraryManager.shared.configure(service: service, context: context)
+        GoalManager.shared.configure(service: service)
+        return context
+    }
+
+    private func persisted(_ context: ModelContext) throws -> [PendingMutation] {
+        try context.fetch(FetchDescriptor<PendingMutation>(sortBy: [SortDescriptor(\.createdAt)]))
+    }
+
+    private func libraryBook(id: Int, userBookId: Int?, openReadId: Int? = nil, status: Int = 2) -> Book {
+        Book(from: makeBookModel(id: id)).with(statusId: .some(status), userBookId: .some(userBookId), openReadId: .some(openReadId))
+    }
+
+    // MARK: - Connectivity
+
+    func testOfflineEditsDoNotSpendTheHeadRowsRetries() async throws {
+        let service = TestHardcoverService()
+        let context = try configured(service)
+        MutationQueue.shared.connectivityCheck = { false }
+
+        SyncManager.shared.enqueueSetStatus(bookId: 3, statusId: 2)
+        for page in 1...6 {
+            SyncManager.shared.enqueueInsertReadingJournal(bookId: 3, event: "progress", entry: "\(page)")
+            await MutationQueue.shared.processQueue()
+        }
+
+        XCTAssertTrue(service.insertUserBookCalls.isEmpty, "Nothing is sent while offline")
+        XCTAssertTrue(try persisted(context).allSatisfy { $0.status == "pending" && $0.retryCount == 0 })
+
+        // Back online, the whole session drains in order.
+        MutationQueue.shared.connectivityCheck = { true }
+        service.insertUserBookResult = makeUserBook(id: 40, bookId: 3)
+        await MutationQueue.shared.processQueue()
+        XCTAssertEqual(service.insertUserBookCalls.count, 1)
+        XCTAssertEqual(service.insertJournalCalls.count, 6)
+        XCTAssertTrue(try persisted(context).isEmpty)
+    }
+
+    func testANotConnectedErrorKeepsTheRowPendingWithoutCountingAnAttempt() async throws {
+        let service = TestHardcoverService()
+        service.insertJournalError = URLError(.notConnectedToInternet)
+        let context = try configured(service)
+
+        SyncManager.shared.enqueueInsertReadingJournal(bookId: 1, event: "note", entry: nil)
+        for _ in 0..<(MutationQueue.maxTransientAttempts + 2) {
+            await MutationQueue.shared.processQueue(userInitiated: true)
+        }
+
+        let row = try XCTUnwrap(try persisted(context).first)
+        XCTAssertEqual(row.status, "pending")
+        XCTAssertEqual(row.retryCount, 0)
+    }
+
+    func testCancellationBeforeSendingLeavesTheRowPending() async throws {
+        let service = TestHardcoverService()
+        service.insertJournalError = CancellationError()
+        let context = try configured(service)
+
+        SyncManager.shared.enqueueInsertReadingJournal(bookId: 1, event: "note", entry: nil)
+        await MutationQueue.shared.processQueue()
+
+        let row = try XCTUnwrap(try persisted(context).first)
+        XCTAssertEqual(row.status, "pending")
+        XCTAssertEqual(row.retryCount, 0)
+    }
+
+    func testACountedFailureWaitsForBackoffUnlessTheUserRetries() async throws {
+        let service = TestHardcoverService()
+        service.insertJournalError = GraphQLClientError.rateLimited
+        _ = try configured(service)
+
+        SyncManager.shared.enqueueInsertReadingJournal(bookId: 1, event: "note", entry: nil)
+        await MutationQueue.shared.processQueue()
+        await MutationQueue.shared.processQueue()
+        XCTAssertEqual(service.insertJournalCalls.count, 1, "An automatic trigger waits for the backoff")
+
+        await MutationQueue.shared.processQueue(userInitiated: true)
+        XCTAssertEqual(service.insertJournalCalls.count, 2)
+    }
+
+    // MARK: - Removing a book
+
+    func testRemovingASyncedBookSendsTheDeleteAfterTheOptimisticRemoval() async throws {
+        let service = TestHardcoverService()
+        _ = try configured(service)
+        let library = LibraryManager.shared
+        library.addBookOptimistically(libraryBook(id: 4, userBookId: 90))
+
+        // The detail screen enqueues, then removes the book from the library at once.
+        SyncManager.shared.enqueueDeleteUserBook(bookId: 4)
+        library.removeBookOptimistically(id: 4)
+        await MutationQueue.shared.processQueue()
+
+        XCTAssertEqual(service.deleteUserBookCalls, [90])
+    }
+
+    func testDeleteQueuedWhileTheInsertIsInFlightUsesTheInsertedId() async throws {
+        let service = TestHardcoverService()
+        service.insertUserBookResult = makeUserBook(id: 555, bookId: 4)
+        service.insertUserBookDelay = .milliseconds(200)
+        _ = try configured(service)
+        let library = LibraryManager.shared
+        library.addBookOptimistically(libraryBook(id: 4, userBookId: nil, status: 1))
+
+        SyncManager.shared.enqueueSetStatus(bookId: 4, statusId: 1)
+        let drain = Task { await MutationQueue.shared.processQueue() }
+        await waitUntil { !service.insertUserBookCalls.isEmpty }
+
+        // The insert is running, so it cannot be cancelled. The delete is queued behind it.
+        SyncManager.shared.enqueueDeleteUserBook(bookId: 4)
+        library.removeBookOptimistically(id: 4)
+        await drain.value
+        await MutationQueue.shared.processQueue()
+
+        XCTAssertEqual(service.deleteUserBookCalls, [555])
+        XCTAssertNil(library.book(withID: 4), "The finished insert must not bring the removed book back")
+    }
+
+    func testDeleteFindsTheEntryOnHardcoverWhenLocalStateHasNoId() async throws {
+        let service = TestHardcoverService()
+        service.userBookDetailByBookId[4] = makeUserBook(id: 77, bookId: 4)
+        let context = try configured(service)
+        context.insert(PendingMutation(mutationType: "delete_user_book", payload: try JSONEncoder().encode(MutationPayload(bookId: 4))))
+        try context.save()
+
+        await MutationQueue.shared.processQueue()
+
+        XCTAssertEqual(service.deleteUserBookCalls, [77])
+    }
+
+    func testRemovingABookDropsItsQueuedEdits() async throws {
+        let service = TestHardcoverService()
+        let context = try configured(service)
+        MutationQueue.shared.connectivityCheck = { false }
+        LibraryManager.shared.addBookOptimistically(libraryBook(id: 4, userBookId: 90))
+
+        SyncManager.shared.enqueueUpdateUserBook(bookId: 4, rating: 4)
+        SyncManager.shared.enqueueUpdatePrivacy(bookId: 4, privateNotes: "x")
+        SyncManager.shared.enqueueDeleteUserBook(bookId: 4)
+
+        XCTAssertEqual(try persisted(context).map(\.mutationType), ["delete_user_book"])
+    }
+
+    // MARK: - Dependents of a failed parent
+
+    func testDependentsWaitBehindAFailedInsertAndRunAfterItsRetry() async throws {
+        let service = TestHardcoverService()
+        service.insertUserBookError = GraphQLClientError.graphQLErrors(["Temporarily refused"])
+        service.insertUserBookResult = makeUserBook(id: 555, bookId: 3)
+        let context = try configured(service)
+
+        SyncManager.shared.enqueueSetStatus(bookId: 3, statusId: 2)
+        SyncManager.shared.enqueueUpdateUserBook(bookId: 3, rating: 4)
+        SyncManager.shared.enqueueUpdateUserBookReview(bookId: 3, reviewText: "Great", hasSpoilers: false)
+        await MutationQueue.shared.processQueue()
+
+        XCTAssertEqual(try persisted(context).map(\.status), ["failed", "pending", "pending"],
+                       "Dependents wait instead of failing with an unresolved id")
+        XCTAssertTrue(service.updateUserBookCalls.isEmpty)
+
+        service.insertUserBookError = nil
+        let failed = try XCTUnwrap(MutationQueue.shared.failedMutations().first)
+        await MutationQueue.shared.retryFailedMutation(id: failed.id)
+
+        XCTAssertTrue(try persisted(context).isEmpty)
+        XCTAssertEqual(service.updateUserBookCalls.first?.id, 555)
+        XCTAssertEqual(service.updateReviewCalls.first?.id, 555)
+    }
+
+    func testInterruptedInsertThatReconcilesIsReplayedOnLaunch() async throws {
+        let service = TestHardcoverService()
+        let context = try configured(service)
+        context.insert(PendingMutation(mutationType: "insert_user_book", payload: try JSONEncoder().encode(
+            MutationPayload(bookId: 3, statusId: 2)
+        ), status: "processing"))
+        context.insert(PendingMutation(mutationType: "mark_edition_owned", payload: try JSONEncoder().encode(
+            MutationPayload(bookId: 3, editionId: 30)
+        ), status: "processing"))
+        try context.save()
+
+        MutationQueue.shared.configure(service: service, context: context)
+
+        XCTAssertEqual(try persisted(context).map(\.status), ["pending", "pending"])
+    }
+
+    // MARK: - Ordering and sign-out
+
+    func testAWriteQueuedDuringADrainIsNotStranded() async throws {
+        let service = TestHardcoverService()
+        service.insertJournalDelay = .milliseconds(150)
+        let context = try configured(service)
+
+        SyncManager.shared.enqueueInsertReadingJournal(bookId: 1, event: "a", entry: nil)
+        let first = Task { await MutationQueue.shared.processQueue() }
+        await waitUntil { service.insertJournalCalls.count == 1 }
+
+        context.insert(PendingMutation(mutationType: "insert_reading_journal", payload: try JSONEncoder().encode(
+            MutationPayload(bookId: 1, journalEvent: "b", privacySettingId: 1)
+        )))
+        try context.save()
+        await MutationQueue.shared.processQueue()
+        await first.value
+
+        XCTAssertEqual(service.insertJournalCalls.map(\.event), ["a", "b"])
+    }
+
+    func testSignOutDuringAnInFlightInsertDoesNotLeakIntoTheNextSession() async throws {
+        let service = TestHardcoverService()
+        service.insertUserBookResult = makeUserBook(id: 555, bookId: 3)
+        service.insertUserBookDelay = .milliseconds(200)
+        _ = try configured(service)
+
+        SyncManager.shared.enqueueSetStatus(bookId: 3, statusId: 2)
+        let drain = Task { await MutationQueue.shared.processQueue() }
+        await waitUntil { !service.insertUserBookCalls.isEmpty }
+
+        MutationQueue.shared.resetState()
+        LibraryManager.shared.resetState()
+        await drain.value
+
+        XCTAssertNil(LibraryManager.shared.book(withID: 3), "The old account's insert must not write into the reset library")
+        XCTAssertNil(LibraryManager.shared.knownUserBookId(for: 3))
+    }
+
+    func testTheQueueAcceptsWritesAfterBeingReconfigured() async throws {
+        let service = TestHardcoverService()
+        let context = try configured(service)
+        MutationQueue.shared.connectivityCheck = { false }
+
+        // Sign-out clears the configuration. The next sign-in configures it again.
+        MutationQueue.shared.resetState(clearConfiguration: true)
+        MutationQueue.shared.configure(service: service, context: context)
+        SyncManager.shared.enqueueInsertReadingJournal(bookId: 1, event: "note", entry: nil)
+
+        XCTAssertEqual(try persisted(context).count, 1)
+    }
+
+    // MARK: - Reads
+
+    func testFinishingWhenTheServerHasAnOpenReadClosesItInsteadOfAddingOne() async throws {
+        let service = TestHardcoverService()
+        service.userBookDetailResult = makeUserBook(id: 5, bookId: 3, reads: [makeRead(id: 808, finished: nil)])
+        _ = try configured(service)
+        LibraryManager.shared.addBookOptimistically(libraryBook(id: 3, userBookId: 5))
+
+        SyncManager.shared.enqueueInsertUserBookRead(bookId: 3, finishedAt: "2026-10-10")
+        await MutationQueue.shared.processQueue()
+
+        XCTAssertTrue(service.insertReadCalls.isEmpty)
+        XCTAssertEqual(service.updateReadCalls.first?.id, 808)
+        XCTAssertEqual(service.updateReadCalls.first?.read.finishedAt, "2026-10-10")
+    }
+
+    func testAQueuedOpenReadIsStillKnownAfterARelaunch() throws {
+        let service = TestHardcoverService()
+        _ = try configured(service)
+        MutationQueue.shared.connectivityCheck = { false }
+        let book = libraryBook(id: 3, userBookId: 5, status: 1)
+        LibraryManager.shared.addBookOptimistically(book)
+
+        ReadingProgressManager.shared.start(book: book)
+        // A relaunch loses in-memory flags. The queue still says a read is open.
+        LibraryManager.shared.resetState()
+        LibraryManager.shared.addBookOptimistically(book.with(statusId: .some(2)))
+        XCTAssertTrue(LibraryManager.shared.hasOpenRead(bookId: 3))
+
+        ReadingProgressManager.shared.finish(book: book)
+        let readWrites = MutationQueue.shared.pendingReadWrites(bookId: 3)
+        XCTAssertEqual(readWrites.map(\.type), ["insert_user_book_read", "update_user_book_read"],
+                       "Finishing closes the queued read rather than adding a second, finished one")
+        XCTAssertFalse(LibraryManager.shared.hasOpenRead(bookId: 3))
+    }
+
+    func testReadHistoryEditIsQueuedWithExplicitNulls() async throws {
+        let service = TestHardcoverService()
+        _ = try configured(service)
+
+        SyncManager.shared.enqueueEditRead(bookId: 3, readId: 70, input: HardcoverReadInput(
+            startedAt: "2026-01-02", progressPages: 40, clearing: [.finishedAt]
+        ))
+        await MutationQueue.shared.processQueue()
+
+        let call = try XCTUnwrap(service.updateReadCalls.first)
+        XCTAssertEqual(call.id, 70)
+        XCTAssertEqual(call.read.startedAt, "2026-01-02")
+        XCTAssertEqual(call.read.progressPages, 40)
+        XCTAssertTrue(call.read.variables["finished_at"] is NSNull)
+    }
+
+    func testEditsOfOneReadAreMergedAndADeleteDropsThem() throws {
+        let service = TestHardcoverService()
+        let context = try configured(service)
+        MutationQueue.shared.connectivityCheck = { false }
+
+        SyncManager.shared.enqueueEditRead(bookId: 3, readId: 70, input: HardcoverReadInput(startedAt: "2026-01-02"))
+        SyncManager.shared.enqueueEditRead(bookId: 3, readId: 70, input: HardcoverReadInput(progressPages: 9))
+        XCTAssertEqual(try persisted(context).count, 1)
+        let merged = try XCTUnwrap(MutationQueue.shared.pendingPayloads(type: "update_user_book_read_by_id", bookId: 3).first)
+        XCTAssertEqual(merged.startedAt, "2026-01-02")
+        XCTAssertEqual(merged.progressPages, 9)
+
+        SyncManager.shared.enqueueDeleteRead(bookId: 3, readId: 70)
+        XCTAssertEqual(try persisted(context).map(\.mutationType), ["delete_user_book_read"])
+    }
+
+    func testMergingReadEditsKeepsClearsAndLatestValues() {
+        let first = MutationPayload(startedAt: "2026-01-01", finishedAt: "2026-02-01", readId: 1)
+        let second = MutationPayload(readId: 1, clearFields: ["finished_at"])
+        let merged = MutationQueue.mergeReadEdit(first, second)
+        XCTAssertEqual(merged.startedAt, "2026-01-01")
+        XCTAssertNil(merged.finishedAt)
+        XCTAssertEqual(merged.clearFields, ["finished_at"])
+
+        let third = MutationPayload(finishedAt: "2026-03-01", readId: 1)
+        let again = MutationQueue.mergeReadEdit(merged, third)
+        XCTAssertEqual(again.finishedAt, "2026-03-01")
+        XCTAssertNil(again.clearFields)
+    }
+
+    func testDeletingAReadThatIsAlreadyGoneSucceeds() async throws {
+        let service = TestHardcoverService()
+        service.userBookDetailResult = makeUserBook(id: 5, bookId: 3, reads: [makeRead(id: 1, finished: "2026-01-01")])
+        let context = try configured(service)
+
+        SyncManager.shared.enqueueDeleteRead(bookId: 3, readId: 70)
+        await MutationQueue.shared.processQueue()
+
+        XCTAssertTrue(service.deleteReadCalls.isEmpty)
+        XCTAssertTrue(try persisted(context).isEmpty)
+    }
+
+    func testAPastReadIsInsertedEvenWhileAnotherReadIsOpen() async throws {
+        let service = TestHardcoverService()
+        service.userBookDetailResult = makeUserBook(id: 5, bookId: 3, reads: [makeRead(id: 808, finished: nil)])
+        service.allUserBooksResult = [makeUserBook(id: 5, bookId: 3, reads: [makeRead(id: 808, finished: nil)])]
+        _ = try configured(service)
+        LibraryManager.shared.addBookOptimistically(libraryBook(id: 3, userBookId: 5, openReadId: 808))
+
+        SyncManager.shared.enqueueAddPastRead(bookId: 3, editionId: nil, input: HardcoverReadInput(
+            startedAt: "2020-01-01", finishedAt: "2020-02-01"
+        ))
+        await MutationQueue.shared.processQueue()
+
+        XCTAssertEqual(service.insertReadCalls.first?.read.finishedAt, "2020-02-01")
+        XCTAssertTrue(service.updateReadCalls.isEmpty, "A past read never closes the current one")
+        XCTAssertEqual(LibraryManager.shared.openReadId(for: 3), 808)
+    }
+
+    // MARK: - Notes and privacy
+
+    func testNotesAndVisibilityAreQueuedMergedAndSentAfterTheAdd() async throws {
+        let service = TestHardcoverService()
+        service.insertUserBookResult = makeUserBook(id: 555, bookId: 3)
+        let context = try configured(service)
+        MutationQueue.shared.connectivityCheck = { false }
+
+        SyncManager.shared.enqueueSetStatus(bookId: 3, statusId: 1)
+        SyncManager.shared.enqueueUpdatePrivacy(bookId: 3, privateNotes: "First")
+        SyncManager.shared.enqueueUpdatePrivacy(bookId: 3, privacySettingId: 3)
+        SyncManager.shared.enqueueUpdatePrivacy(bookId: 3, privateNotes: "Second")
+        XCTAssertEqual(try persisted(context).map(\.mutationType), ["insert_user_book", "update_user_book_privacy"])
+
+        MutationQueue.shared.connectivityCheck = { true }
+        await MutationQueue.shared.processQueue()
+
+        XCTAssertEqual(service.updatePrivacyCalls.count, 1)
+        XCTAssertEqual(service.updatePrivacyCalls.first?.id, 555)
+        XCTAssertEqual(service.updatePrivacyCalls.first?.privateNotes, "Second")
+        XCTAssertEqual(service.updatePrivacyCalls.first?.privacySettingId, 3)
+    }
+
+    func testQueuedNotesShowOverTheServerCopyAfterAReload() async throws {
+        let service = TestHardcoverService()
+        var detail = makeUserBook(id: 5, bookId: 3)
+        detail.private_notes = "Old"
+        detail.privacy_setting_id = 1
+        service.userBookDetailResult = detail
+        _ = try configured(service)
+        MutationQueue.shared.connectivityCheck = { false }
+
+        SyncManager.shared.enqueueUpdatePrivacy(bookId: 3, privateNotes: "New", privacySettingId: 3)
+        let model = BookDetailModel()
+        await model.load(bookId: 3, service: service)
+
+        XCTAssertEqual(model.privateNotes, "New")
+        XCTAssertEqual(model.privacySettingId, 3)
+    }
+
+    func testAFailedDetailLoadKeepsWholeFieldEditorsOffWithoutACache() async throws {
+        let service = FailingDetailService()
+        _ = try configured(TestHardcoverService())
+        let model = BookDetailModel()
+        await model.load(bookId: 3, service: service)
+
+        XCTAssertTrue(model.hasLoaded)
+        XCTAssertFalse(model.loadSucceeded)
+        XCTAssertFalse(model.canEditUserText, "An empty editor must never replace text that could not be loaded")
+    }
+
+    // MARK: - Goals
+
+    func testAGoalCreatedOfflineSyncsAndDeletingItBeforeSyncSendsNothing() async throws {
+        let service = TestHardcoverService()
+        service.insertGoalResult = 42
+        let context = try configured(service)
+        MutationQueue.shared.connectivityCheck = { false }
+        let goals = GoalManager.shared
+
+        await goals.createGoal(metric: "books", target: 12, startDate: "2026-01-01", endDate: "2026-12-31", description: "Year")
+        let localId = try XCTUnwrap(goals.goals.first?.id)
+        XCTAssertLessThan(localId, 0)
+        await goals.deleteGoal(id: localId)
+        XCTAssertTrue(try persisted(context).isEmpty, "Deleting an unsynced goal cancels its create")
+
+        await goals.createGoal(metric: "books", target: 10, startDate: "2026-01-01", endDate: "2026-12-31", description: "Again")
+        MutationQueue.shared.connectivityCheck = { true }
+        await MutationQueue.shared.processQueue()
+
+        XCTAssertEqual(service.insertGoalCalls.count, 1)
+        XCTAssertTrue(service.deleteGoalCalls.isEmpty)
+    }
+
+    func testDeletingASyncedGoalIsQueued() async throws {
+        let service = TestHardcoverService()
+        _ = try configured(service)
+
+        await GoalManager.shared.deleteGoal(id: 9)
+        await MutationQueue.shared.processQueue()
+
+        XCTAssertEqual(service.deleteGoalCalls, [9])
+    }
+}
+
+/// A service whose user-book detail read always fails, as when the device is offline.
+private final class FailingDetailService: HardcoverServiceProtocol, @unchecked Sendable {
+    private let base = TestHardcoverService()
+
+    func fetchUserBookDetail(bookId: Int) async throws -> HardcoverUserBook? { throw URLError(.notConnectedToInternet) }
+    func getBookSynopsis(bookId: Int) async throws -> BookSynopsis { throw URLError(.notConnectedToInternet) }
+
+    func validateToken() async throws -> HardcoverUser { try await base.validateToken() }
+    func searchBooks(query: String, page: Int, perPage: Int) async throws -> [HardcoverSearchResult] { [] }
+    func getBookDetails(bookId: Int) async throws -> Book { try await base.getBookDetails(bookId: bookId) }
+    func getEditionByISBN(_ isbn: String) async throws -> [HardcoverEdition] { [] }
+    func upsertBookByISBN(_ isbn: String) async throws -> ISBNImportSubmissionResult { try await base.upsertBookByISBN(isbn) }
+    func getEditionsByBookId(_ bookId: Int) async throws -> [HardcoverEdition] { [] }
+    func getTrendingBooks(from: String, to: String, limit: Int, offset: Int) async throws -> [HardcoverTrendingBook] { [] }
+    func getFinishedReads(since: String) async throws -> [HardcoverFinishedUserBook] { [] }
+    func getUserBooks(statusId: Int?, limit: Int, offset: Int) async throws -> [HardcoverUserBook] { [] }
+    func fetchAllUserBooks(pageSize: Int) async throws -> [HardcoverUserBook] { [] }
+    func insertUserBook(bookId: Int, statusId: Int, editionId: Int?) async throws -> HardcoverUserBook { throw URLError(.notConnectedToInternet) }
+    func updateUserBook(id: Int, statusId: Int?, rating: Double?, editionId: Int?) async throws -> HardcoverUserBook { throw URLError(.notConnectedToInternet) }
+    func updateUserBookPrivacy(id: Int, privacySettingId: Int?, privateNotes: String?) async throws {}
+    func deleteUserBook(id: Int) async throws {}
+    func insertUserBookRead(userBookId: Int, read: HardcoverReadInput) async throws -> Int { 0 }
+    func updateUserBookRead(id: Int, read: HardcoverReadInput) async throws {}
+    func deleteUserBookRead(id: Int) async throws {}
+    func updateUserBookReview(id: Int, reviewText: String, hasSpoilers: Bool) async throws {}
+    func insertReadingJournal(bookId: Int, event: String, entry: String?, privacySettingId: Int) async throws -> Int { 0 }
+    func fetchOwnedListEntries() async throws -> [HardcoverListBook] { [] }
+    func fetchWishlistEntries() async throws -> [HardcoverListBook] { [] }
+    func ownedListRowId(editionId: Int) async throws -> Int? { nil }
+    func wishlistRowId(bookId: Int, editionId: Int) async throws -> Int? { nil }
+    func markEditionOwned(editionId: Int) async throws -> Int { 0 }
+    func removeBookFromList(listBookId: Int) async throws {}
+    func findOrCreateWishlistListId() async throws -> Int { 0 }
+    func addEditionToList(bookId: Int, editionId: Int?, listId: Int) async throws -> Int { 0 }
+    func addBookToList(bookId: Int, listId: Int) async throws {}
+    func getUserLists() async throws -> [HardcoverList] { [] }
+    func createList(name: String) async throws -> HardcoverList { makeList(id: 1, name: name) }
+    func deleteList(id: Int) async throws {}
+    func getPublicLists(featuredOnly: Bool, limit: Int, offset: Int) async throws -> [HardcoverPublicList] { [] }
+    func getPublicListDetail(listId: Int, limit: Int, offset: Int) async throws -> HardcoverPublicList? { nil }
+    func getSeriesVolumes(seriesId: Int, limit: Int) async throws -> [HardcoverSeriesVolume] { [] }
+    func getUserGoals() async throws -> [HardcoverGoal] { [] }
+    func insertGoal(metric: String, goal: Int, startDate: String, endDate: String, description: String) async throws -> Int { 0 }
+    func deleteGoal(id: Int) async throws {}
+    func resetSessionCaches() {}
+}

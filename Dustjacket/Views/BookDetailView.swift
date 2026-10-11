@@ -42,8 +42,10 @@ struct BookDetailView: View {
         libraryManager.hardcoverService
     }
 
+    /// In the library, including a queued add that has not synced (it has a status but no user_book id yet).
+    /// Edits for such a book are queued by book id and resolve once the add syncs.
     private var inLibrary: Bool {
-        book.userBookId != nil
+        book.userBookId != nil || book.statusId != nil
     }
 
     private var ownedEditionIds: Set<Int> {
@@ -59,7 +61,8 @@ struct BookDetailView: View {
             headerSection
             statusSection
 
-            if book.statusId == ReadLifecyclePlanner.currentlyReadingStatusId || !model.reads.isEmpty {
+            if book.statusId == ReadLifecyclePlanner.currentlyReadingStatusId || !model.reads.isEmpty
+                || (inLibrary && model.loadSucceeded) {
                 readingSection
             }
 
@@ -339,15 +342,13 @@ struct BookDetailView: View {
                 }
             }
 
-            if let service, !model.reads.isEmpty {
+            if inLibrary, !model.reads.isEmpty || model.loadSucceeded {
                 NavigationLink {
                     ReadHistoryView(
                         model: model,
-                        isAudiobook: book.isAudiobook,
-                        hardcoverService: service,
-                        onChanged: {
+                        book: book,
+                        onReload: {
                             await model.load(bookId: book.id, service: service)
-                            await libraryManager.fetchLibrary(refresh: true)
                         }
                     )
                 } label: {
@@ -564,12 +565,15 @@ struct BookDetailView: View {
             } label: {
                 Label(model.reviewText.isEmpty ? "Write a Review" : "Edit Review", systemImage: "square.and.pencil")
             }
-            .disabled(!model.hasLoaded || service == nil)
+            // A save replaces the whole review, so it must start from a known copy (loaded, or cached on this device).
+            .disabled(!model.canEditUserText)
         } header: {
             Text("Review")
         } footer: {
             if !model.hasLoaded {
                 Text("Loading your existing review")
+            } else if !model.canEditUserText {
+                Text("Your review could not be loaded. Pull to retry before editing it.")
             }
         }
     }
@@ -610,7 +614,8 @@ struct BookDetailView: View {
             } label: {
                 Label("Add Journal Entry", systemImage: "plus")
             }
-            .disabled(!model.hasLoaded || service == nil)
+            // Adding an entry never overwrites anything, so it works offline once the screen has tried to load.
+            .disabled(!model.hasLoaded)
         } header: {
             Text("Journal")
         }
@@ -623,6 +628,7 @@ struct BookDetailView: View {
                 Text("Followers").tag(2)
                 Text("Private").tag(3)
             }
+            .disabled(!model.canEditUserText)
 
             if model.privateNotes.isEmpty {
                 Text("No private notes")
@@ -637,7 +643,8 @@ struct BookDetailView: View {
             } label: {
                 Label("Edit Private Notes", systemImage: "lock")
             }
-            .disabled(!model.hasLoaded || service == nil)
+            // A save replaces the whole note, so it must start from a known copy (loaded, or cached on this device).
+            .disabled(!model.canEditUserText)
         } header: {
             Text("Private Notes")
         } footer: {
@@ -692,6 +699,7 @@ struct BookDetailView: View {
         model.markRemovedFromLibrary()
     }
 
+    /// Sets the rating. 0 clears it.
     private func updateRating(_ rating: Double) {
         guard inLibrary else { return }
         SyncManager.shared.enqueueUpdateUserBook(bookId: book.id, rating: rating)
@@ -707,13 +715,19 @@ struct BookDetailView: View {
         )
         if inLibrary {
             SyncManager.shared.enqueueUpdateUserBook(bookId: book.id, editionId: edition.id)
+            // The open read records the edition too. Move it with the book, so progress and percentages
+            // are recorded against the edition the user is reading.
+            if libraryManager.hasOpenRead(bookId: book.id) {
+                SyncManager.shared.enqueueUpdateUserBookRead(bookId: book.id, editionId: edition.id)
+            }
         }
         libraryManager.updateBookEditionOptimistically(
             bookId: book.id,
             coverURL: edition.coverURL,
             editionId: edition.id,
             editionPageCount: edition.pageCount,
-            editionFormat: edition.format?.rawValue
+            editionFormat: edition.format?.rawValue,
+            editionAudioSeconds: edition.format == .audiobook ? edition.audioSeconds : nil
         )
     }
 
@@ -765,32 +779,21 @@ struct BookDetailView: View {
         SyncManager.shared.enqueueInsertReadingJournal(bookId: book.id, event: event, entry: entry, privacySettingId: PrivacyDefaults.journalPrivacyId)
     }
 
+    /// Queued, so notes saved offline (or before the book's add has synced) are kept and sent later.
     private func saveNotes(_ text: String) {
-        guard let userBookId = model.userBookId, let service else { return }
-        let privacy = model.privacySettingId
-        Task {
-            do {
-                try await service.updateUserBookPrivacy(id: userBookId, privacySettingId: nil, privateNotes: text)
-                model.applyNotes(text, privacySettingId: privacy)
-            } catch {
-                alertTitle = "Couldn’t Save Notes"
-                alertMessage = "Check your connection and try again."
-            }
+        guard inLibrary else {
+            alertTitle = "Couldn’t Save Notes"
+            alertMessage = "Add this book to your library first."
+            return
         }
+        SyncManager.shared.enqueueUpdatePrivacy(bookId: book.id, privateNotes: text)
+        model.applyNotes(text, privacySettingId: nil)
     }
 
     private func savePrivacy(_ privacySettingId: Int) {
-        guard let userBookId = model.userBookId, let service else { return }
-        let notes = model.privateNotes
-        Task {
-            do {
-                try await service.updateUserBookPrivacy(id: userBookId, privacySettingId: privacySettingId, privateNotes: nil)
-                model.applyNotes(notes, privacySettingId: privacySettingId)
-            } catch {
-                alertTitle = "Couldn’t Change Visibility"
-                alertMessage = "Check your connection and try again."
-            }
-        }
+        guard inLibrary, privacySettingId != model.privacySettingId else { return }
+        SyncManager.shared.enqueueUpdatePrivacy(bookId: book.id, privacySettingId: privacySettingId)
+        model.applyNotes(nil, privacySettingId: privacySettingId)
     }
 
     // MARK: - Helpers

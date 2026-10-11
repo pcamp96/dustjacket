@@ -17,32 +17,56 @@ enum BookActions {
         }
     }
 
-    /// True when the book's selected edition is in the user's Owned list.
+    /// What a quick owned or wishlist toggle did.
+    enum ToggleResult: Equatable {
+        case done
+        /// Adding needs an edition, and the book has none selected.
+        case needsEdition
+        /// Several copies are owned (or wanted). The user picks which to remove on the book screen.
+        case multipleCopies
+    }
+
+    /// True when any edition of the book is owned, including a list-only book with no reading edition.
     static func isOwnedEdition(of book: Book) -> Bool {
-        guard let editionId = book.editionId else { return false }
-        return LibraryManager.shared.isEditionOwned(bookId: book.id, editionId: editionId)
+        LibraryManager.shared.isBookOwned(book.id)
     }
 
-    /// True when the book's selected edition is on the wishlist.
+    /// True when any edition of the book is on the wishlist.
     static func isWantedEdition(of book: Book) -> Bool {
-        guard let editionId = book.editionId else { return false }
-        return LibraryManager.shared.isEditionWanted(bookId: book.id, editionId: editionId)
+        LibraryManager.shared.isBookWanted(book.id)
     }
 
-    /// Marks the selected edition owned, or removes it. Returns false when the book has no edition to act on.
+    /// Removes the owned copy when there is exactly one, otherwise marks the selected edition owned.
     @discardableResult
-    static func toggleOwned(_ book: Book) -> Bool {
-        guard let entry = listEntry(for: book) else { return false }
-        LibraryManager.shared.setEditionOwned(entry, owned: !isOwnedEdition(of: book), book: book)
-        return true
+    static func toggleOwned(_ book: Book) -> ToggleResult {
+        toggle(book, kind: .owned)
     }
 
-    /// Adds the selected edition to the wishlist, or removes it. Returns false when the book has no edition.
+    /// Removes the wishlisted edition when there is exactly one, otherwise wishlists the selected edition.
     @discardableResult
-    static func toggleWanted(_ book: Book) -> Bool {
-        guard let entry = listEntry(for: book) else { return false }
-        LibraryManager.shared.setEditionWanted(entry, wanted: !isWantedEdition(of: book), book: book)
-        return true
+    static func toggleWanted(_ book: Book) -> ToggleResult {
+        toggle(book, kind: .wish)
+    }
+
+    private static func toggle(_ book: Book, kind: EditionListKind) -> ToggleResult {
+        let library = LibraryManager.shared
+        let current = kind == .owned ? library.ownedEditions(for: book.id) : library.wishedEditions(for: book.id)
+        if current.count > 1 { return .multipleCopies }
+        if let only = current.first {
+            if kind == .owned {
+                library.setEditionOwned(only, owned: false, book: book)
+            } else {
+                library.setEditionWanted(only, wanted: false, book: book)
+            }
+            return .done
+        }
+        guard let entry = listEntry(for: book) else { return .needsEdition }
+        if kind == .owned {
+            library.setEditionOwned(entry, owned: true, book: book)
+        } else {
+            library.setEditionWanted(entry, wanted: true, book: book)
+        }
+        return .done
     }
 
     private static func listEntry(for book: Book) -> EditionListEntry? {

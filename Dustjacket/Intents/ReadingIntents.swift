@@ -19,6 +19,9 @@ struct UpdateProgressIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
         let current = try IntentRuntime.libraryBook(id: book.id)
+        // Audiobooks record listening time, not pages. A page number here would land in progress_pages
+        // of the listening read and leave the listening progress unchanged.
+        guard !current.isAudiobook else { throw DustjacketIntentError.audiobookNeedsTime }
         try ReadingIntentValidation.validatePages(page, totalPages: current.effectivePageCount)
         try ReadingProgressManager.shared.updateProgress(book: current, update: .pages(page))
         await IntentRuntime.drainQueue()

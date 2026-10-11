@@ -109,12 +109,21 @@ final class TestHardcoverService: HardcoverServiceProtocol, @unchecked Sendable 
         userBooksResult
     }
 
+    var fetchAllUserBooksCalls = 0
+    /// Holds each library load open this long, to test loads that overlap.
+    var fetchAllUserBooksDelay: Duration?
     func fetchAllUserBooks(pageSize: Int) async throws -> [HardcoverUserBook] {
-        allUserBooksResult
+        fetchAllUserBooksCalls += 1
+        if let fetchAllUserBooksDelay { try? await Task.sleep(for: fetchAllUserBooksDelay) }
+        return allUserBooksResult
     }
 
+    /// Detail results by book id. Falls back to `userBookDetailResult`.
+    var userBookDetailByBookId: [Int: HardcoverUserBook] = [:]
+    var fetchUserBookDetailCalls: [Int] = []
     func fetchUserBookDetail(bookId: Int) async throws -> HardcoverUserBook? {
-        userBookDetailResult
+        fetchUserBookDetailCalls.append(bookId)
+        return userBookDetailByBookId[bookId] ?? userBookDetailResult
     }
 
     func createList(name: String) async throws -> HardcoverList {
@@ -166,7 +175,25 @@ final class TestHardcoverService: HardcoverServiceProtocol, @unchecked Sendable 
         wishlistListIdResult
     }
 
-    func deleteList(id: Int) async throws {}
+    func ownedListRowId(editionId: Int) async throws -> Int? {
+        ownedListEntriesResult.first { $0.edition_id == editionId }?.id
+    }
+
+    func wishlistRowId(bookId: Int, editionId: Int) async throws -> Int? {
+        wishlistEntriesResult.first { $0.book_id == bookId && $0.edition_id == editionId }?.id
+    }
+
+    var resetSessionCachesCalls = 0
+    func resetSessionCaches() {
+        resetSessionCachesCalls += 1
+    }
+
+    var deleteListCalls: [Int] = []
+    var deleteListError: Error?
+    func deleteList(id: Int) async throws {
+        deleteListCalls.append(id)
+        if let deleteListError { throw deleteListError }
+    }
 
     func getPublicLists(featuredOnly: Bool, limit: Int, offset: Int) async throws -> [HardcoverPublicList] {
         publicListsResult
@@ -211,8 +238,11 @@ final class TestHardcoverService: HardcoverServiceProtocol, @unchecked Sendable 
         upsertBookByISBNResult
     }
 
+    /// Holds each insert open this long, to test writes that are in flight.
+    var insertUserBookDelay: Duration?
     func insertUserBook(bookId: Int, statusId: Int, editionId: Int?) async throws -> HardcoverUserBook {
         insertUserBookCalls.append((bookId, statusId))
+        if let insertUserBookDelay { try? await Task.sleep(for: insertUserBookDelay) }
         if let insertUserBookError {
             throw insertUserBookError
         }
@@ -227,7 +257,12 @@ final class TestHardcoverService: HardcoverServiceProtocol, @unchecked Sendable 
         return updateUserBookResult
     }
 
-    func updateUserBookPrivacy(id: Int, privacySettingId: Int?, privateNotes: String?) async throws {}
+    var updatePrivacyCalls: [(id: Int, privacySettingId: Int?, privateNotes: String?)] = []
+    var updatePrivacyError: Error?
+    func updateUserBookPrivacy(id: Int, privacySettingId: Int?, privateNotes: String?) async throws {
+        updatePrivacyCalls.append((id, privacySettingId, privateNotes))
+        if let updatePrivacyError { throw updatePrivacyError }
+    }
 
     func deleteUserBook(id: Int) async throws {
         deleteUserBookCalls.append(id)
@@ -240,11 +275,16 @@ final class TestHardcoverService: HardcoverServiceProtocol, @unchecked Sendable 
         goalsResult
     }
 
+    var insertGoalCalls: [String] = []
     func insertGoal(metric: String, goal: Int, startDate: String, endDate: String, description: String) async throws -> Int {
-        insertGoalResult
+        insertGoalCalls.append(metric)
+        return insertGoalResult
     }
 
-    func deleteGoal(id: Int) async throws {}
+    var deleteGoalCalls: [Int] = []
+    func deleteGoal(id: Int) async throws {
+        deleteGoalCalls.append(id)
+    }
 
     func insertUserBookRead(userBookId: Int, read: HardcoverReadInput) async throws -> Int {
         insertReadCalls.append((userBookId, read))
@@ -275,8 +315,10 @@ final class TestHardcoverService: HardcoverServiceProtocol, @unchecked Sendable 
         }
     }
 
+    var insertJournalDelay: Duration?
     func insertReadingJournal(bookId: Int, event: String, entry: String?, privacySettingId: Int) async throws -> Int {
         insertJournalCalls.append((bookId, event, entry, privacySettingId))
+        if let insertJournalDelay { try? await Task.sleep(for: insertJournalDelay) }
         if let insertJournalError {
             throw insertJournalError
         }
@@ -305,6 +347,8 @@ func makeInMemoryModelContainer() throws -> ModelContainer {
 func resetSharedState() {
     LibraryManager.shared.resetState(clearConfiguration: true)
     MutationQueue.shared.resetState(clearConfiguration: true)
+    // Tests decide connectivity themselves rather than depending on the simulator's network.
+    MutationQueue.shared.connectivityCheck = { true }
     SyncManager.shared.resetState()
     DJListMigrationManager.shared.reset()
     GoalManager.shared.resetState(clearConfiguration: true)
@@ -441,6 +485,16 @@ func makeListRow(
             )
         }
     )
+}
+
+/// Waits until `condition` holds, or about two seconds pass.
+@MainActor
+func waitUntil(_ condition: () -> Bool) async {
+    var attempts = 0
+    while !condition() && attempts < 100 {
+        attempts += 1
+        try? await Task.sleep(for: .milliseconds(20))
+    }
 }
 
 /// Waits for a queue run that is still in flight (it sleeps between writes), so that no run

@@ -7,7 +7,8 @@ enum SpotlightIndexer {
     private static var indexedEntities: [Int: BookEntity] = [:]
 
     static func sync(books: [Book]) {
-        let next = Dictionary(uniqueKeysWithValues: books.map { ($0.id, BookEntity(book: $0)) })
+        // A library page can repeat a book (offset paging while rows are added), so duplicates must not trap.
+        let next = Dictionary(books.map { ($0.id, BookEntity(book: $0)) }, uniquingKeysWith: { first, _ in first })
         guard next != indexedEntities else { return }
 
         let removed = Set(indexedEntities.keys).subtracting(next.keys)

@@ -58,7 +58,7 @@ final class MutationQueueTests: XCTestCase {
 
     func testTransientFailureStaysPendingUntilRetriesRunOut() async throws {
         let service = TestHardcoverService()
-        service.addBookToListError = URLError(.notConnectedToInternet)
+        service.addBookToListError = GraphQLClientError.rateLimited
         let context = try configured(service)
 
         let payload = try JSONEncoder().encode(MutationPayload(bookId: 1, listId: 2))
@@ -70,7 +70,8 @@ final class MutationQueueTests: XCTestCase {
         XCTAssertEqual(try persisted(context).first?.retryCount, 1)
 
         for _ in 1..<MutationQueue.maxTransientAttempts {
-            await MutationQueue.shared.processQueue()
+            // User-initiated runs skip the backoff wait between counted attempts.
+            await MutationQueue.shared.processQueue(userInitiated: true)
         }
 
         let row = try persisted(context).first
@@ -102,18 +103,28 @@ final class MutationQueueTests: XCTestCase {
         let add = "insert_list_book"
         XCTAssertEqual(MutationQueue.classify(GraphQLClientError.rateLimited, mutationType: add), .transient)
         XCTAssertEqual(MutationQueue.classify(GraphQLClientError.httpError(statusCode: 429), mutationType: add), .transient)
-        XCTAssertEqual(MutationQueue.classify(URLError(.notConnectedToInternet), mutationType: add), .transient)
-        XCTAssertEqual(MutationQueue.classify(URLError(.cannotConnectToHost), mutationType: add), .transient)
+        // Offline: the request never left the device, so it is not an attempt.
+        XCTAssertEqual(MutationQueue.classify(URLError(.notConnectedToInternet), mutationType: add), .notSent)
+        XCTAssertEqual(MutationQueue.classify(URLError(.cannotConnectToHost), mutationType: add), .notSent)
+        XCTAssertEqual(MutationQueue.classify(CancellationError(), mutationType: add), .notSent)
         XCTAssertEqual(MutationQueue.classify(GraphQLClientError.httpError(statusCode: 400), mutationType: add), .permanent)
         XCTAssertEqual(MutationQueue.classify(GraphQLClientError.graphQLErrors(["bad"]), mutationType: add), .permanent)
-        XCTAssertEqual(MutationQueue.classify(GraphQLClientError.noData, mutationType: add), .permanent)
+        // The server processed the request but the reply could not be read: the write may have applied.
+        XCTAssertEqual(MutationQueue.classify(GraphQLClientError.noData, mutationType: add), .ambiguous)
+        XCTAssertEqual(MutationQueue.classify(GraphQLClientError.decodingFailed(URLError(.badServerResponse)), mutationType: "insert_reading_journal"), .ambiguous)
+        XCTAssertEqual(MutationQueue.classify(GraphQLClientError.noData, mutationType: "update_user_book"), .permanent)
         XCTAssertEqual(MutationQueue.classify(MutationError.missingFields, mutationType: add), .permanent)
     }
 
     func testAmbiguousFailuresAreNeverRetriedForNonIdempotentWrites() {
         // A timeout or 5xx after sending may have applied the write. Only idempotent writes may retry.
         XCTAssertEqual(MutationQueue.classify(URLError(.timedOut), mutationType: "insert_user_book_read"), .ambiguous)
-        XCTAssertEqual(MutationQueue.classify(GraphQLClientError.httpError(statusCode: 503), mutationType: "mark_edition_owned"), .ambiguous)
+        XCTAssertEqual(MutationQueue.classify(GraphQLClientError.httpError(statusCode: 503), mutationType: "insert_reading_journal"), .ambiguous)
+        // These check Hardcover before writing, so running them again cannot duplicate or toggle anything.
+        XCTAssertEqual(MutationQueue.classify(GraphQLClientError.httpError(statusCode: 503), mutationType: "mark_edition_owned"), .transient)
+        XCTAssertEqual(MutationQueue.classify(URLError(.timedOut), mutationType: "insert_user_book"), .transient)
+        XCTAssertEqual(MutationQueue.classify(URLError(.timedOut), mutationType: "insert_user_book_read", payload: MutationPayload(bookId: 1, startedAt: "2026-10-01")), .transient)
+        XCTAssertEqual(MutationQueue.classify(URLError(.timedOut), mutationType: "insert_user_book_read", payload: MutationPayload(bookId: 1, finishedAt: "2026-10-01")), .ambiguous)
         XCTAssertEqual(MutationQueue.classify(URLError(.timedOut), mutationType: "update_user_book"), .transient)
         XCTAssertEqual(MutationQueue.classify(GraphQLClientError.httpError(statusCode: 503), mutationType: "update_user_book_read"), .transient)
         XCTAssertEqual(MutationQueue.classify(GraphQLClientError.unauthorized, mutationType: "update_user_book"), .unauthorized)

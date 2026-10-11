@@ -82,16 +82,22 @@ extension HardcoverService {
         if let error = response.error, !error.isEmpty {
             throw GraphQLClientError.graphQLErrors([error])
         }
-        guard let userBook = response.user_book else {
-            throw GraphQLClientError.noData
+        if let userBook = response.user_book {
+            return userBook
         }
-        return userBook
+        // The insert succeeded (it returned an id) but the nested row did not come back. Read it,
+        // rather than reporting a write that was applied as a failure.
+        if response.id != nil, let fetched = try await fetchUserBookDetail(bookId: bookId) {
+            return fetched
+        }
+        throw GraphQLClientError.noData
     }
 
     func updateUserBook(id: Int, statusId: Int? = nil, rating: Double? = nil, editionId: Int? = nil) async throws -> HardcoverUserBook {
         var object: [String: Any] = [:]
         if let statusId { object["status_id"] = statusId }
-        if let rating { object["rating"] = rating }
+        // Ratings run from 0.5 to 5. A rating of 0 means "no rating", so it is sent as an explicit null to clear it.
+        if let rating { object["rating"] = rating > 0 ? rating : NSNull() }
         if let editionId { object["edition_id"] = editionId }
         guard !object.isEmpty else { throw GraphQLClientError.noData }
 
@@ -156,11 +162,13 @@ extension HardcoverService {
             }
         }
         """
-        let _: HardcoverIDResponse = try await client.execute(
+        // `UserBookDeleteType.id` is nullable, and the root can be null when the row is already gone.
+        // Both count as deleted, so a retried delete succeeds.
+        let _: HardcoverOptionalIDResponse? = try await client.execute(
             query: query,
             variables: ["id": id],
             responseKeyPath: "delete_user_book",
-            responseType: HardcoverIDResponse.self
+            responseType: HardcoverOptionalIDResponse?.self
         )
     }
 
@@ -219,13 +227,13 @@ extension HardcoverService {
             }
         }
         """
-        let response: HardcoverUserBookReadMutationResponse = try await client.execute(
+        let response: HardcoverUserBookReadMutationResponse? = try await client.execute(
             query: query,
             variables: ["id": id],
             responseKeyPath: "delete_user_book_read",
-            responseType: HardcoverUserBookReadMutationResponse.self
+            responseType: HardcoverUserBookReadMutationResponse?.self
         )
-        if let error = response.error, !error.isEmpty {
+        if let error = response?.error, !error.isEmpty {
             throw GraphQLClientError.graphQLErrors([error])
         }
     }

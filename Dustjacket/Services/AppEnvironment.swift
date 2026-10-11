@@ -1,4 +1,5 @@
 import Foundation
+import os
 import SwiftData
 
 /// Process-wide services shared by the app UI and App Intents. An intent that runs while the app is
@@ -11,14 +12,10 @@ final class AppEnvironment {
     let modelContainer: ModelContainer
     let hardcoverService: HardcoverService
 
-    private var managersConfigured = false
+    private(set) var managersConfigured = false
 
     private init() {
-        do {
-            modelContainer = try ModelContainer(for: Schema(AppEnvironment.schemaModels))
-        } catch {
-            fatalError("Could not create the model container: \(error)")
-        }
+        modelContainer = Self.makeModelContainer()
 
         // Cover images are fetched with AsyncImage, which uses URLCache.shared. A larger cache keeps
         // library scrolling smooth without a third-party image library.
@@ -39,7 +36,29 @@ final class AppEnvironment {
         PendingEditionImportRecord.self
     ]
 
-    /// Hands the shared service and container to every manager. Safe to call more than once.
+    /// The SwiftData store stays in the app's own Application Support directory, where earlier versions
+    /// wrote it. With the App Group entitlement, the default (`.automatic`) would move it to the group
+    /// container and orphan the old store, including writes still queued offline. The widget reads a JSON
+    /// snapshot, not this store, so it does not need the group container.
+    private static func makeModelContainer() -> ModelContainer {
+        let schema = Schema(AppEnvironment.schemaModels)
+        let configuration = ModelConfiguration(schema: schema, groupContainer: .none)
+        do {
+            return try ModelContainer(for: schema, configurations: configuration)
+        } catch {
+            Logger.sync.fault("Could not open the store: \(String(describing: error), privacy: .public)")
+        }
+        // Last resort: an in-memory store, so the app still opens. The library reloads from Hardcover,
+        // but writes queued now do not survive a relaunch.
+        do {
+            return try ModelContainer(for: schema, configurations: ModelConfiguration(schema: schema, isStoredInMemoryOnly: true))
+        } catch {
+            fatalError("Could not create the model container: \(error)")
+        }
+    }
+
+    /// Hands the shared service and container to every manager. Safe to call more than once: it
+    /// configures once per signed-in session, and again after `invalidateManagers()`.
     func configureManagers() {
         guard !managersConfigured else { return }
         managersConfigured = true
@@ -50,5 +69,12 @@ final class AppEnvironment {
         GoalManager.shared.configure(service: hardcoverService)
         ActivityManager.shared.configure(service: hardcoverService)
         EditionImportManager.shared.configure(service: hardcoverService, context: context)
+    }
+
+    /// Called at sign-out. The managers have dropped their service and context, so the next sign-in in
+    /// the same process must configure them again. Also forgets the old account's cached wishlist id.
+    func invalidateManagers() {
+        managersConfigured = false
+        hardcoverService.resetSessionCaches()
     }
 }

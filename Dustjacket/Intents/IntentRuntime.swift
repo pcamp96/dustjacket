@@ -5,6 +5,7 @@ enum DustjacketIntentError: LocalizedError, Equatable {
     case notSignedIn
     case bookNotInLibrary
     case pagesOutOfRange(total: Int)
+    case audiobookNeedsTime
 
     var errorDescription: String? {
         switch self {
@@ -14,6 +15,8 @@ enum DustjacketIntentError: LocalizedError, Equatable {
             return "That book is no longer in your library."
         case .pagesOutOfRange(let total):
             return "This edition has \(total) pages."
+        case .audiobookNeedsTime:
+            return "This is an audiobook. Update your listening time in Dustjacket."
         }
     }
 }

@@ -1,20 +1,33 @@
 import SwiftUI
 
-/// Every read of one book, newest first. Past reads can be corrected (dates and progress) or deleted.
-/// Edits go straight to Hardcover, so a failure is shown here rather than queued.
+/// Every read of one book, newest first. Past reads can be corrected (dates and progress), deleted, or added.
+/// Changes go through the offline queue: they show at once and are sent when Hardcover can be reached.
 extension HardcoverUserBookRead: Identifiable {}
 
 struct ReadHistoryView: View {
-    /// Read live, so edits and deletes show up as soon as the caller reloads.
+    /// Read live, so queued edits and deletes show up as soon as they are made.
     let model: BookDetailModel
-    let isAudiobook: Bool
-    let hardcoverService: HardcoverServiceProtocol
-    /// Called after a successful edit or delete, so the caller reloads its copy of the reads.
-    var onChanged: () async -> Void
+    let book: Book
+    /// Reloads the caller's copy of the reads (pull to refresh).
+    var onReload: () async -> Void
 
+    @ObservedObject private var libraryManager = LibraryManager.shared
     @State private var editingRead: HardcoverUserBookRead?
+    @State private var isAddingRead = false
     @State private var readPendingDelete: HardcoverUserBookRead?
-    @State private var errorMessage: String?
+    @State private var statusSuggestion: StatusSuggestion?
+
+    /// A status change offered after an edit left the status out of step with the reads.
+    private enum StatusSuggestion: Identifiable {
+        case markRead
+        case markReading
+
+        var id: Int { self == .markRead ? 3 : 2 }
+    }
+
+    private var currentBook: Book {
+        libraryManager.anyBook(withID: book.id) ?? book
+    }
 
     var body: some View {
         List {
@@ -22,53 +35,72 @@ struct ReadHistoryView: View {
                 ContentUnavailableView(
                     "No Reads Yet",
                     systemImage: "calendar",
-                    description: Text("Start reading this book to record a read.")
+                    description: Text("Start reading this book, or add a read you finished before.")
                 )
                 .listRowBackground(Color.clear)
             } else {
                 ForEach(model.reads) { read in
-                    readRow(read)
-                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                            Button(role: .destructive) {
-                                readPendingDelete = read
-                            } label: {
-                                Label("Delete", systemImage: "trash")
+                    if read.id < 0 {
+                        // Added on this device and not yet on Hardcover. It has no id to edit or delete yet.
+                        readRow(read, waitingToSync: true)
+                    } else {
+                        readRow(read, waitingToSync: false)
+                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                Button(role: .destructive) {
+                                    readPendingDelete = read
+                                } label: {
+                                    Label("Delete", systemImage: "trash")
+                                }
+                                Button {
+                                    editingRead = read
+                                } label: {
+                                    Label("Edit", systemImage: "pencil")
+                                }
+                                .tint(.indigo)
                             }
-                            Button {
-                                editingRead = read
-                            } label: {
-                                Label("Edit", systemImage: "pencil")
+                            .contextMenu {
+                                Button {
+                                    editingRead = read
+                                } label: {
+                                    Label("Edit", systemImage: "pencil")
+                                }
+                                Button(role: .destructive) {
+                                    readPendingDelete = read
+                                } label: {
+                                    Label("Delete", systemImage: "trash")
+                                }
                             }
-                            .tint(.indigo)
-                        }
-                        .contextMenu {
-                            Button {
-                                editingRead = read
-                            } label: {
-                                Label("Edit", systemImage: "pencil")
-                            }
-                            Button(role: .destructive) {
-                                readPendingDelete = read
-                            } label: {
-                                Label("Delete", systemImage: "trash")
-                            }
-                        }
+                    }
                 }
             }
         }
         .listStyle(.insetGrouped)
         .navigationTitle("Read History")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    isAddingRead = true
+                } label: {
+                    Label("Add Past Read", systemImage: "plus")
+                }
+            }
+        }
+        .refreshable { await onReload() }
         .sheet(item: $editingRead) { read in
             ReadEditSheet(
                 read: read,
-                isAudiobook: isAudiobook,
-                onSave: { input in
-                    try await hardcoverService.updateUserBookRead(id: read.id, read: input)
-                    // The library holds the open read's dates and progress, so reload it with the reads.
-                    await LibraryManager.shared.refreshAll()
-                    await onChanged()
-                }
+                isAudiobook: currentBook.isAudiobook,
+                isNew: false,
+                onSave: { input in save(input, for: read) }
+            )
+        }
+        .sheet(isPresented: $isAddingRead) {
+            ReadEditSheet(
+                read: HardcoverUserBookRead(id: 0, progress: nil, progress_pages: nil, progress_seconds: nil, started_at: nil, finished_at: nil),
+                isAudiobook: currentBook.isAudiobook,
+                isNew: true,
+                onSave: { input in addPastRead(input) }
             )
         }
         .confirmationDialog(
@@ -81,32 +113,48 @@ struct ReadHistoryView: View {
         ) {
             Button("Delete Read", role: .destructive) {
                 if let read = readPendingDelete {
-                    Task { await delete(read) }
+                    delete(read)
                 }
             }
         } message: {
             Text("This removes the read's dates and progress from your Hardcover account.")
         }
-        .alert(
-            "Couldn’t Update Read",
+        .confirmationDialog(
+            statusSuggestion == .markRead ? "Mark the book as Read?" : "Mark the book as Currently Reading?",
             isPresented: Binding(
-                get: { errorMessage != nil },
-                set: { if !$0 { errorMessage = nil } }
-            )
-        ) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(errorMessage ?? "")
+                get: { statusSuggestion != nil },
+                set: { if !$0 { statusSuggestion = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: statusSuggestion
+        ) { suggestion in
+            Button(suggestion == .markRead ? "Mark as Read" : "Mark as Currently Reading") {
+                let statusId = suggestion == .markRead
+                    ? ReadLifecyclePlanner.readStatusId
+                    : ReadLifecyclePlanner.currentlyReadingStatusId
+                SyncManager.shared.enqueueSetStatus(bookId: book.id, statusId: statusId, editionId: currentBook.editionId)
+                libraryManager.upsertBook(currentBook.with(statusId: .some(statusId)))
+            }
+            Button("Keep Current Status", role: .cancel) {}
+        } message: { suggestion in
+            Text(suggestion == .markRead
+                 ? "This read now has a finish date, but the book is still Currently Reading."
+                 : "This read no longer has a finish date, but the book is marked Read.")
         }
     }
 
-    private func readRow(_ read: HardcoverUserBookRead) -> some View {
+    private func readRow(_ read: HardcoverUserBookRead, waitingToSync: Bool) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(dateRangeText(for: read))
                 .font(.subheadline.weight(.semibold))
             if let progress = progressText(for: read) {
                 Text(progress)
                     .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            if waitingToSync {
+                Label("Waiting to sync", systemImage: "arrow.triangle.2.circlepath")
+                    .font(.caption2)
                     .foregroundStyle(.secondary)
             }
         }
@@ -126,7 +174,7 @@ struct ReadHistoryView: View {
     }
 
     private func progressText(for read: HardcoverUserBookRead) -> String? {
-        if isAudiobook, let seconds = read.progress_seconds, seconds > 0 {
+        if currentBook.isAudiobook, let seconds = read.progress_seconds, seconds > 0 {
             return "\(seconds / 3600) h \((seconds % 3600) / 60) m listened"
         }
         if let pages = read.progress_pages, pages > 0 {
@@ -140,19 +188,54 @@ struct ReadHistoryView: View {
         return date.formatted(date: .abbreviated, time: .omitted)
     }
 
-    private func delete(_ read: HardcoverUserBookRead) async {
-        readPendingDelete = nil
-        do {
-            try await hardcoverService.deleteUserBookRead(id: read.id)
-            // Clear the open-read id now, so a queued progress update cannot target the deleted read.
-            if let bookId = model.userBook?.book.id {
-                LibraryManager.shared.applyReadDeleted(bookId: bookId, readId: read.id)
-            }
-            await LibraryManager.shared.refreshAll()
-            await onChanged()
-        } catch {
-            errorMessage = "The read wasn’t deleted. Check your connection and try again."
+    // MARK: - Changes
+
+    private func save(_ input: HardcoverReadInput, for read: HardcoverUserBookRead) {
+        SyncManager.shared.enqueueEditRead(bookId: book.id, readId: read.id, input: input)
+        model.refreshQueuedOverlays(bookId: book.id)
+
+        let wasOpen = read.finished_at == nil
+        let isOpenRead = wasOpen && (currentBook.openReadId == nil || currentBook.openReadId == read.id)
+        if isOpenRead, input.progressPages != nil || input.progressSeconds != nil {
+            libraryManager.updateBookProgressOptimistically(
+                bookId: book.id,
+                currentProgress: input.progressPages,
+                progressSeconds: input.progressSeconds
+            )
         }
+        statusSuggestion = Self.suggestion(
+            wasOpen: wasOpen,
+            nowFinished: input.finishedAt != nil,
+            isLatestRead: model.reads.first(where: { $0.id > 0 })?.id == read.id,
+            statusId: currentBook.statusId
+        )
+    }
+
+    private func addPastRead(_ input: HardcoverReadInput) {
+        SyncManager.shared.enqueueAddPastRead(bookId: book.id, editionId: currentBook.editionId, input: input)
+        model.refreshQueuedOverlays(bookId: book.id)
+    }
+
+    private func delete(_ read: HardcoverUserBookRead) {
+        readPendingDelete = nil
+        SyncManager.shared.enqueueDeleteRead(bookId: book.id, readId: read.id)
+        model.refreshQueuedOverlays(bookId: book.id)
+    }
+
+    /// Whether an edit left the status out of step with the reads, and which status to offer.
+    static func statusSuggestionIsMarkRead(wasOpen: Bool, nowFinished: Bool, isLatestRead: Bool, statusId: Int?) -> Bool? {
+        if wasOpen, nowFinished, statusId == ReadLifecyclePlanner.currentlyReadingStatusId {
+            return true
+        }
+        if !wasOpen, !nowFinished, isLatestRead, statusId == ReadLifecyclePlanner.readStatusId {
+            return false
+        }
+        return nil
+    }
+
+    private static func suggestion(wasOpen: Bool, nowFinished: Bool, isLatestRead: Bool, statusId: Int?) -> StatusSuggestion? {
+        statusSuggestionIsMarkRead(wasOpen: wasOpen, nowFinished: nowFinished, isLatestRead: isLatestRead, statusId: statusId)
+            .map { $0 ? .markRead : .markReading }
     }
 }
 
@@ -161,7 +244,9 @@ struct ReadHistoryView: View {
 private struct ReadEditSheet: View {
     let read: HardcoverUserBookRead
     let isAudiobook: Bool
-    var onSave: (HardcoverReadInput) async throws -> Void
+    /// Adding a past read rather than editing one. A past read needs a finish date.
+    let isNew: Bool
+    var onSave: (HardcoverReadInput) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var hasStart: Bool
@@ -171,18 +256,17 @@ private struct ReadEditSheet: View {
     @State private var pagesText: String
     @State private var hours: Int
     @State private var minutes: Int
-    @State private var isSaving = false
-    @State private var errorMessage: String?
 
-    init(read: HardcoverUserBookRead, isAudiobook: Bool, onSave: @escaping (HardcoverReadInput) async throws -> Void) {
+    init(read: HardcoverUserBookRead, isAudiobook: Bool, isNew: Bool, onSave: @escaping (HardcoverReadInput) -> Void) {
         self.read = read
         self.isAudiobook = isAudiobook
+        self.isNew = isNew
         self.onSave = onSave
         let start = HardcoverDateFormat.date(from: read.started_at)
         let finish = HardcoverDateFormat.date(from: read.finished_at)
-        _hasStart = State(initialValue: start != nil)
+        _hasStart = State(initialValue: start != nil || isNew)
         _startDate = State(initialValue: start ?? .now)
-        _hasFinish = State(initialValue: finish != nil)
+        _hasFinish = State(initialValue: finish != nil || isNew)
         _finishDate = State(initialValue: finish ?? .now)
         _pagesText = State(initialValue: read.progress_pages.map(String.init) ?? "")
         let seconds = read.progress_seconds ?? 0
@@ -190,17 +274,33 @@ private struct ReadEditSheet: View {
         _minutes = State(initialValue: (seconds % 3600) / 60)
     }
 
+    private var datesAreValid: Bool {
+        if isNew && !hasFinish { return false }
+        if hasStart && hasFinish && startDate > finishDate { return false }
+        return true
+    }
+
     var body: some View {
         NavigationStack {
             Form {
-                Section("Dates") {
+                Section {
                     Toggle("Started", isOn: $hasStart)
                     if hasStart {
-                        DatePicker("Start date", selection: $startDate, displayedComponents: .date)
+                        DatePicker("Start date", selection: $startDate, in: ...Date.now, displayedComponents: .date)
                     }
-                    Toggle("Finished", isOn: $hasFinish)
+                    if !isNew {
+                        Toggle("Finished", isOn: $hasFinish)
+                    }
                     if hasFinish {
-                        DatePicker("Finish date", selection: $finishDate, displayedComponents: .date)
+                        DatePicker("Finish date", selection: $finishDate, in: ...Date.now, displayedComponents: .date)
+                    }
+                } header: {
+                    Text("Dates")
+                } footer: {
+                    if hasStart && hasFinish && startDate > finishDate {
+                        Text("The start date must be on or before the finish date.")
+                    } else if isNew {
+                        Text("Records a read you finished before. Saved to Hardcover when you are online.")
                     }
                 }
 
@@ -216,58 +316,42 @@ private struct ReadEditSheet: View {
                         }
                     }
                 }
-
-                if let errorMessage {
-                    Section {
-                        Text(errorMessage)
-                            .foregroundStyle(.red)
-                    }
-                }
             }
-            .navigationTitle("Edit Read")
+            .navigationTitle(isNew ? "Add Past Read" : "Edit Read")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
-                        .disabled(isSaving)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
-                        Task { await save() }
+                        onSave(makeInput())
+                        dismiss()
                     }
-                    .disabled(isSaving)
+                    .disabled(!datesAreValid)
                 }
             }
         }
         .presentationDetents([.medium, .large])
     }
 
-    private func save() async {
-        isSaving = true
-        errorMessage = nil
-        defer { isSaving = false }
-
-        var clearing: Set<HardcoverReadInput.Field> = []
-        if !hasStart { clearing.insert(.startedAt) }
-        if !hasFinish { clearing.insert(.finishedAt) }
-
+    private func makeInput() -> HardcoverReadInput {
         let pages = Int(pagesText.trimmingCharacters(in: .whitespaces))
         let seconds = hours * 3600 + minutes * 60
-        if pages == nil && !isAudiobook { clearing.insert(.progressPages) }
 
-        let input = HardcoverReadInput(
+        var clearing: Set<HardcoverReadInput.Field> = []
+        if !isNew {
+            if !hasStart { clearing.insert(.startedAt) }
+            if !hasFinish { clearing.insert(.finishedAt) }
+            if pages == nil && !isAudiobook { clearing.insert(.progressPages) }
+        }
+
+        return HardcoverReadInput(
             startedAt: hasStart ? HardcoverDateFormat.string(from: startDate) : nil,
             finishedAt: hasFinish ? HardcoverDateFormat.string(from: finishDate) : nil,
             progressPages: isAudiobook ? nil : pages,
-            progressSeconds: isAudiobook ? seconds : nil,
+            progressSeconds: isAudiobook ? (seconds > 0 || !isNew ? seconds : nil) : nil,
             clearing: clearing
         )
-
-        do {
-            try await onSave(input)
-            dismiss()
-        } catch {
-            errorMessage = "Couldn’t save this read. Check your connection and try again."
-        }
     }
 }

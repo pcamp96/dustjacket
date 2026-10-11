@@ -68,8 +68,16 @@ private extension String {
 }
 
 enum HardcoverDateFormat {
-    /// Formats a date as `yyyy-MM-dd` in the device's calendar and time zone, for Hardcover `date` fields.
-    static func string(from date: Date, calendar: Calendar = .current) -> String {
+    /// Hardcover dates are Gregorian. The device's own calendar may be Buddhist or Japanese, whose years differ.
+    /// The time zone is the device's, so "today" is the user's local day.
+    static var gregorian: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone.current
+        return calendar
+    }
+
+    /// Formats a date as `yyyy-MM-dd` (Gregorian, device time zone), for Hardcover `date` fields.
+    static func string(from date: Date, calendar: Calendar = HardcoverDateFormat.gregorian) -> String {
         var calendar = calendar
         calendar.timeZone = TimeZone.current
         let components = calendar.dateComponents([.year, .month, .day], from: date)
@@ -81,8 +89,8 @@ enum HardcoverDateFormat {
 }
 
 extension HardcoverDateFormat {
-    /// Parses a Hardcover `date` (`yyyy-MM-dd`) in the device's calendar. Returns nil for anything else.
-    static func date(from string: String?, calendar: Calendar = .current) -> Date? {
+    /// Parses a Hardcover `date` (`yyyy-MM-dd`, Gregorian) in the device's time zone. Returns nil for anything else.
+    static func date(from string: String?, calendar: Calendar = HardcoverDateFormat.gregorian) -> Date? {
         guard let string, !string.isEmpty else { return nil }
         let parts = string.split(separator: "-").compactMap { Int($0) }
         guard parts.count == 3 else { return nil }

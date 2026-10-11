@@ -63,10 +63,12 @@ final class ReadingProgressManager {
                 )
                 if finishedAt == nil {
                     library.markReadOpenedLocally(bookId: bookId)
+                    // A new read starts from its own progress (often none), not the previous read's.
+                    library.updateBookProgressOptimistically(bookId: bookId, currentProgress: pages, progressSeconds: seconds)
                 } else {
                     library.markReadClosedLocally(bookId: bookId)
+                    reflectProgress(bookId: bookId, pages: pages, seconds: seconds)
                 }
-                reflectProgress(bookId: bookId, pages: pages, seconds: seconds)
 
             case .updateOpenRead(let startedAt, let finishedAt, let pages, let seconds):
                 SyncManager.shared.enqueueUpdateUserBookRead(

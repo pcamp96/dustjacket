@@ -9,6 +9,8 @@ final class ActivityManager: ObservableObject {
     @Published var errorMessage: String?
 
     private var hardcoverService: HardcoverServiceProtocol?
+    /// Bumped at sign-out, so a fetch from the old session cannot publish its rows.
+    private var generation = 0
 
     private init() {}
 
@@ -17,6 +19,7 @@ final class ActivityManager: ObservableObject {
     }
 
     func resetState(clearConfiguration: Bool = false) {
+        generation += 1
         activities = []
         isLoading = false
         errorMessage = nil
@@ -28,6 +31,7 @@ final class ActivityManager: ObservableObject {
 
     func fetchActivities() async {
         guard let service = hardcoverService else { return }
+        let currentGeneration = generation
         isLoading = true
         errorMessage = nil
         defer { isLoading = false }
@@ -35,6 +39,7 @@ final class ActivityManager: ObservableObject {
         // Recent library changes, newest first. Hardcover has no separate activity feed for this view.
         do {
             let userBooks = try await service.getUserBooks(statusId: nil, limit: 20, offset: 0)
+            guard currentGeneration == generation else { return }
             activities = userBooks.map { ub in
                 let statusLabel: String
                 switch ub.status_id {

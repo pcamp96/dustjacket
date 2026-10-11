@@ -52,13 +52,17 @@ struct Book: Identifiable, Codable, Hashable, Sendable {
         editionPageCount ?? pageCount
     }
 
-    /// Best available progress as a 0-1 fraction
+    /// Best available progress as a 0-1 fraction. Audiobooks use listened time over the edition's length,
+    /// so the bar is right straight after a local update (which clears the server percent).
     var progressFraction: Double? {
+        if isAudiobook, let seconds = progressSeconds, let total = editionAudioSeconds, total > 0 {
+            return min(1, Double(seconds) / Double(total))
+        }
         if let pct = progressPercent, pct > 0 {
             return pct / 100.0
         }
         if let pages = currentProgress, let total = effectivePageCount, total > 0 {
-            return Double(pages) / Double(total)
+            return min(1, Double(pages) / Double(total))
         }
         return nil
     }
@@ -104,7 +108,8 @@ struct Book: Identifiable, Codable, Hashable, Sendable {
         editionPageCount: Int?? = nil,
         editionFormat: String?? = nil,
         editionAudioSeconds: Int?? = nil,
-        openReadId: Int?? = nil
+        openReadId: Int?? = nil,
+        lastReadAt: String?? = nil
     ) -> Book {
         Book(
             id: id, title: title, authorNames: authorNames,
@@ -122,7 +127,7 @@ struct Book: Identifiable, Codable, Hashable, Sendable {
             editionFormat: editionFormat ?? self.editionFormat,
             editionAudioSeconds: editionAudioSeconds ?? self.editionAudioSeconds,
             openReadId: openReadId ?? self.openReadId,
-            lastReadAt: self.lastReadAt
+            lastReadAt: lastReadAt ?? self.lastReadAt
         )
     }
 
@@ -208,7 +213,11 @@ extension Book {
         self.progressSeconds = progressRead?.progress_seconds
         self.editionId = userBook.edition_id
         self.editionPageCount = userBook.edition?.pages
-        self.editionFormat = userBook.edition?.edition_format
+        // The same detection as ownership and the Library format filter (edition, physical and reading
+        // format), so an audiobook with no edition_format is still treated as audio by the lifecycle.
+        self.editionFormat = userBook.edition.flatMap { edition in
+            BookFormat.detect(edition)?.rawValue ?? edition.edition_format
+        }
         self.editionAudioSeconds = userBook.edition?.audio_seconds
         self.openReadId = openRead?.id
         self.lastReadAt = latestRead?.started_at
@@ -306,6 +315,6 @@ extension Book {
         self.editionFormat = cached.editionFormat
         self.editionAudioSeconds = cached.editionAudioSeconds
         self.openReadId = cached.openReadId
-        self.lastReadAt = nil
+        self.lastReadAt = cached.lastReadAt
     }
 }

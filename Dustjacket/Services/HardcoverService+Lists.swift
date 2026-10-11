@@ -42,7 +42,8 @@ extension HardcoverService {
         return meArray.first?.lists.first?.list_books ?? []
     }
 
-    /// Every row of the private "Dustjacket Wishlist", paged like the Owned list. Matches only the private list.
+    /// Every row of the "Dustjacket Wishlist", paged like the Owned list. Matched by name, so the list is still
+    /// found if its privacy is changed on the website. A private list with that name wins over a public one.
     func fetchWishlistEntries() async throws -> [HardcoverListBook] {
         try await HardcoverPagination.collectAll { limit, offset in
             try await self.fetchWishlistPage(limit: limit, offset: offset)
@@ -53,7 +54,7 @@ extension HardcoverService {
         let query = """
         query WishlistPage($name: String!, $limit: Int!, $offset: Int!) {
             me {
-                lists(where: { name: { _eq: $name }, privacy_setting_id: { _eq: 3 } }, order_by: { id: asc }, limit: 1) {
+                lists(where: { name: { _eq: $name } }, order_by: [{ privacy_setting_id: desc }, { id: asc }], limit: 1) {
                     id
                     name
                     slug
@@ -101,6 +102,58 @@ extension HardcoverService {
         return listBookId
     }
 
+    /// The Owned-list row for one edition, or nil. A filtered query, so a large Owned list is not paged through.
+    func ownedListRowId(editionId: Int) async throws -> Int? {
+        let query = """
+        query OwnedListRow($editionId: Int!) {
+            me {
+                lists(where: { slug: { _eq: "owned" } }, order_by: { id: asc }, limit: 1) {
+                    id
+                    name
+                    list_books(where: { edition_id: { _eq: $editionId } }, order_by: { id: asc }, limit: 1) {
+                        id
+                        book_id
+                        edition_id
+                    }
+                }
+            }
+        }
+        """
+        let meArray: [HardcoverMeLists] = try await client.execute(
+            query: query,
+            variables: ["editionId": editionId],
+            responseKeyPath: "me",
+            responseType: [HardcoverMeLists].self
+        )
+        return meArray.first?.lists.first?.list_books?.first?.id
+    }
+
+    /// The wishlist row for one edition of a book, or nil. A filtered query on the wishlist.
+    func wishlistRowId(bookId: Int, editionId: Int) async throws -> Int? {
+        let query = """
+        query WishlistRow($name: String!, $bookId: Int!, $editionId: Int!) {
+            me {
+                lists(where: { name: { _eq: $name } }, order_by: [{ privacy_setting_id: desc }, { id: asc }], limit: 1) {
+                    id
+                    name
+                    list_books(where: { book_id: { _eq: $bookId }, edition_id: { _eq: $editionId } }, order_by: { id: asc }, limit: 1) {
+                        id
+                        book_id
+                        edition_id
+                    }
+                }
+            }
+        }
+        """
+        let meArray: [HardcoverMeLists] = try await client.execute(
+            query: query,
+            variables: ["name": Self.wishlistName, "bookId": bookId, "editionId": editionId],
+            responseKeyPath: "me",
+            responseType: [HardcoverMeLists].self
+        )
+        return meArray.first?.lists.first?.list_books?.first?.id
+    }
+
     /// Deletes one list row (`delete_list_book`). Used to un-own an edition (pass its Owned-list row id)
     /// and to remove a wishlist entry.
     func removeBookFromList(listBookId: Int) async throws {
@@ -111,11 +164,12 @@ extension HardcoverService {
             }
         }
         """
-        let _: HardcoverIDResponse = try await client.execute(
+        // `ListBookDeleteType.id` is nullable. A null result means the row is already gone, which counts as removed.
+        let _: HardcoverOptionalIDResponse? = try await client.execute(
             query: query,
             variables: ["id": listBookId],
             responseKeyPath: "delete_list_book",
-            responseType: HardcoverIDResponse.self
+            responseType: HardcoverOptionalIDResponse?.self
         )
     }
 
@@ -230,16 +284,20 @@ extension HardcoverService {
         let query = """
         mutation DeleteList($id: Int!) {
             delete_list(id: $id) {
-                id
+                success
             }
         }
         """
-        let _: HardcoverIDResponse = try await client.execute(
+        // `delete_list` returns `ListDeleteType { success: Boolean! }`. It has no `id` field.
+        let response: HardcoverSuccessResponse = try await client.execute(
             query: query,
             variables: ["id": id],
             responseKeyPath: "delete_list",
-            responseType: HardcoverIDResponse.self
+            responseType: HardcoverSuccessResponse.self
         )
+        guard response.success else {
+            throw GraphQLClientError.graphQLErrors(["Hardcover did not delete the list."])
+        }
     }
 
     // MARK: Public lists

@@ -24,6 +24,15 @@ final class CachedBook {
     var editionFormat: String?
     var editionAudioSeconds: Int?
     var openReadId: Int?
+    /// Date of the latest read activity, so the Currently Reading order survives a cache-only load.
+    var lastReadAt: String?
+    /// The user's own text from the last detail load, so notes, visibility and the review can be edited
+    /// offline from a known copy instead of an empty one.
+    var privateNotes: String?
+    var privacySettingId: Int?
+    var reviewText: String?
+    var reviewHasSpoilers: Bool?
+    var detailCachedAt: Date?
     var lastSynced: Date
 
     init(
