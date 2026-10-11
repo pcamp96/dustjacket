@@ -399,9 +399,29 @@ Stage 5c deferred (not done, and why):
 - Switching the reading edition mid-read moves the read's edition but does not rescale recorded pages to the new page count; rescaling silently would change what the user entered.
 - The `[DJ]` migration still writes directly (it has its own preview, progress and failure list, and the queue is paused while it runs). ISBN import submission (`upsertBookByISBN`) is direct because the scan flow needs its answer and already tracks pending imports.
 
+### Stage 5d: Second senior review and live test target
+- [x] Review of sync, ownership and every Hardcover write path; findings fixed with regression tests
+- [x] Edits and notes in the offline queue (confirmed: status, rating, edition, progress, reads, read history, review, journal, notes, visibility, owned editions, wishlist and goals all go through `SyncManager`; only the `[DJ]` migration and ISBN import submission write directly)
+- [x] Opt-in live API test target `DustjacketLiveTests` (scheme `DustjacketLive`), documented in `docs/LIVE_TESTING.md`
+- [x] Full build + test pass (iPhone 17 simulator, 185 tests, 0 failures); the live target builds (`build-for-testing`) and was not run
+
+Stage 5d notes (2026-10-10):
+- Queued add for a known entry: `insert_user_book` returned early when the library already knew the user_book id (a reload found it, or a replay after an interrupted insert), so the status the user chose was never sent. It now sends that status with `update_user_book`.
+- Re-adding an edition while its removal is running: the finished removal deleted every local row for the edition, including the re-add queued behind it, so the copy vanished until a reload caught up. The removal now keeps a row whose add is still queued.
+- Offline relaunch: edition-list changes were cached only after a successful server load, and the cache load ignored the queue. An owned or wished edition added offline disappeared after an offline relaunch, a removed one came back, and a removed book came back from the cache. Edition-list changes are now cached as they happen, the cache load hides rows and books with a queued removal and drops unsynced adds that are no longer queued, and removing a book deletes its cached row.
+- Journal entries: queued entries lived only in the detail screen's memory and were never cleared, so an entry vanished when the screen was reopened offline and showed twice after it synced and the screen reloaded. They are now rebuilt from the queue on every load.
+- `[DJ]` migration: rows it adds directly (owned editions, wishlist rows, Want to Read entries) are now applied locally and kept through the settle window, so the library does not show them missing while Hardcover's reads lag behind the writes.
+- Project: explicit `Dustjacket` and `DustjacketLive` schemes in `project.yml`. Without them, Xcode's autocreated app scheme would add every hosted test bundle, including the live one, to its test action.
+- Live tests: read-only tests run with a token; write tests also need `DJ_LIVE_ALLOW_WRITES=1` and `DJ_LIVE_ACCOUNT` matching the token's username, and fail without writing if the account differs. They pick a well-known book that is not in the test library and clean up in teardown blocks. They record whether `edition_owned` toggles, whether `review_raw` is filled from `review_slate`, and whether a progress-only `update_user_book_read` keeps `started_at` and `edition_id`.
+
+Stage 5d deferred (not done, and why):
+- Whether a partial `update_user_book_read` keeps the fields it was not sent is unverified. The app sends only changed fields on every progress update. If the live test shows `started_at` or `edition_id` cleared, the queue must send the open read's known values with each update.
+- Books that exist only through an owned or wished edition (no user_book) are not in the offline cache, so after an offline relaunch they are missing from Library until a load succeeds. Caching them needs book fields on `CachedListEdition` (a store change).
+- `docs/LIVE_RESULTS.md` (manual live calls on the main account) is referenced by the Stage 5c notes but is not committed; it is the user's file.
+
 ## Needs the user (cannot be verified by agents)
 - Physical-device scanner check: barcode and text (ISBN) recognition, batch mode haptics and the sound (system sound 1057), camera restart, and scanner overlay `.glassEffect` look.
-- Live API smoke test with a real token, run by the user only: `edition_owned` toggle behaviour and retry after an ambiguous failure; `books.rating` and `books.ratings_count` in the detail header; `user_book_reads(where: finished_at is null)` for the open read; `getFinishedReads(since:)` for stats; `books_trending` ids query; series `book_series` missing volumes; review text after a slate save (`review_slate` versus `review_raw`).
+- Run `DustjacketLiveTests` (see `docs/LIVE_TESTING.md`) with a throwaway account and record the observations. It covers most of the items below. Live API smoke test with a real token, run by the user only: `edition_owned` toggle behaviour and retry after an ambiguous failure; `books.rating` and `books.ratings_count` in the detail header; `user_book_reads(where: finished_at is null)` for the open read; `getFinishedReads(since:)` for stats; `books_trending` ids query; series `book_series` missing volumes; review text after a slate save (`review_slate` versus `review_raw`).
 - Signed build with the developer team: App Group `group.com.campanale.dustjacket` container is non-nil, widgets show the current book (Home Screen small and medium, Lock Screen circular and rectangular), widget deep links `dustjacket://book/<id>`, and the Lock Screen accent colour.
 - Intent sheets opened from `AppRouter` (`BookDetailView` and `ScannerView` from Shortcuts and widgets) on device.
 - Siri and Shortcuts phrases (`DustjacketShortcuts`) and the Spotlight result for a library book, including a tap that opens the book.

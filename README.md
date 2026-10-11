@@ -86,6 +86,8 @@ xcodebuild -project Dustjacket.xcodeproj -scheme Dustjacket -destination 'platfo
 
 The unit tests use a mock Hardcover service and an in-memory SwiftData store, so they never call the live API. Camera, barcode scanning, widget data (App Group) and Siri or Shortcuts phrases need a signed build on a physical device.
 
+An opt-in `DustjacketLiveTests` target (scheme `DustjacketLive`) checks the real service against the live API with a token from a separate test account. It is not part of the `Dustjacket` scheme, and every test skips without a token. See [docs/LIVE_TESTING.md](docs/LIVE_TESTING.md).
+
 ## Architecture
 
 | Layer | Description |
@@ -130,6 +132,7 @@ Dustjacket/
 DustjacketWidgets/    WidgetKit extension
 Shared/               Code shared by the app and the widget extension
 DustjacketTests/      Unit tests
+DustjacketLiveTests/  Opt-in tests against the live Hardcover API
 docs/                 Modernization notes and the Hardcover schema reference
 ```
 

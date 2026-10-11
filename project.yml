@@ -65,3 +65,42 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.campanale.dustjacketTests
         GENERATE_INFOPLIST_FILE: true
+  # Opt-in tests against the real Hardcover API. Not part of the Dustjacket scheme's test action.
+  # See docs/LIVE_TESTING.md. Every test skips unless a token is supplied through the environment.
+  DustjacketLiveTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - DustjacketLiveTests
+    dependencies:
+      - target: Dustjacket
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.campanale.dustjacketLiveTests
+        GENERATE_INFOPLIST_FILE: true
+schemes:
+  Dustjacket:
+    build:
+      targets:
+        Dustjacket: all
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - DustjacketTests
+    profile:
+      config: Release
+    analyze:
+      config: Debug
+    archive:
+      config: Release
+  DustjacketLive:
+    build:
+      targets:
+        Dustjacket: all
+        DustjacketLiveTests: [test]
+    test:
+      config: Debug
+      targets:
+        - DustjacketLiveTests
