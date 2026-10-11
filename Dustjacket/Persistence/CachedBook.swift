@@ -26,6 +26,8 @@ final class CachedBook {
     var openReadId: Int?
     /// Date of the latest read activity, so the Currently Reading order survives a cache-only load.
     var lastReadAt: String?
+    /// When the book was added to the library, for Home's Recently Added after a cache-only load.
+    var addedAt: String?
     /// The user's own text from the last detail load, so notes, visibility and the review can be edited
     /// offline from a known copy instead of an empty one.
     var privateNotes: String?

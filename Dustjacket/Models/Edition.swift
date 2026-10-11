@@ -19,6 +19,14 @@ struct Edition: Identifiable, Codable, Hashable, Sendable {
     let seriesPosition: Double?
     /// Total audio length, for audiobook editions.
     var audioSeconds: Int? = nil
+    var publisher: String? = nil
+    var releaseYear: Int? = nil
+    /// ISO 639-1 code ("en"), ISO 639-2 code ("eng") and English name ("English"), as Hardcover labels them.
+    var languageCode2: String? = nil
+    var languageCode3: String? = nil
+    var languageName: String? = nil
+    /// Hardcover users with this edition. Used to rank editions.
+    var usersCount: Int? = nil
 }
 
 extension Edition {
@@ -57,5 +65,11 @@ extension Edition {
         self.seriesID = hcEdition.book?.book_series?.first?.series.id
         self.seriesName = hcEdition.book?.book_series?.first?.series.name
         self.seriesPosition = hcEdition.book?.book_series?.first?.position
+        self.publisher = hcEdition.publisher?.name
+        self.releaseYear = hcEdition.release_year ?? hcEdition.release_date.flatMap { Int($0.prefix(4)) }
+        self.languageCode2 = hcEdition.language?.code2
+        self.languageCode3 = hcEdition.language?.code3
+        self.languageName = hcEdition.language?.language
+        self.usersCount = hcEdition.users_count
     }
 }

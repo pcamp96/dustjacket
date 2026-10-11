@@ -13,6 +13,10 @@ struct EditionListEntry: Identifiable, Hashable, Sendable {
     var publisher: String?
     var releaseYear: Int?
     var coverURL: String?
+    /// When the row was added to the list (`list_books.date_added`, ISO timestamp). Set locally for a queued add.
+    var dateAdded: String?
+    var languageName: String?
+    var isbn13: String?
     /// True while a queued removal is pending. Hidden from the UI but kept so the queued delete can find its row.
     var pendingRemoval = false
 
@@ -29,6 +33,9 @@ struct EditionListEntry: Identifiable, Hashable, Sendable {
         publisher: String? = nil,
         releaseYear: Int? = nil,
         coverURL: String? = nil,
+        dateAdded: String? = nil,
+        languageName: String? = nil,
+        isbn13: String? = nil,
         pendingRemoval: Bool = false
     ) {
         self.bookId = bookId
@@ -41,6 +48,9 @@ struct EditionListEntry: Identifiable, Hashable, Sendable {
         self.publisher = publisher
         self.releaseYear = releaseYear
         self.coverURL = coverURL
+        self.dateAdded = dateAdded
+        self.languageName = languageName
+        self.isbn13 = isbn13
         self.pendingRemoval = pendingRemoval
     }
 
@@ -57,21 +67,68 @@ struct EditionListEntry: Identifiable, Hashable, Sendable {
             pageCount: edition?.pages,
             audioSeconds: edition?.audio_seconds,
             publisher: edition?.publisher?.name,
-            releaseYear: edition?.release_year,
-            coverURL: edition?.image?.url ?? listBook.book?.image?.url
+            releaseYear: edition?.release_year ?? edition?.release_date.flatMap { Int($0.prefix(4)) },
+            coverURL: edition?.image?.url ?? listBook.book?.image?.url,
+            dateAdded: listBook.date_added,
+            languageName: edition?.language?.language,
+            isbn13: edition?.isbn_13
         )
     }
 
     /// Builds an entry from an edition the user picked or scanned.
-    init(edition: Edition) {
+    /// `bookId` overrides the edition's book id, for editions loaded without their book.
+    init(edition: Edition, bookId: Int? = nil) {
         self.init(
-            bookId: edition.bookId,
+            bookId: bookId ?? edition.bookId,
             editionId: edition.id,
             format: edition.format,
             editionFormat: edition.format?.rawValue,
             pageCount: edition.pageCount,
-            coverURL: edition.coverURL
+            audioSeconds: edition.audioSeconds,
+            publisher: edition.publisher,
+            releaseYear: edition.releaseYear,
+            coverURL: edition.coverURL,
+            languageName: edition.languageName,
+            isbn13: edition.isbn13
         )
+    }
+
+    /// The same edition, as a fresh row for a list (no row id yet). Used to move a copy between lists.
+    func asNewRow() -> EditionListEntry {
+        var copy = self
+        copy.listBookId = nil
+        copy.pendingRemoval = false
+        copy.dateAdded = nil
+        return copy
+    }
+
+    /// "Hardback · Natur & Kultur · 2009 · 357 pages", for rows and VoiceOver.
+    var detailText: String {
+        var parts: [String] = []
+        if let publisher, !publisher.isEmpty { parts.append(publisher) }
+        if let releaseYear { parts.append(String(releaseYear)) }
+        if format == .audiobook, let audioSeconds, audioSeconds > 0 {
+            parts.append(EditionText.duration(audioSeconds))
+        } else if let pageCount {
+            parts.append("\(pageCount) pages")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    var formatTitle: String {
+        if let format { return format.rawValue }
+        if let editionFormat, !editionFormat.isEmpty { return editionFormat }
+        return "Edition"
+    }
+}
+
+/// Small text helpers shared by edition rows.
+enum EditionText {
+    /// "11 h 4 m".
+    static func duration(_ seconds: Int) -> String {
+        let hours = seconds / 3600
+        let minutes = (seconds % 3600) / 60
+        return hours > 0 ? "\(hours) h \(minutes) m" : "\(minutes) m"
     }
 }
 

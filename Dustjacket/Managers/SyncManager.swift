@@ -215,12 +215,22 @@ final class SyncManager: ObservableObject {
     }
 
     /// Removes an edition from the Owned list or the wishlist. Pass `listBookId` if it is known; otherwise it is resolved when the removal runs.
-    func enqueueDeleteListRow(kind: EditionListKind, bookId: Int, editionId: Int, listBookId: Int?) {
+    /// `after` names the add this removal completes (a move between lists, or a changed edition). The removal
+    /// then waits while that add has failed.
+    func enqueueDeleteListRow(
+        kind: EditionListKind,
+        bookId: Int,
+        editionId: Int,
+        listBookId: Int?,
+        after: ListRowRef? = nil
+    ) {
         enqueue("delete_list_book", MutationPayload(
             bookId: bookId,
             editionId: editionId,
             listBookId: listBookId,
-            listKind: kind.rawValue
+            listKind: kind.rawValue,
+            afterListKind: after?.kind.rawValue,
+            afterEditionId: after?.editionId
         ))
     }
 

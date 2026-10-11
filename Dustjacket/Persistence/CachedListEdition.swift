@@ -18,6 +18,9 @@ final class CachedListEdition {
     var publisher: String?
     var releaseYear: Int?
     var coverURL: String?
+    var dateAdded: String?
+    var languageName: String?
+    var isbn13: String?
     var lastSynced: Date
 
     init(kind: String, entry: EditionListEntry, lastSynced: Date = .now) {
@@ -33,6 +36,9 @@ final class CachedListEdition {
         self.publisher = entry.publisher
         self.releaseYear = entry.releaseYear
         self.coverURL = entry.coverURL
+        self.dateAdded = entry.dateAdded
+        self.languageName = entry.languageName
+        self.isbn13 = entry.isbn13
         self.lastSynced = lastSynced
     }
 
@@ -51,7 +57,10 @@ final class CachedListEdition {
             audioSeconds: audioSeconds,
             publisher: publisher,
             releaseYear: releaseYear,
-            coverURL: coverURL
+            coverURL: coverURL,
+            dateAdded: dateAdded,
+            languageName: languageName,
+            isbn13: isbn13
         )
     }
 }

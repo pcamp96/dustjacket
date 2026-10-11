@@ -123,6 +123,15 @@ struct HardcoverEdition: Codable, Sendable {
     var reading_format: HardcoverReadingFormat? = nil
     var publisher: HardcoverPublisher? = nil
     var release_year: Int? = nil
+    var language: HardcoverLanguage? = nil
+}
+
+/// `languages` (schema and live, 2026-10-11): `code2` is ISO 639-1 ("en"), `code3` ISO 639-2 ("eng"),
+/// `language` the English name ("English"). Hardcover's labels can be wrong, so the UI also shows the publisher.
+struct HardcoverLanguage: Codable, Sendable, Hashable {
+    var code2: String? = nil
+    var code3: String? = nil
+    var language: String? = nil
 }
 
 struct HardcoverReadingFormat: Codable, Sendable {

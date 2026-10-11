@@ -23,6 +23,8 @@ struct Book: Identifiable, Codable, Hashable, Sendable {
     let editionAudioSeconds: Int?  // total length of the selected edition, for audiobooks
     let openReadId: Int?           // id of the open (unfinished) user_book_read, if any
     let lastReadAt: String?        // ISO date of latest reading progress update
+    /// When the book was added to the library (`user_books.created_at`, else `date_added`). Nil for list-only books.
+    var addedAt: String? = nil
 
     /// Whether the selected edition is an audiobook
     var isAudiobook: Bool {
@@ -127,7 +129,8 @@ struct Book: Identifiable, Codable, Hashable, Sendable {
             editionFormat: editionFormat ?? self.editionFormat,
             editionAudioSeconds: editionAudioSeconds ?? self.editionAudioSeconds,
             openReadId: openReadId ?? self.openReadId,
-            lastReadAt: lastReadAt ?? self.lastReadAt
+            lastReadAt: lastReadAt ?? self.lastReadAt,
+            addedAt: addedAt
         )
     }
 
@@ -154,7 +157,8 @@ struct Book: Identifiable, Codable, Hashable, Sendable {
             editionFormat: other.editionFormat ?? editionFormat,
             editionAudioSeconds: other.editionAudioSeconds ?? editionAudioSeconds,
             openReadId: other.openReadId ?? openReadId,
-            lastReadAt: other.lastReadAt ?? lastReadAt
+            lastReadAt: other.lastReadAt ?? lastReadAt,
+            addedAt: other.addedAt ?? addedAt
         )
     }
 }
@@ -221,6 +225,7 @@ extension Book {
         self.editionAudioSeconds = userBook.edition?.audio_seconds
         self.openReadId = openRead?.id
         self.lastReadAt = latestRead?.started_at
+        self.addedAt = userBook.created_at ?? userBook.date_added
     }
 
     init(from hcBook: HardcoverBook, statusId: Int? = nil, rating: Double? = nil, userBookId: Int? = nil) {
@@ -316,5 +321,6 @@ extension Book {
         self.editionAudioSeconds = cached.editionAudioSeconds
         self.openReadId = cached.openReadId
         self.lastReadAt = cached.lastReadAt
+        self.addedAt = cached.addedAt
     }
 }

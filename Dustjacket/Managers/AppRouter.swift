@@ -11,6 +11,8 @@ final class AppRouter {
     private(set) var bookToOpen: Int?
     /// True when the scanner should open.
     private(set) var scannerRequested = false
+    /// A Library view to show (Home's "See All"). ContentView switches to the Library tab; LibraryView applies it.
+    private(set) var libraryRoute: LibraryRoute?
 
     private init() {}
 
@@ -22,6 +24,14 @@ final class AppRouter {
         scannerRequested = true
     }
 
+    func openLibrary(_ route: LibraryRoute) {
+        libraryRoute = route
+    }
+
+    func finishLibraryRoute() {
+        libraryRoute = nil
+    }
+
     /// Called by ContentView once it has presented the request.
     func finishBookRequest() {
         bookToOpen = nil
@@ -30,4 +40,13 @@ final class AppRouter {
     func finishScannerRequest() {
         scannerRequested = false
     }
+}
+
+/// A Library segment, status filter and sort, for links into the Library tab.
+struct LibraryRoute: Equatable, Sendable {
+    var scope: LibraryScope
+    var status: ReadingStatus? = nil
+    var sort: LibrarySort = .dateAdded
+    /// Distinguishes two taps on the same link, so the second still applies after the user changed filters.
+    var id = UUID()
 }

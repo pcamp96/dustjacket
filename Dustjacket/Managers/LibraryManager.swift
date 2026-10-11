@@ -3,11 +3,19 @@ import os
 import SwiftData
 
 /// Which native Hardcover list an edition lives in.
-enum EditionListKind: String, Sendable {
+enum EditionListKind: String, Sendable, Hashable, Codable {
     /// The user's "Owned" list (editions the user has).
     case owned
     /// The private "Dustjacket Wishlist" (specific editions the user wants).
     case wish
+
+    var other: EditionListKind { self == .owned ? .wish : .owned }
+}
+
+/// An edition in one of the two lists, named by kind and edition (the book is implied by the caller).
+struct ListRowRef: Hashable, Sendable {
+    let kind: EditionListKind
+    let editionId: Int
 }
 
 /// Library state: the user's `user_books`, plus per-edition ownership and wishlist entries.
@@ -530,7 +538,15 @@ final class LibraryManager: ObservableObject {
         setEdition(edition, kind: .wish, present: wanted, book: book)
     }
 
-    private func setEdition(_ edition: EditionListEntry, kind: EditionListKind, present: Bool, book: Book?) {
+    /// Adds or removes an edition in either list. A removal with `after` completes a move: it is queued behind
+    /// that add and waits while the add has failed (see `MutationPayload.afterListKind`).
+    func setEdition(
+        _ edition: EditionListEntry,
+        kind: EditionListKind,
+        present: Bool,
+        book: Book? = nil,
+        after: ListRowRef? = nil
+    ) {
         let bookId = edition.bookId
         let editionId = edition.editionId
         let isVisible = kind == .owned
@@ -567,6 +583,7 @@ final class LibraryManager: ObservableObject {
             var entry = edition
             entry.listBookId = nil
             entry.pendingRemoval = false
+            if entry.dateAdded == nil { entry.dateAdded = HomeShelves.timestamp(.now) }
             setEntries(kind: kind, bookId: bookId) { rows in
                 rows.append(entry)
             }
@@ -599,7 +616,8 @@ final class LibraryManager: ObservableObject {
                 kind: kind,
                 bookId: bookId,
                 editionId: editionId,
-                listBookId: existing.listBookId
+                listBookId: existing.listBookId,
+                after: after
             )
         }
     }
@@ -807,7 +825,10 @@ final class LibraryManager: ObservableObject {
         if let index = books.firstIndex(where: { $0.id == book.id }) {
             books[index] = books[index].merged(with: book)
         } else if book.userBookId != nil || book.statusId != nil {
-            books.insert(book, at: 0)
+            // A new library entry: stamped now, so Home's Recently Added shows it before the add syncs.
+            var added = book
+            if added.addedAt == nil, added.userBookId == nil { added.addedAt = HomeShelves.timestamp(.now) }
+            books.insert(added, at: 0)
         } else {
             return
         }
@@ -818,7 +839,9 @@ final class LibraryManager: ObservableObject {
 
     func addBookOptimistically(_ book: Book) {
         guard !books.contains(where: { $0.id == book.id }) else { return }
-        books.insert(book, at: 0)
+        var added = book
+        if added.addedAt == nil { added.addedAt = HomeShelves.timestamp(.now) }
+        books.insert(added, at: 0)
     }
 
     func removeBookOptimistically(id: Int) {
@@ -1003,6 +1026,9 @@ final class LibraryManager: ObservableObject {
                     row.publisher = entry.publisher
                     row.releaseYear = entry.releaseYear
                     row.coverURL = entry.coverURL
+                    row.dateAdded = entry.dateAdded
+                    row.languageName = entry.languageName
+                    row.isbn13 = entry.isbn13
                     row.lastSynced = .now
                 } else {
                     let row = CachedListEdition(kind: kind, entry: entry)
@@ -1084,6 +1110,7 @@ final class LibraryManager: ObservableObject {
         cached.editionAudioSeconds = book.editionAudioSeconds
         cached.openReadId = book.openReadId
         cached.lastReadAt = book.lastReadAt
+        cached.addedAt = book.addedAt
         cached.lastSynced = .now
     }
 }

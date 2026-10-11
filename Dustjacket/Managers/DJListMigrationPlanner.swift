@@ -35,12 +35,16 @@ struct MigrationBook: Equatable, Sendable {
     let userBookEditionFormat: BookFormat?
 }
 
-/// A candidate edition for a book, with the popularity used to pick one per format.
+/// A candidate edition for a book, with what the planner ranks it by (see `DJListMigrationPlanner.bestEdition`).
 struct MigrationEdition: Equatable, Sendable {
     let editionId: Int
     let bookId: Int
     let format: BookFormat?
     let usersCount: Int
+    var languageCode2: String? = nil
+    var languageCode3: String? = nil
+    var languageName: String? = nil
+    var publisher: String? = nil
 }
 
 enum MigrationAction: Hashable, Sendable {
@@ -75,6 +79,10 @@ struct MigrationSkip: Hashable, Sendable {
 struct DJListMigrationPlan: Equatable, Sendable {
     var actions: [MigrationAction] = []
     var skipped: [MigrationSkip] = []
+    /// Editions the planner chose itself (the old list recorded only a format). After the run, these copies show
+    /// a "Check edition" badge until the user confirms or changes them. The user's own reading edition is not a guess.
+    var guessedOwned: Set<EditionKey> = []
+    var guessedWished: Set<EditionKey> = []
 
     var ownedCount: Int {
         actions.count(where: { if case .markOwned = $0 { true } else { false } })
@@ -100,10 +108,13 @@ struct DJListMigrationPlan: Equatable, Sendable {
 /// Pure planning for the one-time `[DJ]` migration. No network calls and no state changes.
 ///
 /// Owned · X: skip when any owned edition of the book already has format X. Otherwise mark an edition owned:
-/// the user_book's edition when its format is X, else the most popular edition of format X.
-/// Want · X: skip when an owned or wished edition already has format X. Otherwise add the most popular
-/// edition of format X to the wishlist. Books without a user_book also get Want to Read, even when no
+/// the user_book's edition when its format is X, else the best guess of format X (`bestEdition`).
+/// Want · X: skip when an owned or wished edition already has format X. Otherwise add the best guess of
+/// format X to the wishlist. Books without a user_book also get Want to Read, even when no
 /// edition of the format is found.
+///
+/// A best guess prefers editions in the user's language, then the publisher of the book's reading edition (the
+/// same printing line, which is usually right for a series), then the most popular edition.
 enum DJListMigrationPlanner {
     static func plan(
         sources: [LegacyDJSource],
@@ -112,7 +123,8 @@ enum DJListMigrationPlanner {
         owned: Set<EditionKey>,
         wanted: Set<EditionKey>,
         ownedFormats: Set<BookFormatKey> = [],
-        wantedFormats: Set<BookFormatKey> = []
+        wantedFormats: Set<BookFormatKey> = [],
+        language: PreferredLanguage? = nil
     ) -> DJListMigrationPlan {
         var plan = DJListMigrationPlan()
         var seenActions = Set<MigrationAction>()
@@ -141,6 +153,12 @@ enum DJListMigrationPlanner {
                     userBookEditionFormat: nil
                 )
                 let candidates = editions[bookId] ?? []
+                let readingPublisher = book.userBookEditionId.flatMap { id in
+                    candidates.first { $0.editionId == id }?.publisher
+                }
+                func guess() -> MigrationEdition? {
+                    bestEdition(for: source.format, among: candidates, language: language, preferredPublisher: readingPublisher)
+                }
 
                 let formatKey = BookFormatKey(bookId: bookId, format: source.format)
                 switch source.ownership {
@@ -152,10 +170,12 @@ enum DJListMigrationPlanner {
                         continue
                     }
                     let editionId: Int?
+                    var guessed = false
                     if let userEdition = book.userBookEditionId, book.userBookEditionFormat == source.format {
                         editionId = userEdition
                     } else {
-                        editionId = mostPopularEdition(for: source.format, among: candidates)?.editionId
+                        editionId = guess()?.editionId
+                        guessed = true
                     }
                     guard let editionId else {
                         skip(bookId, source.name, .noEditionForFormat)
@@ -166,6 +186,7 @@ enum DJListMigrationPlanner {
                         skip(bookId, source.name, .alreadyOwned)
                     } else {
                         append(.markOwned(key, list: source.name))
+                        if guessed { plan.guessedOwned.insert(key) }
                     }
 
                 case .want:
@@ -177,7 +198,7 @@ enum DJListMigrationPlanner {
                         skip(bookId, source.name, .alreadyWanted)
                         continue
                     }
-                    guard let edition = mostPopularEdition(for: source.format, among: candidates) else {
+                    guard let edition = guess() else {
                         skip(bookId, source.name, .noEditionForFormat)
                         continue
                     }
@@ -186,6 +207,7 @@ enum DJListMigrationPlanner {
                         skip(bookId, source.name, .alreadyWanted)
                     } else {
                         append(.addToWishlist(key, list: source.name))
+                        plan.guessedWished.insert(key)
                     }
                 }
             }
@@ -196,9 +218,32 @@ enum DJListMigrationPlanner {
 
     /// The edition of `format` with the most users. Ties go to the lower edition id, so results are stable.
     static func mostPopularEdition(for format: BookFormat, among candidates: [MigrationEdition]) -> MigrationEdition? {
-        candidates
+        bestEdition(for: format, among: candidates, language: nil, preferredPublisher: nil)
+    }
+
+    /// The best guess of `format`: in the user's language first, then from the reading edition's publisher,
+    /// then the most users, then the lower edition id (stable).
+    static func bestEdition(
+        for format: BookFormat,
+        among candidates: [MigrationEdition],
+        language: PreferredLanguage?,
+        preferredPublisher: String?
+    ) -> MigrationEdition? {
+        let publisher = preferredPublisher?.trimmingCharacters(in: .whitespaces).lowercased()
+        func inLanguage(_ edition: MigrationEdition) -> Bool {
+            language?.matches(code2: edition.languageCode2, code3: edition.languageCode3, name: edition.languageName) ?? false
+        }
+        func samePublisher(_ edition: MigrationEdition) -> Bool {
+            guard let publisher, !publisher.isEmpty, let name = edition.publisher else { return false }
+            return name.trimmingCharacters(in: .whitespaces).lowercased() == publisher
+        }
+        return candidates
             .filter { $0.format == format }
             .sorted { lhs, rhs in
+                let lLanguage = inLanguage(lhs), rLanguage = inLanguage(rhs)
+                if lLanguage != rLanguage { return lLanguage }
+                let lPublisher = samePublisher(lhs), rPublisher = samePublisher(rhs)
+                if lPublisher != rPublisher { return lPublisher }
                 if lhs.usersCount != rhs.usersCount { return lhs.usersCount > rhs.usersCount }
                 return lhs.editionId < rhs.editionId
             }

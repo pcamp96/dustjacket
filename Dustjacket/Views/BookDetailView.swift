@@ -2,13 +2,6 @@ import SwiftUI
 
 /// The book screen. Library state comes from `LibraryManager`, and server-side details (review, journal,
 /// reads, notes, synopsis) come from `BookDetailModel`, which loads before any editor opens.
-/// A copy the user asked to remove, waiting for confirmation.
-private struct PendingCopyRemoval: Identifiable {
-    let entry: EditionListEntry
-    let kind: EditionListKind
-    var id: String { "\(kind.rawValue)-\(entry.bookId)-\(entry.editionId)" }
-}
-
 struct BookDetailView: View {
     @ObservedObject private var libraryManager = LibraryManager.shared
     /// The book as the screen was opened. Library state takes precedence once the book is in the library.
@@ -25,7 +18,17 @@ struct BookDetailView: View {
     @State private var showOwnedPicker = false
     @State private var showWantedPicker = false
     @State private var confirmRemove = false
-    @State private var copyPendingRemoval: PendingCopyRemoval?
+    /// A copy the user asked to remove from a swipe action, waiting for confirmation.
+    @State private var copyPendingRemoval: CopySelection?
+    /// The copy whose actions sheet is open.
+    @State private var selectedCopy: CopySelection?
+    /// The copy whose edition is being changed (the edition picker is open).
+    @State private var copyToChange: CopySelection?
+    /// "Change Edition…" chosen in the copy sheet: the picker opens once that sheet has gone.
+    @State private var changeAfterCopySheet: CopySelection?
+    /// The edition last picked as the reading edition, shown until the server copy catches up.
+    @State private var pickedReadingEdition: Edition?
+    private let guesses = GuessedCopyStore.shared
     /// A rating that would mark the book as Read, waiting for the user to confirm it.
     @State private var pendingRating: Double?
 
@@ -184,6 +187,7 @@ struct BookDetailView: View {
                     ownedEditionIds: ownedEditionIds,
                     wantedEditionIds: wantedEditionIds,
                     hardcoverService: service,
+                    preferredFormat: book.format,
                     onSelect: { selectReadingEdition($0) }
                 )
             }
@@ -216,6 +220,23 @@ struct BookDetailView: View {
                 )
             }
         }
+        .sheet(item: $selectedCopy, onDismiss: {
+            if let next = changeAfterCopySheet {
+                changeAfterCopySheet = nil
+                copyToChange = next
+            }
+        }) { selection in
+            CopyActionsSheet(
+                selection: selection,
+                bookTitle: book.title,
+                isReadingEdition: book.editionId == selection.entry.editionId,
+                canSetReadingEdition: inLibrary,
+                isGuessed: guesses.isGuessed(bookId: selection.entry.bookId, editionId: selection.entry.editionId),
+                hardcoverURL: CopyCommands.hardcoverURL(for: selection) ?? book.hardcoverURL,
+                onAction: { perform($0, on: selection) }
+            )
+        }
+        .changeEditionFlow($copyToChange) { savedTick += 1 }
     }
 
     // MARK: - Header
@@ -438,36 +459,16 @@ struct BookDetailView: View {
 
     private var copiesSection: some View {
         Section {
-            let owned = libraryManager.ownedEditions(for: book.id)
-            let wanted = libraryManager.wishedEditions(for: book.id)
+            let owned = libraryManager.ownedEditions(for: book.id).map { CopySelection(entry: $0, kind: .owned) }
+            let wanted = libraryManager.wishedEditions(for: book.id).map { CopySelection(entry: $0, kind: .wish) }
 
             if owned.isEmpty && wanted.isEmpty {
                 Text("No copies recorded")
                     .foregroundStyle(.secondary)
             }
 
-            ForEach(owned) { entry in
-                copyRow(entry, label: "Owned", tint: .green)
-                    .revealTransition()
-                    .swipeActions(edge: .trailing) {
-                        Button(role: .destructive) {
-                            copyPendingRemoval = PendingCopyRemoval(entry: entry, kind: .owned)
-                        } label: {
-                            Label("Remove", systemImage: "minus.circle")
-                        }
-                    }
-            }
-
-            ForEach(wanted) { entry in
-                copyRow(entry, label: "Wanted", tint: .pink)
-                    .revealTransition()
-                    .swipeActions(edge: .trailing) {
-                        Button(role: .destructive) {
-                            copyPendingRemoval = PendingCopyRemoval(entry: entry, kind: .wish)
-                        } label: {
-                            Label("Remove", systemImage: "minus.circle")
-                        }
-                    }
+            ForEach(owned + wanted) { selection in
+                copyRow(selection)
             }
 
             Button {
@@ -486,8 +487,9 @@ struct BookDetailView: View {
         } header: {
             Text("Your Copies")
         } footer: {
-            Text("Owned and wanted editions are saved to your Hardcover lists, so they follow your account.")
+            Text("Tap a copy to change its edition, or to mark a wanted edition as owned. Copies are saved to your Hardcover lists, so they follow your account.")
         }
+        .motionAnimation(value: guesses.version)
         // Removing a copy edits the user's Hardcover list, so it needs an explicit confirmation. It is started from a
         // swipe action, which has no control left to anchor a dialog to, so it is a centred alert.
         .alert(
@@ -499,20 +501,9 @@ struct BookDetailView: View {
             presenting: copyPendingRemoval
         ) { removal in
             Button("Remove", role: .destructive) {
-                Motion.withMotion {
-                    switch removal.kind {
-                    case .owned:
-                        libraryManager.setEditionOwned(removal.entry, owned: false)
-                    case .wish:
-                        libraryManager.setEditionWanted(removal.entry, wanted: false)
-                    }
-                }
                 copyPendingRemoval = nil
+                CopyCommands.remove(removal)
                 savedTick += 1
-                ToastCenter.shared.confirm(
-                    removal.kind == .owned ? "Removed from your copies" : "Removed from your wishlist",
-                    systemImage: "minus.circle.fill"
-                )
             }
             Button("Cancel", role: .cancel) {
                 copyPendingRemoval = nil
@@ -524,87 +515,175 @@ struct BookDetailView: View {
         }
     }
 
-    private func copyRow(_ entry: EditionListEntry, label: String, tint: Color) -> some View {
-        HStack(spacing: 12) {
-            BookCoverView(url: entry.coverURL, width: 32, height: 48, cornerRadius: 4)
-                .accessibilityHidden(true)
-
-            VStack(alignment: .leading, spacing: 3) {
-                Label(entry.format?.rawValue ?? entry.editionFormat ?? "Edition", systemImage: entry.format?.icon ?? "book")
-                    .font(.subheadline)
-
-                let details = [entry.publisher, entry.releaseYear.map(String.init), entry.pageCount.map { "\($0) pages" }]
-                    .compactMap { $0 }
-                    .joined(separator: " · ")
-                if !details.isEmpty {
-                    Text(details)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+    private func copyRow(_ selection: CopySelection) -> some View {
+        let isReading = book.editionId == selection.entry.editionId
+        let isGuessed = guesses.isGuessed(bookId: selection.entry.bookId, editionId: selection.entry.editionId)
+        return CopyRow(
+            entry: selection.entry,
+            kind: selection.kind,
+            isReadingEdition: isReading,
+            isGuessed: isGuessed,
+            onOpen: { selectedCopy = selection },
+            onLooksRight: { perform(.looksRight, on: selection) },
+            onChangeEdition: { copyToChange = selection }
+        )
+        .revealTransition()
+        .swipeActions(edge: .leading, allowsFullSwipe: true) {
+            Button {
+                perform(selection.kind == .wish ? .ownNow : .moveToWishlist, on: selection)
+            } label: {
+                if selection.kind == .wish {
+                    Label("I Own This", systemImage: "checkmark.circle")
+                } else {
+                    Label("Want", systemImage: "heart")
                 }
             }
-
-            Spacer(minLength: 0)
-
-            VStack(alignment: .trailing, spacing: 3) {
-                Text(label)
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(tint)
-                if entry.listBookId == nil {
-                    // Saved on this device, waiting for Hardcover.
-                    Label("Syncing", systemImage: "arrow.triangle.2.circlepath")
-                        .labelStyle(.titleAndIcon)
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                        .transition(.opacity)
-                }
+            .tint(selection.kind == .wish ? .green : .pink)
+        }
+        .swipeActions(edge: .trailing) {
+            Button(role: .destructive) {
+                copyPendingRemoval = selection
+            } label: {
+                Label("Remove", systemImage: "minus.circle")
             }
         }
-        .accessibilityElement(children: .combine)
+        .contextMenu {
+            copyMenu(selection, isReading: isReading, isGuessed: isGuessed)
+        } preview: {
+            CopyPreview(entry: selection.entry, kind: selection.kind, bookTitle: book.title)
+        }
+    }
+
+    @ViewBuilder
+    private func copyMenu(_ selection: CopySelection, isReading: Bool, isGuessed: Bool) -> some View {
+        if selection.kind == .wish {
+            Button("I Own This Now", systemImage: "checkmark.circle") { perform(.ownNow, on: selection) }
+        } else {
+            Button("Move to Wishlist", systemImage: "heart") { perform(.moveToWishlist, on: selection) }
+        }
+        Button("Change Edition…", systemImage: "arrow.triangle.2.circlepath") { copyToChange = selection }
+        if isGuessed {
+            Button("Edition Looks Right", systemImage: "checkmark.seal") { perform(.looksRight, on: selection) }
+        }
+        if inLibrary && !isReading {
+            Button("Set as Reading Edition", systemImage: "book") { perform(.setReadingEdition, on: selection) }
+        }
+        if let url = CopyCommands.hardcoverURL(for: selection) ?? book.hardcoverURL {
+            Link(destination: url) {
+                Label("View on Hardcover", systemImage: "safari")
+            }
+        }
+        Divider()
+        Button("Remove", systemImage: "trash", role: .destructive) { copyPendingRemoval = selection }
+    }
+
+    /// Applies a copy action from the sheet, a swipe or a menu. The copy sheet closes first.
+    private func perform(_ action: CopyActionsSheet.Action, on selection: CopySelection) {
+        selectedCopy = nil
+        switch action {
+        case .ownNow: CopyCommands.ownNow(selection)
+        case .moveToWishlist: CopyCommands.moveToWishlist(selection)
+        case .setReadingEdition: CopyCommands.setReadingEdition(selection)
+        case .looksRight: CopyCommands.looksRight(selection)
+        case .remove: CopyCommands.remove(selection)
+        case .changeEdition:
+            // Only the copy sheet sends this. The picker opens once that sheet has gone (one sheet at a time).
+            changeAfterCopySheet = selection
+            return
+        }
+        savedTick += 1
     }
 
     // MARK: - Edition
 
     private var editionSection: some View {
         Section {
-            LabeledContent("Reading edition") {
-                Text(readingEditionText)
-                    .contentTransition(.opacity)
+            HStack(spacing: 12) {
+                BookCoverView(url: book.coverURL, width: 36, height: 54, cornerRadius: 4)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Reading Edition")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text(readingEditionSummary.title)
+                        .font(.subheadline.weight(.medium))
+                        .contentTransition(.opacity)
+                    if let detail = readingEditionSummary.detail {
+                        Text(detail)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .contentTransition(.opacity)
+                    }
+                }
+                .accessibilityElement(children: .combine)
+                Spacer(minLength: 8)
+                if service != nil {
+                    Button(book.editionId == nil ? "Choose" : "Change") {
+                        showReadingEditionPicker = true
+                    }
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.small)
+                    .accessibilityLabel(book.editionId == nil ? "Choose reading edition" : "Change reading edition")
+                }
             }
-            .motionAnimation(value: readingEditionText)
+            .motionAnimation(value: book.editionId)
 
             if let pages = book.effectivePageCount, !book.isAudiobook {
                 LabeledContent("Pages", value: "\(pages)")
             }
             if let seconds = book.editionAudioSeconds, book.isAudiobook {
-                LabeledContent("Length", value: "\(seconds / 3600) h \((seconds % 3600) / 60) m")
+                LabeledContent("Length", value: EditionText.duration(seconds))
             }
-            if let publisher = model.currentEdition?.publisher?.name {
-                LabeledContent("Publisher", value: publisher)
+            if let language = readingEditionDetails?.language {
+                LabeledContent("Language", value: language)
             }
-            if let year = model.currentEdition?.release_year {
-                LabeledContent("Released", value: String(year))
-            }
-            if let isbn = model.currentEdition?.isbn_13 ?? book.isbn13 {
+            if let isbn = readingEditionDetails?.isbn ?? book.isbn13 {
                 LabeledContent("ISBN-13", value: isbn)
-            }
-
-            if service != nil {
-                Button {
-                    showReadingEditionPicker = true
-                } label: {
-                    Label("Change Reading Edition", systemImage: "books.vertical")
-                }
             }
         } header: {
             Text("Edition")
+        } footer: {
+            Text("Progress and page counts follow the edition you read.")
         }
     }
 
-    private var readingEditionText: String {
-        if let format = book.editionFormat, !format.isEmpty {
-            return format
+    private struct ReadingEditionDetails {
+        var publisher: String?
+        var year: Int?
+        var language: String?
+        var isbn: String?
+    }
+
+    /// Publisher, year, language and ISBN of the reading edition, from the newest source that describes it: the
+    /// edition just picked, the loaded library entry, or one of the user's copies.
+    private var readingEditionDetails: ReadingEditionDetails? {
+        guard let editionId = book.editionId else { return nil }
+        if let picked = pickedReadingEdition, picked.id == editionId {
+            return ReadingEditionDetails(publisher: picked.publisher, year: picked.releaseYear, language: picked.languageName, isbn: picked.isbn13)
         }
-        return book.editionId == nil ? "Not chosen" : "Selected"
+        if let edition = model.currentEdition, edition.id == editionId {
+            return ReadingEditionDetails(
+                publisher: edition.publisher?.name,
+                year: edition.release_year,
+                language: edition.language?.language,
+                isbn: edition.isbn_13
+            )
+        }
+        let copies = libraryManager.ownedEditions(for: book.id) + libraryManager.wishedEditions(for: book.id)
+        if let copy = copies.first(where: { $0.editionId == editionId }) {
+            return ReadingEditionDetails(publisher: copy.publisher, year: copy.releaseYear, language: copy.languageName, isbn: copy.isbn13)
+        }
+        return nil
+    }
+
+    /// "Hardback" over "Natur & Kultur · 2009", or "Not chosen".
+    private var readingEditionSummary: (title: String, detail: String?) {
+        guard book.editionId != nil else { return ("Not chosen", "Pick the edition you read for accurate page counts.") }
+        let format = book.format?.rawValue ?? book.editionFormat.flatMap { $0.isEmpty ? nil : $0 } ?? "Edition"
+        let details = readingEditionDetails
+        let detail = [details?.publisher, details?.year.map(String.init)].compactMap { $0 }.joined(separator: " · ")
+        return (format, detail.isEmpty ? nil : detail)
     }
 
     // MARK: - Review, journal, notes
@@ -798,42 +877,32 @@ struct BookDetailView: View {
     }
 
     private func selectReadingEdition(_ edition: Edition) {
+        let current = book
         fallbackBook = fallbackBook.with(
             coverURL: edition.coverURL,
             editionId: edition.id,
             editionPageCount: edition.pageCount,
             editionFormat: .some(edition.format?.rawValue)
         )
-        if inLibrary {
-            SyncManager.shared.enqueueUpdateUserBook(bookId: book.id, editionId: edition.id)
-            // The open read records the edition too. Move it with the book, so progress and percentages
-            // are recorded against the edition the user is reading.
-            if libraryManager.hasOpenRead(bookId: book.id) {
-                SyncManager.shared.enqueueUpdateUserBookRead(bookId: book.id, editionId: edition.id)
-            }
+        pickedReadingEdition = edition
+        // Queued when the book is in the library; the open read moves with the edition.
+        Motion.withMotion {
+            BookActions.setReadingEdition(
+                current,
+                editionId: edition.id,
+                coverURL: edition.coverURL,
+                pageCount: edition.pageCount,
+                format: edition.format,
+                audioSeconds: edition.audioSeconds
+            )
         }
-        libraryManager.updateBookEditionOptimistically(
-            bookId: book.id,
-            coverURL: edition.coverURL,
-            editionId: edition.id,
-            editionPageCount: edition.pageCount,
-            editionFormat: edition.format?.rawValue,
-            editionAudioSeconds: edition.format == .audiobook ? edition.audioSeconds : nil
-        )
         savedTick += 1
         ToastCenter.shared.confirm("Reading edition changed", systemImage: "books.vertical.fill")
     }
 
     /// Adds an edition to the Owned list or the wishlist, shown under "Your Copies".
     private func addCopy(_ edition: Edition, owned: Bool) {
-        let entry = EditionListEntry(
-            bookId: book.id,
-            editionId: edition.id,
-            format: edition.format,
-            editionFormat: edition.format?.rawValue,
-            pageCount: edition.pageCount,
-            coverURL: edition.coverURL
-        )
+        let entry = EditionListEntry(edition: edition, bookId: book.id)
         Motion.withMotion {
             if owned {
                 libraryManager.setEditionOwned(entry, owned: true, book: book)

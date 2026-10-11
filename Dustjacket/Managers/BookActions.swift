@@ -17,6 +17,34 @@ enum BookActions {
         }
     }
 
+    /// Makes an edition the one the user reads. The open read moves with it, so progress and percentages are
+    /// recorded against that edition. A book that is not in the library only changes locally.
+    static func setReadingEdition(
+        _ book: Book,
+        editionId: Int,
+        coverURL: String?,
+        pageCount: Int?,
+        format: BookFormat?,
+        audioSeconds: Int?
+    ) {
+        let library = LibraryManager.shared
+        let inLibrary = book.userBookId != nil || book.statusId != nil
+        if inLibrary {
+            SyncManager.shared.enqueueUpdateUserBook(bookId: book.id, editionId: editionId)
+            if library.hasOpenRead(bookId: book.id) {
+                SyncManager.shared.enqueueUpdateUserBookRead(bookId: book.id, editionId: editionId)
+            }
+        }
+        library.updateBookEditionOptimistically(
+            bookId: book.id,
+            coverURL: coverURL,
+            editionId: editionId,
+            editionPageCount: pageCount,
+            editionFormat: format?.rawValue,
+            editionAudioSeconds: format == .audiobook ? audioSeconds : nil
+        )
+    }
+
     /// What a quick owned or wishlist toggle did.
     enum ToggleResult: Equatable {
         case done

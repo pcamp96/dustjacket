@@ -69,11 +69,39 @@ struct HomeView: View {
             emptyState
                 .transition(.opacity)
         } else {
+            let shelves = HomeShelves.build(
+                books: libraryManager.books,
+                listOnlyBooks: libraryManager.listOnlyBooks,
+                owned: libraryManager.ownedEditionsByBook,
+                wished: libraryManager.wishedEditionsByBook
+            )
+            // Each shelf leaves out books shown above it, so neighbouring shelves never repeat (HomeShelves).
             VStack(alignment: .leading, spacing: 28) {
-                readingNowSection
-                carouselSection("Paused", books: books(withStatus: .paused))
-                carouselSection("Recently Added", books: libraryManager.recentlyAdded(limit: 12))
-                carouselSection("Want to Read", books: books(withStatus: .wantToRead))
+                readingNowSection(shelves.readingNow)
+                HomeShelfCarousel(
+                    title: "Paused",
+                    items: shelves.paused.map { HomeShelfItem(book: $0, format: nil) },
+                    route: LibraryRoute(scope: .all, status: .paused),
+                    zoom: zoom
+                )
+                HomeShelfCarousel(
+                    title: "Recently Added",
+                    items: shelves.recentlyAdded,
+                    route: LibraryRoute(scope: .all, sort: .dateAdded),
+                    zoom: zoom
+                )
+                HomeShelfCarousel(
+                    title: "Wishlist",
+                    items: shelves.wishlist,
+                    route: LibraryRoute(scope: .wishlist, sort: .dateAdded),
+                    zoom: zoom
+                )
+                HomeShelfCarousel(
+                    title: "Want to Read",
+                    items: shelves.wantToRead.map { HomeShelfItem(book: $0, format: nil) },
+                    route: LibraryRoute(scope: .all, status: .wantToRead, sort: .dateAdded),
+                    zoom: zoom
+                )
                 goalsSection
             }
             .transition(.opacity)
@@ -132,21 +160,22 @@ struct HomeView: View {
     // MARK: - Reading Now
 
     @ViewBuilder
-    private var readingNowSection: some View {
-        let reading = libraryManager.currentlyReading()
+    private func readingNowSection(_ reading: [Book]) -> some View {
         if !reading.isEmpty {
-            sectionHeader("Reading Now")
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 14) {
-                    ForEach(reading) { book in
-                        readingCard(book)
-                            .revealTransition()
+            VStack(alignment: .leading, spacing: 10) {
+                HomeShelfHeader(title: "Reading Now", route: LibraryRoute(scope: .all, status: .currentlyReading))
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 14) {
+                        ForEach(reading) { book in
+                            readingCard(book)
+                                .revealTransition()
+                        }
                     }
+                    .scrollTargetLayout()
+                    .padding(.horizontal)
                 }
-                .scrollTargetLayout()
-                .padding(.horizontal)
+                .scrollTargetBehavior(.viewAligned)
             }
-            .scrollTargetBehavior(.viewAligned)
         }
     }
 
@@ -200,29 +229,6 @@ struct HomeView: View {
         .padding(16)
         .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 18))
         .containerRelativeFrame(.horizontal) { width, _ in width * 0.86 }
-    }
-
-    // MARK: - Carousels
-
-    @ViewBuilder
-    private func carouselSection(_ title: String, books: [Book]) -> some View {
-        if !books.isEmpty {
-            sectionHeader(title)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(alignment: .top, spacing: 14) {
-                    ForEach(books) { book in
-                        let route = BookZoomRoute(book, in: title)
-                        NavigationLink(value: route) {
-                            BookCardView(book: book)
-                                .frame(width: 120)
-                                .bookZoomSource(route, in: zoom)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal)
-            }
-        }
     }
 
     // MARK: - Goals
@@ -279,10 +285,6 @@ struct HomeView: View {
             .accessibilityAddTraits(.isHeader)
     }
 
-    private func books(withStatus status: ReadingStatus) -> [Book] {
-        libraryManager.books.filter { $0.statusId == status.rawValue }
-    }
-
     private func save(_ update: ProgressUpdate, for book: Book) {
         let mapped: ReadProgressUpdate
         switch update {
@@ -307,3 +309,136 @@ struct HomeView: View {
         await goalManager.fetchGoals(force: true)
     }
 }
+
+// MARK: - Shelves
+
+/// A shelf title with a "See All" link to the matching Library view.
+struct HomeShelfHeader: View {
+    let title: String
+    var route: LibraryRoute?
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(title)
+                .font(.title3.weight(.semibold))
+                .accessibilityAddTraits(.isHeader)
+            Spacer()
+            if let route {
+                Button("See All") {
+                    AppRouter.shared.openLibrary(route)
+                }
+                .font(.subheadline)
+                .accessibilityLabel("See all \(title)")
+                .accessibilityHint("Opens your library")
+            }
+        }
+        .padding(.horizontal)
+    }
+}
+
+/// A horizontal shelf of covers. Hidden when empty. Covers can carry the copy's format as a badge.
+struct HomeShelfCarousel: View {
+    let title: String
+    let items: [HomeShelfItem]
+    var route: LibraryRoute?
+    let zoom: Namespace.ID
+
+    var body: some View {
+        if !items.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                HomeShelfHeader(title: title, route: route)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(alignment: .top, spacing: 14) {
+                        ForEach(items) { item in
+                            let bookRoute = BookZoomRoute(item.book, in: title)
+                            NavigationLink(value: bookRoute) {
+                                BookCardView(book: item.book)
+                                    .frame(width: 120)
+                                    .overlay(alignment: .topTrailing) {
+                                        if let format = item.format {
+                                            FormatBadge(format: format)
+                                                .padding(6)
+                                        }
+                                    }
+                                    .bookZoomSource(bookRoute, in: zoom)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityValue(item.format.map { "\($0.rawValue) copy" } ?? "")
+                            .revealTransition()
+                        }
+                    }
+                    .padding(.horizontal)
+                }
+            }
+            .transition(.opacity)
+        }
+    }
+}
+
+/// A small glass capsule with a format icon, for covers ("Hardback", "Audiobook").
+struct FormatBadge: View {
+    let format: BookFormat
+    var showsTitle = false
+
+    var body: some View {
+        Label(format.rawValue, systemImage: format.icon)
+            .labelStyle(BadgeLabelStyle(showsTitle: showsTitle))
+            .font(.caption2.weight(.semibold))
+            .padding(.horizontal, showsTitle ? 8 : 6)
+            .padding(.vertical, 4)
+            .glassEffect(.regular, in: Capsule())
+            .accessibilityHidden(true)
+    }
+
+    private struct BadgeLabelStyle: LabelStyle {
+        let showsTitle: Bool
+        func makeBody(configuration: Configuration) -> some View {
+            HStack(spacing: 3) {
+                configuration.icon
+                if showsTitle { configuration.title }
+            }
+        }
+    }
+}
+
+#if DEBUG
+#Preview("Home shelves") {
+    @Previewable @Namespace var zoom
+    let books = (1...5).map { index in
+        Book(from: HardcoverBook(
+            id: index, title: ["Divergent", "Insurgent", "Allegiant", "Mortal Engines", "Four"][index - 1],
+            slug: nil, pages: 300, image: nil, cached_contributors: nil, contributions: nil, book_series: nil
+        ))
+    }
+    NavigationStack {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 28) {
+                HomeShelfCarousel(
+                    title: "Recently Added",
+                    items: [
+                        HomeShelfItem(book: books[0], format: .paperback),
+                        HomeShelfItem(book: books[1], format: .ebook),
+                        HomeShelfItem(book: books[2], format: nil),
+                    ],
+                    route: LibraryRoute(scope: .all),
+                    zoom: zoom
+                )
+                HomeShelfCarousel(
+                    title: "Wishlist",
+                    items: [HomeShelfItem(book: books[3], format: .hardback)],
+                    route: LibraryRoute(scope: .wishlist),
+                    zoom: zoom
+                )
+                HomeShelfCarousel(
+                    title: "Want to Read",
+                    items: [HomeShelfItem(book: books[4], format: nil)],
+                    route: LibraryRoute(scope: .all, status: .wantToRead),
+                    zoom: zoom
+                )
+            }
+            .padding(.vertical)
+        }
+        .navigationTitle("Home")
+    }
+}
+#endif

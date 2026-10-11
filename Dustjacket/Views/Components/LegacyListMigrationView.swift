@@ -262,6 +262,18 @@ struct LegacyListMigrationView: View {
                         .symbolEffect(.bounce, value: migration.phase)
                 }
                 .accessibilityElement(children: .combine)
+
+                // The old lists recorded only formats, so some editions were chosen automatically.
+                if GuessedCopyStore.shared.count > 0 {
+                    NavigationLink {
+                        GuessedCopiesView()
+                    } label: {
+                        Label(
+                            "\(GuessedCopyStore.shared.count) \(GuessedCopyStore.shared.count == 1 ? "copy was" : "copies were") matched automatically. Review them",
+                            systemImage: "questionmark.circle"
+                        )
+                    }
+                }
             }
             .id("result")
         }

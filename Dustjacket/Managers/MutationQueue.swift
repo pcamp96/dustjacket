@@ -688,6 +688,11 @@ final class MutationQueue: ObservableObject {
             let addType = payload.listKind == EditionListKind.wish.rawValue ? "insert_wish_edition" : "mark_edition_owned"
             if failedParent(addType, { $0.bookId == bookId && $0.editionId == editionId }) { return true }
         }
+        if row.mutationType == "delete_list_book", let bookId = payload.bookId,
+           let afterKind = payload.afterListKind, let afterEditionId = payload.afterEditionId {
+            let addType = afterKind == EditionListKind.wish.rawValue ? "insert_wish_edition" : "mark_edition_owned"
+            if failedParent(addType, { $0.bookId == bookId && $0.editionId == afterEditionId }) { return true }
+        }
         if row.mutationType == "delete_goal", payload.goalId == nil, let localId = payload.localGoalId,
            failedParent("insert_goal", { $0.localGoalId == localId }) {
             return true
@@ -1326,6 +1331,11 @@ struct MutationPayload: Codable, Sendable, Equatable {
     var listBookId: Int?
     /// "owned" or "wish". Set on removals of edition-list rows.
     var listKind: String?
+    /// A removal that is the second half of a move ("I Own This Now", "Move to Wishlist", "Change Edition"):
+    /// the add it follows, by list kind and edition. While that add has failed, the removal waits, so the
+    /// user never loses the old row without getting the new one.
+    var afterListKind: String?
+    var afterEditionId: Int?
     var progressPages: Int?
     var progressSeconds: Int?
     var startedAt: String?

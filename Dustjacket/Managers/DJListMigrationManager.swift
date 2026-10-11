@@ -88,6 +88,11 @@ final class DJListMigrationManager: ObservableObject {
         LibraryManager.shared.hardcoverService
     }
 
+    /// The language guesses prefer. The device language; replaceable in tests.
+    var language: PreferredLanguage = .current
+    /// Where copies the migration guessed are recorded. Replaceable in tests.
+    var guesses: GuessedCopyStore = .shared
+
     // MARK: - Detection and preview
 
     /// The `[DJ]` lists found earlier in this session, or a fresh read when there was none (or it failed).
@@ -186,7 +191,11 @@ final class DJListMigrationManager: ObservableObject {
                         editionId: edition.id,
                         bookId: edition.book?.id ?? bookId,
                         format: BookFormat.detect(edition),
-                        usersCount: edition.users_count ?? 0
+                        usersCount: edition.users_count ?? 0,
+                        languageCode2: edition.language?.code2,
+                        languageCode3: edition.language?.code3,
+                        languageName: edition.language?.language,
+                        publisher: edition.publisher?.name
                     )
                 }
             }
@@ -219,7 +228,8 @@ final class DJListMigrationManager: ObservableObject {
                 owned: library.ownedEditionKeys(),
                 wanted: library.wishedEditionKeys(),
                 ownedFormats: library.ownedFormatKeys(),
-                wantedFormats: library.wishedFormatKeys()
+                wantedFormats: library.wishedFormatKeys(),
+                language: language
             )
             plannedSources = Dictionary(sources.map { ($0.listId, Set($0.bookIds)) }, uniquingKeysWith: { $0.union($1) })
             plannedFormats = [:]
@@ -298,6 +308,9 @@ final class DJListMigrationManager: ObservableObject {
                         library.recordDirectListRowAdded(kind: .owned, entry: EditionListEntry(
                             bookId: key.bookId, editionId: key.editionId, listBookId: rowId, format: plannedFormats[key]
                         ))
+                        if plan.guessedOwned.contains(key) {
+                            guesses.record([.init(kind: .owned, bookId: key.bookId, editionId: key.editionId, listBookId: rowId)])
+                        }
                     }
 
                 case .addToWishlist(let key, _):
@@ -310,6 +323,9 @@ final class DJListMigrationManager: ObservableObject {
                         library.recordDirectListRowAdded(kind: .wish, entry: EditionListEntry(
                             bookId: key.bookId, editionId: key.editionId, listBookId: rowId, format: plannedFormats[key]
                         ))
+                        if plan.guessedWished.contains(key) {
+                            guesses.record([.init(kind: .wish, bookId: key.bookId, editionId: key.editionId, listBookId: rowId)])
+                        }
                     }
 
                 case .setWantToRead(let bookId):
@@ -340,6 +356,31 @@ final class DJListMigrationManager: ObservableObject {
         guard isCurrent() else { return }
         verified = failures.isEmpty
         phase = .finished
+    }
+
+    // MARK: - Guessed copies from an earlier run
+
+    /// Runs once per account: copies an earlier migration made before guesses were recorded get the
+    /// "Check edition" badge too (see `GuessedCopyBackfill`). Needs the `[DJ]` lists (still on the account) and a
+    /// loaded library; without either it does nothing and tries again next time.
+    func backfillGuessedCopiesIfNeeded() async {
+        guard !guesses.hasBackfilled else { return }
+        let library = LibraryManager.shared
+        guard library.lastSuccessfulLoad != nil else { return }
+        let sources = await detectLegacyListsIfNeeded()
+        guard detectionError == nil else { return }
+        guard !sources.isEmpty else {
+            guesses.markBackfilled()
+            return
+        }
+        // Only rows Hardcover confirmed (they have a row id); a queued add is the user's own choice.
+        let owned = library.ownedEditionsByBook.mapValues { $0.filter { $0.listBookId != nil } }
+        let wished = library.wishedEditionsByBook.mapValues { $0.filter { $0.listBookId != nil } }
+        var reading: [Int: Int] = [:]
+        for book in library.books { if let editionId = book.editionId { reading[book.id] = editionId } }
+        let found = GuessedCopyBackfill.candidates(sources: sources, owned: owned, wished: wished, readingEditionIds: reading)
+        guesses.record(found)
+        guesses.markBackfilled()
     }
 
     // MARK: - Cleanup

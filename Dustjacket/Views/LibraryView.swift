@@ -52,6 +52,19 @@ struct LibraryView: View {
             }
             .sensoryFeedback(.success, trigger: actionTick)
             .sensoryFeedback(.selection, trigger: scope)
+            // A link from Home ("See All") picks the segment, status and sort.
+            .onChange(of: AppRouter.shared.libraryRoute, initial: true) { _, route in
+                guard let route else { return }
+                Motion.withMotion {
+                    scope = route.scope
+                    status = route.status
+                    sort = route.sort
+                    format = nil
+                    series = nil
+                    searchText = ""
+                }
+                AppRouter.shared.finishLibraryRoute()
+            }
     }
 
     // MARK: - Data

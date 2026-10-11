@@ -18,6 +18,7 @@ struct SettingsView: View {
     @ObservedObject private var syncManager = SyncManager.shared
     @State private var showSignOutConfirmation = false
     @State private var isSigningOut = false
+    private let guesses = GuessedCopyStore.shared
 
     var body: some View {
         List {
@@ -39,10 +40,28 @@ struct SettingsView: View {
                         Label("Migrate [DJ] Lists", systemImage: "arrow.triangle.swap")
                     }
                 }
+
+                if guesses.count > 0 {
+                    NavigationLink {
+                        GuessedCopiesView()
+                    } label: {
+                        LabeledContent {
+                            Text("\(guesses.count)")
+                                .contentTransition(.numericText(value: Double(guesses.count)))
+                        } label: {
+                            Label("Review Matched Copies", systemImage: "questionmark.circle")
+                        }
+                    }
+                    .transition(.opacity)
+                }
             } header: {
                 Text("Migration")
             } footer: {
-                Text("Moves the lists from older versions of Dustjacket to Hardcover's Owned list and a private wishlist. Nothing changes until you confirm.")
+                if guesses.count > 0 {
+                    Text("\(guesses.count) \(guesses.count == 1 ? "copy was" : "copies were") matched to an edition automatically. Review them to make sure each is the copy you have or want.")
+                } else {
+                    Text("Moves the lists from older versions of Dustjacket to Hardcover's Owned list and a private wishlist. Nothing changes until you confirm.")
+                }
             }
 
             Section {
@@ -99,6 +118,7 @@ struct SettingsView: View {
         .task { await migration.detectLegacyListsIfNeeded() }
         .motionAnimation(value: isSigningOut)
         .motionAnimation(value: migration.legacyLists.count)
+        .motionAnimation(value: guesses.count)
     }
 
     private func signOut() async {

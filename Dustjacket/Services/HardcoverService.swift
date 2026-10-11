@@ -124,6 +124,7 @@ enum HardcoverSelections {
     reading_format_id
     reading_format { id format }
     publisher { name }
+    language { code2 code3 language }
     image { url }
     """
 

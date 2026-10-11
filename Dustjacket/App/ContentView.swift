@@ -120,6 +120,13 @@ struct ContentView: View {
         .task(id: currentUser?.id) {
             guard let userId = currentUser?.id else { return }
             await offerLegacyMigrationIfNeeded(userId: userId)
+            // Copies an earlier migration matched by itself get the "Check edition" badge (once per account).
+            await libraryManager.fetchLibrary()
+            await DJListMigrationManager.shared.backfillGuessedCopiesIfNeeded()
+        }
+        // Home's "See All" links open the matching Library view.
+        .onChange(of: router.libraryRoute) { _, route in
+            if route != nil { selectedTab = .library }
         }
         .onChange(of: scenePhase) { _, newPhase in
             guard newPhase == .active else { return }
