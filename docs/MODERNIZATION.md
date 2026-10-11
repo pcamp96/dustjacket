@@ -466,6 +466,19 @@ Stage 8 notes:
 - An install that never recorded its account id is asked to confirm the account before a sign-in-again is stored (the only case where the id cannot be compared).
 - `TokenInput.normalized` stays for the Keychain migration and the live harness; `tokenPageURL` and the paste UI are gone.
 
+### UX feedback & motion (2026-10-11)
+From the first on-device session: "Preview migration" gave no sign it was working, and popups cut in hard.
+- [x] Shared kit in `Views/Components/Feedback.swift`: `AsyncButton` (inline spinner plus working text, disabled while running, so no double taps), `WorkingRow` and `CountedProgressView` ("12 of 37" with a rolling count), redacted skeletons, `ToastCenter` + `.toastHost()` (glass capsule confirmations that say "Will sync when you're online" when offline), `Motion` helpers (`motionAnimation`, `revealTransition`) that fall back to a cross-fade with Reduce Motion, and `BookZoomRoute` for the cover-to-detail zoom.
+- [x] Migration: the preview shows each step at once ("Checking your [DJ] lists…", "Loading your library…", counted edition lookups with the current title, "Building the preview…"), scrolls to the preview, runs with a counted bar and the current book, and ends in a summary (or a visible failure) with success, warning or error haptics. Deletion is counted too. `DJListMigrationManager` publishes `statusText`, `currentItem`, `stepCompleted`/`stepTotal`, `isDetecting` and `isDeleting`; failure rows name the book.
+- [x] Every write gives feedback: status, rating, copies, reading edition, progress, review, journal, notes and read edits play a haptic and a brief toast; errors stay alerts or inline messages. Pending rows keep their "Syncing" mark and the toolbar sync icon turns while changes are sent.
+- [x] First loads show skeletons or a status line (Home, Library, lists, activity, goals, editions, Discover, stats); every load error has an inline Try Again with a spinner.
+- [x] Motion: banners, scanner overlays, sections that arrive with the server load, filter/scope/sort/layout changes, empty-to-loaded swaps and the sign-in swap all animate; counters use `.numericText`; status and toolbar icons use symbol effects; Home and Library covers zoom into the book.
+- [x] Dialog anchoring (on-device report): on iOS 26+ a confirmation dialog anchors as a popover to the view it is attached to. Sign Out was attached to the whole list and pointed at the wrong row. Sign Out is now an alert on its button; remove-from-library is on the Status menu; the rating dialog is on the stars; migration apply/delete are on their buttons; copy removal and read deletion (started from swipe actions) and the read status suggestion are alerts.
+- [x] Tab bar: the physical device runs iOS 27.0.1. In the iOS 27 SDK, `UITabBarController.prominentTabIdentifier` says a search tab gets the separate prominent treatment by default only when it activates search automatically. The app now sets `.tabViewSearchActivation(.searchTabSelection)` and declares Search last (Home · Library · You, then Search). On the iOS 26.5 simulator Search was already split off with or without this; iOS 27 behaviour is not verified (no iOS 27 simulator runtime installed).
+- [x] Fixes found on the way: the New Goal sheet had no navigation stack (no title, Cancel or Create); Home's goal bars divided an already 0–1 fraction by 100.
+- [x] `#Preview`s: migration (checking, preparing, ready, running, finished, failed), session-expired banner, async buttons, progress rows, toasts.
+- [x] Full build + test pass (iPhone 17 simulator, 283 XCTest + 11 Swift Testing, 0 failures).
+
 ## Needs the user (cannot be verified by agents)
 - Physical-device scanner check: barcode and text (ISBN) recognition, batch mode haptics and the sound (system sound 1057), camera restart, and scanner overlay `.glassEffect` look.
 - Run `DustjacketLiveTests` (see `docs/LIVE_TESTING.md`) with a throwaway account and record the observations. It covers most of the items below. Live API smoke test with a real token, run by the user only: `edition_owned` toggle behaviour and retry after an ambiguous failure; `books.rating` and `books.ratings_count` in the detail header; `user_book_reads(where: finished_at is null)` for the open read; `getFinishedReads(since:)` for stats; `books_trending` ids query; series `book_series` missing volumes; review text after a slate save (`review_slate` versus `review_raw`).
@@ -474,6 +487,8 @@ Stage 8 notes:
 - Siri and Shortcuts phrases (`DustjacketShortcuts`) and the Spotlight result for a library book, including a tap that opens the book.
 - Sign-in on device: Sign in with Hardcover (approve, land signed in, "Dustjacket" listed under Authorized Apps, gone after sign-out). Sign in again after an expired session (revoke Dustjacket on hardcover.app to force it): the banner shows the queued count, the same account resumes and syncs, a different account is refused.
 - Rating confirmation on device for Want to Read and Currently Reading books, and the live write run of the new rating tests.
+- On iOS 27: Search appears as the separate trailing button, and tapping it focuses the field. If it is still inline, report it; the fallback is a plain Search tab ordered before You.
+- Motion and feedback pass on device: migration preview/run progress, toasts, cover zoom, and Reduce Motion (cross-fades only).
 - Accessibility, VoiceOver and Dynamic Type passes across Home, Library, Search, You, book detail and the sheets (Stage 3 checklist item).
 - Run the `[DJ]` migration on the real account, check the result on Hardcover, then decide whether to delete the old `[DJ]` lists.
 - App Group and widget signing in the developer account.
