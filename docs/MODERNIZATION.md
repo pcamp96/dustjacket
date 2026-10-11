@@ -355,9 +355,25 @@ Stage 5a deferred (not done, and why):
 - Scanner overlays, the widget link appearance and the half-star targets need a physical-device check. Accessibility and Dynamic Type passes are still open (Stage 3 item).
 - The URL type is confirmed in the built app's Info.plist (merged with the generated keys). It has not been opened from a widget on a signed device.
 
+Stage 5b notes (final hardening, 2026-10-10):
+- Clean `xcodegen generate` (no diff to the project) and a full `xcodebuild test` on iPhone 17 simulator: build succeeded, 123 tests, 0 failures.
+- No `print(` or `debugPrint`/`dump` calls remain in `Dustjacket/`, `DustjacketTests/`, `Shared/` or `DustjacketWidgets/`. Logging goes through `os.Logger`.
+- No references to removed types (`DJList`, `ListMapping`, `ListSetupManager`, `GlassModifiers`, `StarRatingView`, `StatusPickerView`, `FormatCollectionView`, `ExploreView`, `ProfileManager`, `UserProfile`, `Color(hex:)`, the wizard). `LegacyDJList` and `LegacyListMigrationView` are current migration types, not the removed ones.
+- README corrected for accuracy: token sign-in is described as save, then validate, then remove on failure. The copy row lists page count. The false claim that the app and website "agree" is removed. Services and widget/Spotlight publishing are described correctly. The website is described as promotional only, which matches the product goal.
+- Checklist: one line added for this stage. Accessibility and Dynamic Type stay open (Stage 3, not run on a device).
+
+Stage 5b deferred (not done, and why):
+- Live Activity, Siri and Shortcuts phrase recognition, Spotlight results, widget data, and the physical-device scanner. These need a signed build and a device. Agents cannot verify them.
+- Live API behaviour of every query and mutation listed under "Needs the user". No live calls were made.
+
 ## Needs the user (cannot be verified by agents)
-- Physical-device scanner check, and a live API smoke test with a real token. `edition_owned` toggle behaviour in particular.
-- Live check of `books.rating` and `books.ratings_count` in the detail header, and of `user_book_reads(where: finished_at is null)` for the open read.
-- Widget deep links and the Lock Screen accent on a signed build (App Group and URL types).
-- Run the migration on the real account, then decide whether to delete the old `[DJ]` lists.
+- Physical-device scanner check: barcode and text (ISBN) recognition, batch mode haptics and the sound (system sound 1057), camera restart, and scanner overlay `.glassEffect` look.
+- Live API smoke test with a real token, run by the user only: `edition_owned` toggle behaviour and retry after an ambiguous failure; `books.rating` and `books.ratings_count` in the detail header; `user_book_reads(where: finished_at is null)` for the open read; `getFinishedReads(since:)` for stats; `books_trending` ids query; series `book_series` missing volumes; review text after a slate save (`review_slate` versus `review_raw`).
+- Signed build with the developer team: App Group `group.com.campanale.dustjacket` container is non-nil, widgets show the current book (Home Screen small and medium, Lock Screen circular and rectangular), widget deep links `dustjacket://book/<id>`, and the Lock Screen accent colour.
+- Intent sheets opened from `AppRouter` (`BookDetailView` and `ScannerView` from Shortcuts and widgets) on device.
+- Siri and Shortcuts phrases (`DustjacketShortcuts`) and the Spotlight result for a library book, including a tap that opens the book.
+- Sign-in on device: the token page at `https://hardcover.app/account/api` still exists, and the PasteButton clipboard flow works.
+- Accessibility, VoiceOver and Dynamic Type passes across Home, Library, Search, You, book detail and the sheets (Stage 3 checklist item).
+- Run the `[DJ]` migration on the real account, check the result on Hardcover, then decide whether to delete the old `[DJ]` lists.
 - App Group and widget signing in the developer account.
+- Read history edits and deletes, and private notes, still write directly, not through the queue. Decide whether to queue them.

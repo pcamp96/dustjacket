@@ -26,7 +26,7 @@
 
 ## What it does
 
-- **Your collection, by edition.** Owned copies are stored as Hardcover owned editions, so a book can have a hardback and an ebook owned at once. Each copy shows its format, publisher and year.
+- **Your collection, by edition.** Owned copies are stored as Hardcover owned editions, so a book can have a hardback and an ebook owned at once. Each copy shows its format, publisher, year and page count where Hardcover has them.
 - **A wishlist of specific editions.** Want a book, or a particular edition of it. Wanted editions live in a private Hardcover list named "Dustjacket Wishlist".
 - **Reading progress that follows the book.** Starting a book opens a read. Progress updates that open read and never adds another. Finishing sets the finish date. Re-reading after finishing starts a new read. Percentages convert to pages, or to listening time for audiobooks.
 - **Scanning.** Scan a barcode or a printed ISBN to find a book's edition, then mark it owned or wanted. Batch mode adds several copies in one pass, with undo for each.
@@ -70,7 +70,7 @@ Deleting the old lists is a separate step. It appears only after a migration has
 
 3. Set your signing team for the `Dustjacket` and `DustjacketWidgets` targets under **Signing & Capabilities**. The App Group `group.com.campanale.dustjacket` is needed for widgets to show data.
 4. Build and run on a device or a simulator.
-5. In Dustjacket's sign-in screen, open the token page, create a token with library write access, and paste it. Dustjacket removes a copied `Bearer ` prefix and checks the token before saving it.
+5. In Dustjacket's sign-in screen, open the token page, create a token with library write access, and paste it. Dustjacket removes a copied `Bearer ` prefix, saves the token to the Keychain, and checks it with Hardcover. If the check fails, the token is removed again.
 
 Your token is stored in the Keychain. Signing out removes the token and the cached library, pending writes, pending scan imports, widget data and Spotlight entries.
 
@@ -90,7 +90,7 @@ The unit tests use a mock Hardcover service and an in-memory SwiftData store, so
 
 | Layer | Description |
 | --- | --- |
-| `Services` | `GraphQLClient` (`URLSession` + `Codable`, rate-limited to 55 requests a minute), `HardcoverService` and its extensions by area, Keychain, ISBN lookup, and the review slate helpers |
+| `Services` | `GraphQLClient` (`URLSession` + `Codable`, rate-limited to 55 requests a minute), `HardcoverService` and its extensions by area, Keychain, ISBN lookup, the review slate helpers, and the widget and Spotlight publishers |
 | `Managers` | Shared state. `LibraryManager` holds the library and per-edition ownership. `MutationQueue` and `SyncManager` run offline writes. `ReadLifecyclePlanner` and `ReadingProgressManager` run the reading lifecycle. `DJListMigrationManager` runs the one-time migration |
 | `Models` | Domain types such as `Book`, `EditionListEntry`, `ReadingStats` and the library query engine |
 | `Persistence` | SwiftData models for the offline cache, cached list editions, queued writes and pending scan imports |
@@ -100,7 +100,7 @@ The unit tests use a mock Hardcover service and an in-memory SwiftData store, so
 
 ### Key design decisions
 
-- **Ownership is per edition.** The Owned list and the wishlist are read from Hardcover and cached, so the app and the website agree.
+- **Ownership is per edition.** The Owned list and the wishlist are read from Hardcover and cached on the device, so the app shows what Hardcover holds.
 - **Writes are queued and ordered.** Writes that depend on an id resolve it when they run. Consecutive progress updates merge. Removing something that has not synced cancels the pending add.
 - **No blind retries.** Failures that happen before a request is sent are retried. A timeout or server error on a write that is not safe to repeat is marked "outcome unknown" for you to check, so a write is never applied twice. The queue checks Hardcover's state before toggling an owned edition or opening a second open read.
 - **Server state, with local edits kept.** A library reload keeps queued status, rating and progress edits until they sync.
