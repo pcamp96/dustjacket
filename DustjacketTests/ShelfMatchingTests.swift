@@ -298,7 +298,7 @@ struct ShelfMatchingTests {
     }
 
     @Test func americanGirlDoesNotMatchLookalikes() {
-        // A character name alone is not enough: "Molly's Story" (IMG_5510) has no logo and is not a known title.
+        // A character name alone is not enough: "Molly's Story" (IMG_5510) is W. Bruce Cameron's dog book, not American Girl.
         let lookalikes = [
             SpineGuess(title: "Molly's Story", shelfRow: 4, position: 20),
             SpineGuess(title: "Meet the Robinsons", shelfRow: 1, position: 1),
