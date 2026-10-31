@@ -264,4 +264,71 @@ struct ShelfMatchingTests {
         #expect(text.reasoning.contains("The Martian, which you rated 5★"))
         #expect(text.engine == nil)
     }
+
+    // MARK: - Watch list
+
+    static let starTrek = WatchTarget(name: "Star Trek")
+    static let americanGirl = WatchTarget(
+        name: "American Girl",
+        aliases: ["The American Girls Collection"],
+        knownTitles: ["Meet Molly", "Molly Learns a Lesson", "Changes for Samantha", "Meet Kit", "Happy Birthday, Josefina!"]
+    )
+
+    @Test func starTrekWatchFindsEveryPrintedSpineAndNoDecoys() {
+        let hits = ShelfFixtures.sciFiTopShelf.compactMap { guess in
+            WatchMatcher.match(guess, in: [Self.starTrek, Self.americanGirl]).map { (guess.title, $0) }
+        }
+        #expect(hits.count == 12)
+        #expect(hits.allSatisfy { $0.1.name == "Star Trek" && $0.1.evidence == .printedSeries })
+        #expect(!hits.contains { $0.0 == "The Best of Trek" || $0.0 == "Child of Thunder" })
+    }
+
+    @Test func americanGirlByBrandTitleOrModel() {
+        let logo = SpineGuess(title: "Molly Saves the Day", shelfRow: 1, position: 1, seriesText: "American Girl")
+        #expect(WatchMatcher.match(logo, in: [Self.americanGirl])?.evidence == .printedSeries)
+        let collection = SpineGuess(title: "Meet Felicity", publisher: "Pleasant Company", shelfRow: 1, position: 2,
+                                    seriesText: "The American Girls Collection")
+        #expect(WatchMatcher.match(collection, in: [Self.americanGirl])?.evidence == .printedSeries)
+        let titleOnly = SpineGuess(title: "Molly Learns a Lesson", shelfRow: 1, position: 3)
+        #expect(WatchMatcher.match(titleOnly, in: [Self.americanGirl])?.evidence == .knownTitle)
+        let modelOnly = SpineGuess(title: "Kit Saves the Day", shelfRow: 1, position: 4, watchHint: "American Girl")
+        let hit = WatchMatcher.match(modelOnly, in: [Self.americanGirl])
+        #expect(hit?.evidence == .modelJudgment)
+        #expect(ShelfItem.LookingFor.watch(hit!.name, hit!.evidence).title == "Possibly American Girl")
+    }
+
+    @Test func americanGirlDoesNotMatchLookalikes() {
+        // A character name alone is not enough: "Molly's Story" (IMG_5510) has no logo and is not a known title.
+        let lookalikes = [
+            SpineGuess(title: "Molly's Story", shelfRow: 4, position: 20),
+            SpineGuess(title: "Meet the Robinsons", shelfRow: 1, position: 1),
+            SpineGuess(title: "An American Plague", author: "Jim Murphy", shelfRow: 1, position: 2),
+            SpineGuess(title: "Girl Warrior", author: "Joy Harjo", shelfRow: 2, position: 3),
+            SpineGuess(title: "The Girl Who Drank the Moon", shelfRow: 2, position: 4, seriesText: "Newbery Medal"),
+        ]
+        #expect(lookalikes.allSatisfy { WatchMatcher.match($0, in: [Self.americanGirl]) == nil })
+    }
+
+    @Test func authorWatchNeedsTheRightPerson() {
+        let watch = WatchTarget(name: "Peter David", kind: .author)
+        let hits = ShelfFixtures.sciFiTopShelf.filter { WatchMatcher.match($0, in: [watch]) != nil }.map(\.title)
+        #expect(hits == ["Q-in-Law", "A Rock and a Hard Place"])
+        let other = SpineGuess(title: "Some Book", author: "Larry David", shelfRow: 1, position: 1)
+        #expect(WatchMatcher.match(other, in: [watch]) == nil)
+    }
+
+    @Test func watchHitsAreSearchedFirst() {
+        var items = ShelfPipeline.items(for: ShelfFixtures.sciFiTopShelf)
+        items[0].guess.interest = .high
+        items[16].lookingFor = .watch("Star Trek", .printedSeries)
+        let order = ShelfPipeline.searchOrder(items)
+        #expect(order.first?.title == "A Rock and a Hard Place")
+        #expect(order[1].title == "Child of Thunder")
+    }
+
+    @Test func phraseContainmentIsWholeWords() {
+        #expect(WatchMatcher.containsPhrase("Star Trek: The Next Generation", "star trek"))
+        #expect(!WatchMatcher.containsPhrase("Startrekking Tales", "Star Trek"))
+        #expect(WatchMatcher.containsPhrase("THE AMERICAN GIRLS COLLECTION", "American Girls Collection"))
+    }
 }

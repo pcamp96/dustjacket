@@ -121,9 +121,16 @@ enum ShelfReader {
     ///   interest. Only orders the Hardcover searches; nil marks every book unknown.
     @available(iOS 27, *)
     @MainActor
-    static func read(_ image: UIImage, tasteHint: String?) async throws -> Reading {
-        let request = tasteHint.map { "READER TASTE:\n\($0)\n\nList the books on these shelves." }
-            ?? "List the books on these shelves. Mark every book's interest as medium."
+    static func read(_ image: UIImage, tasteHint: String?, lookFor: [String] = []) async throws -> Reading {
+        var parts: [String] = []
+        if let tasteHint { parts.append("READER TASTE:\n\(tasteHint)") }
+        if !lookFor.isEmpty {
+            parts.append("LOOK FOR (series, brands and authors the reader collects):\n" + lookFor.map { "- \($0)" }.joined(separator: "\n"))
+        }
+        parts.append(tasteHint == nil
+            ? "List the books on these shelves. Mark every book's interest as medium."
+            : "List the books on these shelves.")
+        let request = parts.joined(separator: "\n\n")
         let (output, engine) = try await LanguageModelRouter.run(prefer: .cloud, instructions: instructions) { session, engine in
             // The on-device model's context is small; send it a smaller image.
             let sized = engine == .cloud ? image : ShelfImagePreparation.upright(image, maxDimension: 1_024)

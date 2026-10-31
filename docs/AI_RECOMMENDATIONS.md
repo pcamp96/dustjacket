@@ -204,3 +204,18 @@ Run the pure tests anywhere with Docker: `scripts/test-engine-linux.sh`.
 ## Barcode scanner change (same branch)
 
 The barcode scanner read barcodes and all visible text at once, highlighting every line on the back cover. It now reads barcodes only. After 4 seconds without a barcode, or when the user taps "No barcode? Read the ISBN", it also reads printed text, but only inside the on-screen frame. Each new scan starts with barcodes again. `ScannerManagerTests` covers the mode rules. This needs a check on a physical device.
+
+## Watch list: series, brands and authors (2026-10-31)
+
+Patrick asked for shelf scans to spot "anything from the American Girl series", not a specific book. **Series and Authors to Spot** (shelf scan start screen, and You) holds entries like "American Girl" or "Star Trek" (series or brand) or an author. Every scan flags their books, located on the photo, even before or without a Hardcover match. Evidence, strongest first:
+
+1. **Printed on the spine.** The model reports any series, brand or line printed on the spine (`seriesOrBrand`), and code matches it as a whole-word phrase against the entry's name and aliases.
+2. **Known title.** Hardcover series attached to the entry are loaded once (`getSeriesVolumes`), and their titles match on the device at similarity 0.9 or higher.
+3. **Author**, for author entries. The surname must match, plus the first initial when the spine shows one.
+4. **Model judgment.** The LOOK FOR list goes into the prompt, and the model names the entry a book belongs to (`lookFor`). Shown as "Possibly American Girl, check the spine", because it rests on the model alone.
+
+Watch hits are searched on Hardcover first so they get covers. A specific wishlist or Want to Read hit takes priority over a watch hit. Character names alone are not evidence: "Molly" or "Rebecca" appear on many unrelated books.
+
+**Test photos (IMG_5499–5518):** no confirmed American Girl book in the eight Pre-Teen / Young Adult photos. The only candidate is a blue spine reading *Molly's Story* (IMG_5510, bottom shelf), which shows no American Girl logo; the matcher deliberately does not flag it without a logo, a known title or the model's judgment. The Sci-Fi / Fantasy photos (IMG_5517–5518) are full of Star Trek novels, and the right half of 5517's top shelf is transcribed in `ShelfFixtures.sciFiTopShelf`: the "Star Trek" watch finds all 12 and none of the 7 decoys.
+
+**Unverified:** Hardcover's series search (`search(query_type: "Series")`) document fields. The decoder tolerates missing fields; check one live response.

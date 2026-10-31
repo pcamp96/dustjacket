@@ -37,6 +37,12 @@ struct YouView: View {
                 } label: {
                     Label("Your Taste", systemImage: "heart.text.square")
                 }
+
+                NavigationLink {
+                    WatchListView()
+                } label: {
+                    Label("Series and Authors to Spot", systemImage: "binoculars")
+                }
             }
 
             Section("Collection") {

@@ -95,6 +95,12 @@ struct SpineOutput {
 
     @Guide(description: "How likely the reader described in READER TASTE would want this book, judged from its title and kind. medium when unsure.")
     var interest: SpineInterestOutput
+
+    @Guide(description: "A series name, brand or line printed on the spine or cover, such as 'Star Trek: The Next Generation' or 'American Girl'. Empty when none is printed.")
+    var seriesOrBrand: String
+
+    @Guide(description: "The exact name from LOOK FOR that this book belongs to, judged from its logo, design, title or characters. Empty when it belongs to none or no LOOK FOR list is given.")
+    var lookFor: String
 }
 
 @Generable
@@ -140,7 +146,9 @@ extension SpineGuess {
                 case .medium: return .medium
                 case .low: return .low
                 }
-            }()
+            }(),
+            seriesText: clean(output.seriesOrBrand),
+            watchHint: clean(output.lookFor)
         )
     }
 }

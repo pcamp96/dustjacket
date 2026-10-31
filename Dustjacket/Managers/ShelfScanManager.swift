@@ -58,6 +58,7 @@ final class ShelfScanManager {
     }
 
     @ObservationIgnored private var searchedIDs = Set<UUID>()
+    @ObservationIgnored private let watchList = WatchListStore.shared
     @ObservationIgnored private var scanTask: Task<Void, Never>?
     @ObservationIgnored private let dataSource: TasteDataSource?
 
@@ -69,7 +70,12 @@ final class ShelfScanManager {
 
     /// Wishlist, Want to Read and next-in-series books, best edition match first.
     var lookingForItems: [ShelfItem] {
-        items.filter { $0.lookingFor != nil && $0.match != nil }
+        // Watch-list hits show even before (or without) a Hardcover match: the spine itself is the find.
+        items.filter { item in
+            guard let lookingFor = item.lookingFor else { return false }
+            if case .watch = lookingFor { return true }
+            return item.match != nil
+        }
     }
 
     /// Books the user has no relationship with, best fit first.
@@ -90,7 +96,7 @@ final class ShelfScanManager {
 
     /// Spines that were looked up and not found.
     var unidentified: [ShelfItem] {
-        items.filter { $0.match == nil && searchedIDs.contains($0.id) }
+        items.filter { $0.match == nil && $0.lookingFor == nil && searchedIDs.contains($0.id) }
     }
 
     // MARK: - Scan
@@ -146,6 +152,7 @@ final class ShelfScanManager {
         }
 
         // Taste first, so it can build while the user waits on the first scan; later scans reuse it.
+        watchList.loadIfNeeded()
         phase = .learningTaste
         let taste = TasteManager.shared
         await taste.prepareProfile()
@@ -159,7 +166,11 @@ final class ShelfScanManager {
         if #available(iOS 27, *), IntelligenceStatus.shared.imageInputAvailable {
             let modelImage = ShelfImagePreparation.upright(upright, maxDimension: ShelfImagePreparation.modelMaxDimension)
             do {
-                let reading = try await ShelfReader.read(modelImage, tasteHint: ShelfReader.tasteHint(from: taste.profile))
+                let reading = try await ShelfReader.read(
+                    modelImage,
+                    tasteHint: ShelfReader.tasteHint(from: taste.profile),
+                    lookFor: watchList.promptNames
+                )
                 guesses = SpineLocator.locate(reading.guesses, in: boxes)
                 sectionLabels = reading.sectionLabels
                 engine = reading.engine
@@ -178,6 +189,7 @@ final class ShelfScanManager {
         }
 
         items = ShelfPipeline.items(for: guesses)
+        markWatchHits()
         await match()
         if Task.isCancelled { return }
         phase = .scoring
@@ -262,6 +274,26 @@ final class ShelfScanManager {
             guard let match = items[index].match, let target = byId[match.bookId] else { continue }
             if let lookingFor = ShelfPipeline.lookingFor(guess: items[index].guess, target: target) {
                 items[index].lookingFor = lookingFor
+            }
+        }
+        // A matched title can turn out to be in a watched series; specific wishlist hits keep priority.
+        markWatchHits()
+    }
+
+    /// Flags spines from watched series, brands and authors. Fills only items with nothing better.
+    private func markWatchHits() {
+        let watches = watchList.watches
+        guard !watches.isEmpty else { return }
+        for index in items.indices where items[index].lookingFor == nil {
+            var guess = items[index].guess
+            // After a match, check the catalogue title and authors too.
+            if let match = items[index].match {
+                guess.title = match.title
+                if guess.author == nil { guess.author = match.authors.first }
+            }
+            let hit = WatchMatcher.match(guess, in: watches) ?? WatchMatcher.match(items[index].guess, in: watches)
+            if let hit {
+                items[index].lookingFor = .watch(hit.name, hit.evidence)
             }
         }
     }

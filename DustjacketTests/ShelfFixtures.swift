@@ -93,4 +93,32 @@ enum ShelfFixtures {
         ("Splashes of Joy in the Cesspools of Life", "Barbara Johnson"),
         ("Pack Up Your Gloomees in a Great Big Box", "Barbara Johnson"),
     ])
+
+    /// IMG_5517: "Syfy / Fantasy", top shelf, right half. Star Trek spines print the series; the rest are decoys.
+    static let sciFiTopShelf: [SpineGuess] = {
+        let entries: [(String, String?, String?)] = [
+            ("Child of Thunder", "Mickey Zucker Reichert", nil),
+            ("Chains of Command", "W. A. McCay and E. L. Flood", "Star Trek: The Next Generation"),
+            ("Q-Strike", "Greg Cox", "Star Trek: The Q Continuum"),
+            ("Nightshade", "Laurell K. Hamilton", "Star Trek: The Next Generation"),
+            ("Q-in-Law", "Peter David", "Star Trek: The Next Generation"),
+            ("Ghost Ship", "Diane Carey", "Star Trek: The Next Generation"),
+            ("The Outcast", "Louise Cooper", nil),
+            ("The Best of Trek", nil, nil),
+            ("Boogeymen", "Mel Gilden", "Star Trek: The Next Generation"),
+            ("Perchance to Dream", "Howard Weinstein", "Star Trek: The Next Generation"),
+            ("Fires of Nuala", "Katharine Eliska Kimbriel", nil),
+            ("Ghost-Walker", "Barbara Hambly", "Star Trek"),
+            ("The Med Series", "Murray Leinster", nil),
+            ("Grounded", "David Bischoff", "Star Trek: The Next Generation"),
+            ("A Call to Darkness", "Michael Jan Friedman", "Star Trek: The Next Generation"),
+            ("The Romulan Prize", "Simon Hawke", "Star Trek: The Next Generation"),
+            ("A Rock and a Hard Place", "Peter David", "Star Trek: The Next Generation"),
+            ("Beauty", nil, nil),
+            ("Dead Until Dark", "Charlaine Harris", nil),
+        ]
+        return entries.enumerated().map { index, entry in
+            SpineGuess(title: entry.0, author: entry.1, shelfRow: 1, position: index + 1, confidence: .high, seriesText: entry.2)
+        }
+    }()
 }

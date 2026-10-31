@@ -21,6 +21,7 @@ enum SessionCleanup {
         AppRouter.shared.finishShelfScanRequest()
         // The taste profile is per account and on disk.
         TasteManager.shared.resetState()
+        WatchListStore.shared.resetState()
         MutationQueue.shared.resetState(clearConfiguration: true)
         SyncManager.shared.resetState()
         DJListMigrationManager.shared.reset()

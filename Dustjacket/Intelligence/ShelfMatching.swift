@@ -22,6 +22,10 @@ struct SpineGuess: Codable, Equatable, Sendable, Identifiable {
     /// The model's guess at how much this reader would want the book, from the taste hint it was given. Only
     /// orders which spines are searched first; the score always comes from `TasteScorer`.
     var interest: Interest = .unknown
+    /// A series, brand or line printed on the spine ("Star Trek: The Next Generation", "American Girl").
+    var seriesText: String?
+    /// The watch-list name the model says this book belongs to, if any. Checked against the list in code.
+    var watchHint: String?
     /// Where the text was found, normalized to the photo with a top-left origin. Nil until located.
     var box: CGRect?
 
@@ -423,5 +427,117 @@ enum OCRShelfGrouper {
         let parts = text.split(separator: " ")
         guard (2...4).contains(parts.count), !text.contains(where: \.isNumber) else { return false }
         return parts.allSatisfy { $0.first?.isUppercase == true }
+    }
+}
+
+// MARK: - Watch list (series, brands, authors)
+
+/// Something the user wants to spot on any shelf without naming a book: a series or brand ("American Girl",
+/// "Star Trek") or an author. Kept on the device per account.
+struct WatchTarget: Codable, Equatable, Identifiable, Sendable {
+    enum Kind: String, Codable, Sendable, CaseIterable {
+        case series
+        case author
+
+        var title: String { self == .series ? "Series or Brand" : "Author" }
+    }
+
+    var id = UUID()
+    var name: String
+    var kind: Kind = .series
+    /// Other spellings or names printed on spines ("The American Girls Collection").
+    var aliases: [String] = []
+    /// Hardcover series attached to this watch, by id and name.
+    var hardcoverSeries: [AttachedSeries] = []
+    /// Titles from the attached Hardcover series, matched on the device like the wishlist.
+    var knownTitles: [String] = []
+
+    struct AttachedSeries: Codable, Equatable, Hashable, Sendable {
+        let id: Int
+        let name: String
+    }
+
+    var names: [String] { [name] + aliases }
+}
+
+/// Why a spine counts as a watch-list hit, strongest first.
+enum WatchEvidence: String, Codable, Sendable, Comparable {
+    /// The series or brand is printed on the spine.
+    case printedSeries
+    /// The title is in an attached Hardcover series.
+    case knownTitle
+    /// The author matches an author watch.
+    case author
+    /// Only the model's judgment. Shown with "Possibly".
+    case modelJudgment
+
+    var rank: Int {
+        switch self {
+        case .printedSeries: return 0
+        case .knownTitle: return 1
+        case .author: return 2
+        case .modelJudgment: return 3
+        }
+    }
+
+    static func < (lhs: WatchEvidence, rhs: WatchEvidence) -> Bool { lhs.rank < rhs.rank }
+}
+
+struct WatchHit: Equatable, Sendable {
+    let watchId: UUID
+    let name: String
+    let evidence: WatchEvidence
+}
+
+enum WatchMatcher {
+    /// Known titles must match closely: series titles are short and many are alike ("Meet Molly", "Meet Kit").
+    static let knownTitleScore = 0.9
+
+    /// The strongest watch-list hit for a spine, or nil.
+    static func match(_ guess: SpineGuess, in watches: [WatchTarget]) -> WatchHit? {
+        var best: WatchHit?
+        for watch in watches {
+            guard let evidence = evidence(for: guess, watch: watch) else { continue }
+            if best == nil || evidence < best!.evidence {
+                best = WatchHit(watchId: watch.id, name: watch.name, evidence: evidence)
+            }
+        }
+        return best
+    }
+
+    static func evidence(for guess: SpineGuess, watch: WatchTarget) -> WatchEvidence? {
+        switch watch.kind {
+        case .series:
+            let printed = [guess.seriesText, guess.publisher, guess.title].compactMap { $0 }
+            if printed.contains(where: { text in watch.names.contains { containsPhrase(text, $0) } }) {
+                return .printedSeries
+            }
+            if watch.knownTitles.contains(where: { TitleMatching.titleSimilarity(guess.title, $0) >= knownTitleScore }) {
+                return .knownTitle
+            }
+        case .author:
+            if TitleMatching.authorMatches(guess.author, [watch.name]) == true, fullNameMatches(guess.author, watch.name) {
+                return .author
+            }
+        }
+        if let hint = guess.watchHint, watch.names.contains(where: { containsPhrase(hint, $0) || containsPhrase($0, hint) }) {
+            return .modelJudgment
+        }
+        return nil
+    }
+
+    /// True when `phrase` appears in `text` as whole words, ignoring case, accents and punctuation.
+    static func containsPhrase(_ text: String, _ phrase: String) -> Bool {
+        let words = TitleMatching.normalized(phrase)
+        guard !words.isEmpty else { return false }
+        return " \(TitleMatching.normalized(text)) ".contains(" \(words) ")
+    }
+
+    /// An author watch needs more than a shared surname: the first initial must agree when the spine shows one.
+    private static func fullNameMatches(_ spine: String?, _ watched: String) -> Bool {
+        guard let spine else { return false }
+        let spineWords = TitleMatching.words(spine), watchedWords = TitleMatching.words(watched)
+        guard spineWords.count >= 2, let first = watchedWords.first?.first else { return true }
+        return spineWords.first?.first == first
     }
 }

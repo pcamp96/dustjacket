@@ -12,6 +12,7 @@ struct ShelfScanView: View {
     @Environment(\.dismiss) private var dismiss
 
     private let status = IntelligenceStatus.shared
+    private let watchList = WatchListStore.shared
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -71,7 +72,10 @@ struct ShelfScanView: View {
         .onChange(of: manager.phase) { _, phase in
             if phase == .finished, !manager.lookingForItems.isEmpty { foundTick += 1 }
         }
-        .task { status.refresh() }
+        .task {
+            status.refresh()
+            watchList.loadIfNeeded()
+        }
         .onDisappear { manager.cancel() }
     }
 
@@ -125,6 +129,20 @@ struct ShelfScanView: View {
             }
         }
         .font(.subheadline)
+
+        Section {
+            NavigationLink {
+                WatchListView()
+            } label: {
+                LabeledContent {
+                    Text(watchList.watches.isEmpty ? "None" : "\(watchList.watches.count)")
+                } label: {
+                    Label("Series and Authors to Spot", systemImage: "binoculars")
+                }
+            }
+        } footer: {
+            Text("Every scan also flags books from these, like American Girl or Star Trek.")
+        }
 
         Section { AIQuotaNotice() }
     }
@@ -197,9 +215,9 @@ struct ShelfScanView: View {
                     row(item)
                 }
             } header: {
-                Text("On Your Lists")
+                Text("Looking For")
             } footer: {
-                Text("Check the copy on the shelf: Dustjacket compares the publisher and format it can see with the edition you saved.")
+                Text("Wishlist books show whether the copy looks like the edition you saved. Series and author finds marked \"Possibly\" are Apple Intelligence's judgment, so check the spine.")
             }
             .revealTransition()
         }
@@ -269,13 +287,18 @@ struct ShelfScanView: View {
 
     @ViewBuilder
     private func row(_ item: ShelfItem) -> some View {
-        if let book = manager.book(for: item) {
-            NavigationLink(value: book) {
+        Group {
+            if let book = manager.book(for: item) {
+                NavigationLink(value: book) {
+                    ShelfItemRow(item: item, isSelected: selectedItemID == item.id)
+                }
+            } else {
+                // A watch-list find not looked up yet: the spine reading and its place are still useful.
                 ShelfItemRow(item: item, isSelected: selectedItemID == item.id)
             }
-            .id(item.id)
-            .listRowBackground(selectedItemID == item.id ? Color.accentColor.opacity(0.12) : nil)
         }
+        .id(item.id)
+        .listRowBackground(selectedItemID == item.id ? Color.accentColor.opacity(0.12) : nil)
     }
 }
 
@@ -359,7 +382,7 @@ struct ShelfPhotoOverlay: View {
             .aspectRatio(photo.size, contentMode: .fit)
             .overlay {
                 GeometryReader { geometry in
-                    ForEach(items.filter { $0.guess.box != nil && $0.match != nil }) { item in
+                    ForEach(items.filter { $0.guess.box != nil && ($0.match != nil || $0.lookingFor != nil) }) { item in
                         if let box = item.guess.box {
                             highlight(item, frame: CGRect(
                                 x: box.minX * geometry.size.width,

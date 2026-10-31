@@ -2,7 +2,7 @@ import Foundation
 
 /// One book found on a shelf photo.
 struct ShelfItem: Identifiable, Sendable {
-    let guess: SpineGuess
+    var guess: SpineGuess
     var match: ShelfMatch?
     var verdict: TasteVerdict?
     var lookingFor: LookingFor?
@@ -26,12 +26,15 @@ struct ShelfItem: Identifiable, Sendable {
         case wishlist(EditionLikelihood)
         case wantToRead
         case nextInSeries(String)
+        /// A watch-list series, brand or author.
+        case watch(String, WatchEvidence)
 
         var title: String {
             switch self {
             case .wishlist: return "On your wishlist"
             case .wantToRead: return "On your Want to Read"
             case .nextInSeries(let series): return "Next in \(series)"
+            case .watch(let name, let evidence): return evidence == .modelJudgment ? "Possibly \(name)" : name
             }
         }
 
@@ -39,6 +42,13 @@ struct ShelfItem: Identifiable, Sendable {
             switch self {
             case .wishlist(let likelihood): return likelihood.label
             case .wantToRead, .nextInSeries: return nil
+            case .watch(_, let evidence):
+                switch evidence {
+                case .printedSeries: return "Printed on the spine"
+                case .knownTitle: return "Title is in the series"
+                case .author: return nil
+                case .modelJudgment: return "Check the spine"
+                }
             }
         }
     }
@@ -71,7 +81,11 @@ enum ShelfPipeline {
     /// The order spines are searched in: model interest (high, medium, unknown, low), then legibility, then
     /// shelf order.
     static func searchOrder(_ items: [ShelfItem]) -> [SpineGuess] {
-        items.map(\.guess).sorted { lhs, rhs in
+        // Watch-list hits first, so they get a cover and a book page.
+        let hits = Set(items.filter { $0.lookingFor != nil }.map(\.id))
+        return items.map(\.guess).sorted { lhs, rhs in
+            let lhsHit = hits.contains(lhs.id), rhsHit = hits.contains(rhs.id)
+            if lhsHit != rhsHit { return lhsHit }
             if lhs.interest.rank != rhs.interest.rank { return lhs.interest.rank < rhs.interest.rank }
             if lhs.confidence != rhs.confidence { return lhs.confidence > rhs.confidence }
             if lhs.shelfRow != rhs.shelfRow { return lhs.shelfRow < rhs.shelfRow }
