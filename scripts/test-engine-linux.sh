@@ -19,6 +19,7 @@ app_files=(
   Dustjacket/Intelligence/VectorMath.swift
   Dustjacket/Intelligence/ShelfMatching.swift
   Dustjacket/Intelligence/ShelfResults.swift
+  Dustjacket/Intelligence/ShelfTiling.swift
   Dustjacket/Intelligence/AIFallbacks.swift
   Dustjacket/Models/BookFormat.swift
   Dustjacket/Models/HalfStarRating.swift
@@ -29,6 +30,7 @@ test_files=(
   DustjacketTests/TasteEngineTests.swift
   DustjacketTests/ShelfMatchingTests.swift
   DustjacketTests/ShelfFixtures.swift
+  DustjacketTests/ShelfTilingTests.swift
 )
 
 for file in "${app_files[@]}"; do cp "$repo/$file" "$work/Sources/Dustjacket/"; done

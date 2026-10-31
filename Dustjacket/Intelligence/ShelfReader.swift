@@ -7,11 +7,15 @@ import Vision
 // MARK: - Photo preparation
 
 enum ShelfImagePreparation {
-    /// Long edge sent to the model. Larger images cost more tokens and time (WWDC26 session 241); spine text
-    /// needs detail, so this stays high. Tune in the spike.
-    static let modelMaxDimension: CGFloat = 2_048
-    /// Long edge for OCR. Vision copes with large images and small spine text needs the pixels.
-    static let ocrMaxDimension: CGFloat = 3_000
+    /// Long edge sent to the model in one request. Larger images cost more tokens and time (WWDC26 session
+    /// 241). Maximum detail sends tiles of this size cut from the full-resolution photo instead of shrinking it.
+    static let modelMaxDimension: CGFloat = ShelfTiling.maxTilePixels
+    /// Long edge for OCR. Small spine text needs the pixels; boxes are normalized, so this only affects quality.
+    static let ocrMaxDimension: CGFloat = 6_000
+    /// The photo is kept at up to this size (48 MP is 8064 px), so tiles come from the original pixels.
+    static let fullResolutionLimit: CGFloat = 8_192
+    /// Long edge of the copy shown on screen with the highlights.
+    static let displayMaxDimension: CGFloat = 2_400
 
     /// The photo upright (camera photos carry an orientation flag) and no larger than `maxDimension`.
     /// Every later step (OCR boxes, model reading, overlay) uses this one image, so coordinates agree.
@@ -22,6 +26,9 @@ enum ShelfImagePreparation {
         if image.imageOrientation == .up, scale == 1 { return image }
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
+        // 8 bits per channel. The automatic range can pick 16-bit float for wide-color HEIC photos, which
+        // doubles the memory of a 48 MP copy for no gain in reading text.
+        format.preferredRange = .standard
         return UIGraphicsImageRenderer(size: target, format: format).image { _ in
             image.draw(in: CGRect(origin: .zero, size: target))
         }
@@ -108,21 +115,31 @@ enum ShelfReader {
     titles you cannot see, and do not list the same book twice.
     """
 
-    /// Reads the shelf with Private Cloud Compute, falling back to the on-device model (both take images on
-    /// iOS 27). Throws when neither can run, so the caller can use the OCR fallback.
     /// A shelf reading: the books, any section labels, and the model that read it.
     struct Reading {
         var guesses: [SpineGuess]
         var sectionLabels: [String]
         var engine: AIEngine
+        /// Tiles read successfully; 1 for a single-image reading.
+        var tilesRead = 1
     }
 
+    /// Reads the shelf with Private Cloud Compute, falling back to the on-device model (both take images on
+    /// iOS 27). Throws when neither can run, so the caller can use the OCR fallback.
     /// - Parameter tasteHint: a few lines on the reader's taste, so the model can mark each book's likely
     ///   interest. Only orders the Hardcover searches; nil marks every book unknown.
+    /// - Parameter isSection: the image is one tile of a larger photo.
     @available(iOS 27, *)
     @MainActor
-    static func read(_ image: UIImage, tasteHint: String?, lookFor: [String] = []) async throws -> Reading {
+    static func read(_ image: UIImage, tasteHint: String?, lookFor: [String] = [], isSection: Bool = false) async throws -> Reading {
         var parts: [String] = []
+        if isSection {
+            parts.append(
+                "This image is one section of a larger shelf photo. Count shelves and places within this section only. "
+                    + "Skip books cut off at the left or right edge unless their title is readable, and ignore books cut off "
+                    + "at the top or bottom edge, which belong to the shelf above or below."
+            )
+        }
         if let tasteHint { parts.append("READER TASTE:\n\(tasteHint)") }
         if !lookFor.isEmpty {
             parts.append("LOOK FOR (series, brands and authors the reader collects):\n" + lookFor.map { "- \($0)" }.joined(separator: "\n"))
@@ -151,6 +168,56 @@ enum ShelfReader {
             uniqueLabels.append(label)
         }
         return Reading(guesses: deduplicated(guesses), sectionLabels: uniqueLabels, engine: engine)
+    }
+
+    /// Reads a full-resolution photo in tiles (one shelf at a time, each tile at native resolution), then
+    /// merges the readings. Tiles that fail are skipped; throws only when every tile fails.
+    /// - Parameter boxes: OCR boxes of the same photo, used to find the shelves.
+    @available(iOS 27, *)
+    @MainActor
+    static func readTiled(
+        _ image: UIImage,
+        boxes: [RecognizedTextBox],
+        tasteHint: String?,
+        lookFor: [String],
+        maxTiles: Int = ShelfTiling.defaultMaxTiles,
+        progress: (Int, Int) -> Void = { _, _ in }
+    ) async throws -> Reading {
+        guard let cgImage = image.cgImage else { throw AIError.failed("This photo couldn't be read.") }
+        let size = CGSize(width: cgImage.width, height: cgImage.height)
+        let plan = ShelfTiling.plan(pixelSize: size, bands: ShelfTiling.shelfBands(from: boxes), maxTiles: maxTiles)
+
+        var readings: [ShelfTiling.TileReading] = []
+        var labels: [String] = []
+        var engine: AIEngine?
+        var lastError: Error?
+        progress(0, plan.tiles.count)
+        for tile in plan.tiles {
+            if Task.isCancelled { break }
+            guard let cropped = cgImage.cropping(to: tile.pixelRect(in: size)) else { continue }
+            // Tiles are at most `maxTilePixels`, so this only shrinks when the tile cap made tiles larger.
+            let tileImage = ShelfImagePreparation.upright(UIImage(cgImage: cropped), maxDimension: ShelfTiling.maxTilePixels)
+            do {
+                let reading = try await read(tileImage, tasteHint: tasteHint, lookFor: lookFor, isSection: plan.tiles.count > 1)
+                readings.append(.init(tile: tile, guesses: reading.guesses))
+                labels.append(contentsOf: reading.sectionLabels)
+                engine = engine ?? reading.engine
+            } catch {
+                lastError = error
+                // Out of quota and no on-device fallback: the rest would fail the same way.
+                if (error as? AIError) == .quotaReached { break }
+            }
+            progress(tile.index + 1, plan.tiles.count)
+        }
+        guard let engine, !readings.isEmpty else {
+            throw lastError ?? AIError.failed("No part of the photo could be read.")
+        }
+        var uniqueLabels: [String] = []
+        for label in labels where !uniqueLabels.contains(where: { $0.caseInsensitiveCompare(label) == .orderedSame }) {
+            uniqueLabels.append(label)
+        }
+        let merged = ShelfTiling.merge(readings, bandsAreShelves: plan.bandsAreShelves)
+        return Reading(guesses: merged, sectionLabels: uniqueLabels, engine: engine, tilesRead: readings.count)
     }
 
     /// The reader's taste in a few lines, for the interest hint. Short, to leave the context for the books.

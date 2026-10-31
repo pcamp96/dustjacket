@@ -219,3 +219,22 @@ Watch hits are searched on Hardcover first so they get covers. A specific wishli
 **Test photos (IMG_5499–5518):** no American Girl book in the eight Pre-Teen / Young Adult photos. The one lookalike, a blue spine reading *Molly's Story* (IMG_5510, bottom shelf), is W. Bruce Cameron's *A Dog's Purpose Puppy Tales* book: his name is on the spine. The matcher correctly does not flag it, since a character name alone is not evidence. The Sci-Fi / Fantasy photos (IMG_5517–5518) are full of Star Trek novels, and the right half of 5517's top shelf is transcribed in `ShelfFixtures.sciFiTopShelf`: the "Star Trek" watch finds all 12 and none of the 7 decoys.
 
 **Unverified:** Hardcover's series search (`search(query_type: "Series")`) document fields. The decoder tolerates missing fields; check one live response.
+
+## Full-resolution reading: tiles and a 48 MP camera (2026-10-31)
+
+The test uploads were 2000×1500 (3 MP); iPhone originals are 12–48 MP. Patrick asked for the most resolution possible.
+
+- **Camera.** `ShelfCameraView` replaces the system picker (12 MP) with an AVFoundation still camera at the sensor's largest size: 48 MP (8064×6048) on iPhones with a 48 MP main camera, otherwise the largest the format supports. It keeps photos level with the horizon (`RotationCoordinator`) and falls back to the system picker if setup fails. The top of the screen shows the size, for example "48 MP". Photos chosen from the library arrive at full resolution too.
+- **Full-resolution pipeline.** The upright original is kept at up to 8192 px. OCR runs at up to 6000 px (previously 3000). The screen shows a 2400 px copy; boxes are normalized, so all copies line up.
+- **Tiles (Detail: Maximum, the default).** `ShelfTiling` finds each shelf from the spine-text boxes (tall OCR boxes grouped by height), adds a 2% margin above and below, and cuts each shelf left to right into overlapping tiles of at most 2048 px with 260 px of overlap. Each tile goes to the model at native resolution with a "this is one section" instruction. Tiles per photo of four shelves:
+  - 3 MP: 4 (one per shelf)
+  - 12 MP: 12
+  - 24 MP: 16
+  - 48 MP: 20
+
+  The cap is 24 per scan; past it, tiles grow and are shrunk when sent. Without clear shelves, it uses a plain grid.
+- **Merge.** Books are put in shelf order. Rows come from the shelf bands and positions count left to right across tiles. A book read twice in the overlap is kept once (title similarity of 0.9 or more, within 8 spines of the cut). Two copies side by side within one tile are both kept. Each spine remembers its tile, so the highlight box is only searched for inside that tile.
+- **Detail: Standard** sends one 2048 px image in one request, which is lighter on the daily limit.
+- **Costs.** One Private Cloud Compute request per tile, run one after another; check how many 48 MP scans fit in a day. Memory peaks around 0.5 GB while a 48 MP photo is prepared. If the quota runs out partway, the scan keeps the tiles already read and the rest fall to the on-device model where available.
+- **Tests.** `ShelfTilingTests` covers tile layouts for 3–48 MP, shelf bands from OCR, the overlap merge (built from IMG_2015's shelf), row numbering and the locator staying inside its tile. 63 tests pass on Linux.
+- **Spike.** On the Mac, scan your full-size original of IMG_2015 with Maximum and with Standard, and compare how many of the five American Girl spines each finds.

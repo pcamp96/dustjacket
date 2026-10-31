@@ -12,7 +12,9 @@ final class ShelfScanManager {
         case idle
         case preparing
         case learningTaste
+        case findingText
         case reading
+        case readingSections(done: Int, total: Int)
         case matching(done: Int, total: Int)
         case scoring
         case finished
@@ -23,7 +25,9 @@ final class ShelfScanManager {
             case .idle: return ""
             case .preparing: return "Preparing the photo…"
             case .learningTaste: return "Learning your taste…"
+            case .findingText: return "Finding text on the spines…"
             case .reading: return "Reading the spines…"
+            case .readingSections: return "Reading the shelf section by section…"
             case .matching: return "Finding the books…"
             case .scoring: return "Checking them against your taste…"
             case .finished: return "Done"
@@ -43,6 +47,20 @@ final class ShelfScanManager {
     /// rate limit (one per second after a burst of ten), so a full scan takes under a minute.
     static let maxSearches = 45
 
+    /// "Maximum" reads the photo in full-resolution tiles (several model requests); "Standard" sends one image.
+    enum Detail: String, CaseIterable, Identifiable, Sendable {
+        case maximum
+        case standard
+
+        var id: String { rawValue }
+        var title: String { self == .maximum ? "Maximum" : "Standard" }
+        static let storageKey = "shelfScanDetail"
+
+        static var current: Detail {
+            UserDefaults.standard.string(forKey: storageKey).flatMap(Detail.init(rawValue:)) ?? .maximum
+        }
+    }
+
     private(set) var phase: Phase = .idle
     /// The upright photo every box is relative to.
     private(set) var photo: UIImage?
@@ -52,6 +70,9 @@ final class ShelfScanManager {
     private(set) var usedOCRFallback = false
     /// Section signs the model read ("Self Help").
     private(set) var sectionLabels: [String] = []
+    /// How the photo was read, for the results footer: its size in megapixels and the number of tiles.
+    private(set) var photoMegapixels: Double?
+    private(set) var tilesRead: Int?
     /// Spines not searched yet because of the per-scan limit. "Check More Books" searches the next batch.
     var remainingSearchCount: Int {
         items.filter { $0.match == nil && !searchedIDs.contains($0.id) }.count
@@ -121,6 +142,8 @@ final class ShelfScanManager {
         usedOCRFallback = false
         sectionLabels = []
         searchedIDs = []
+        photoMegapixels = nil
+        tilesRead = nil
     }
 
     /// Searches the next batch of unmatched spines, then scores them.
@@ -144,9 +167,13 @@ final class ShelfScanManager {
         usedOCRFallback = false
         sectionLabels = []
         searchedIDs = []
-        let upright = ShelfImagePreparation.upright(image, maxDimension: ShelfImagePreparation.ocrMaxDimension)
-        photo = upright
-        guard let cgImage = upright.cgImage else {
+        tilesRead = nil
+        let detail = Detail.current
+        // The original pixels, upright. Tiles are cut from this, so nothing is shrunk before the model sees it.
+        let full = ShelfImagePreparation.upright(image, maxDimension: ShelfImagePreparation.fullResolutionLimit)
+        photoMegapixels = full.cgImage.map { Double($0.width * $0.height) / 1_000_000 }
+        photo = ShelfImagePreparation.upright(full, maxDimension: ShelfImagePreparation.displayMaxDimension)
+        guard let ocrImage = ShelfImagePreparation.upright(image, maxDimension: ShelfImagePreparation.ocrMaxDimension).cgImage else {
             phase = .failed("This photo couldn't be read. Try another one.")
             return
         }
@@ -158,22 +185,31 @@ final class ShelfScanManager {
         await taste.prepareProfile()
         if Task.isCancelled { return }
 
-        phase = .reading
-        let boxes = await SpineTextRecognizer.recognize(cgImage)
+        phase = .findingText
+        let boxes = await SpineTextRecognizer.recognize(ocrImage)
         if Task.isCancelled { return }
 
         var guesses: [SpineGuess] = []
         if #available(iOS 27, *), IntelligenceStatus.shared.imageInputAvailable {
-            let modelImage = ShelfImagePreparation.upright(upright, maxDimension: ShelfImagePreparation.modelMaxDimension)
+            let hint = ShelfReader.tasteHint(from: taste.profile)
+            let lookFor = watchList.promptNames
             do {
-                let reading = try await ShelfReader.read(
-                    modelImage,
-                    tasteHint: ShelfReader.tasteHint(from: taste.profile),
-                    lookFor: watchList.promptNames
-                )
+                let reading: ShelfReader.Reading
+                switch detail {
+                case .maximum:
+                    reading = try await ShelfReader.readTiled(full, boxes: boxes, tasteHint: hint, lookFor: lookFor) { [weak self] done, total in
+                        self?.phase = .readingSections(done: done, total: total)
+                    }
+                case .standard:
+                    phase = .reading
+                    let modelImage = ShelfImagePreparation.upright(full, maxDimension: ShelfImagePreparation.modelMaxDimension)
+                    reading = try await ShelfReader.read(modelImage, tasteHint: hint, lookFor: lookFor)
+                    tilesRead = 1
+                }
                 guesses = SpineLocator.locate(reading.guesses, in: boxes)
                 sectionLabels = reading.sectionLabels
                 engine = reading.engine
+                if detail == .maximum { tilesRead = reading.tilesRead }
             } catch {
                 Logger.sync.notice("Shelf reading fell back to OCR: \(String(describing: error), privacy: .public)")
             }

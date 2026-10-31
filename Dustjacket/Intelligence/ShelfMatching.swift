@@ -26,6 +26,9 @@ struct SpineGuess: Codable, Equatable, Sendable, Identifiable {
     var seriesText: String?
     /// The watch-list name the model says this book belongs to, if any. Checked against the list in code.
     var watchHint: String?
+    /// The part of the photo (normalized, top-left origin) this spine was read from, when the photo was read
+    /// in tiles. The locator only looks for its text there.
+    var region: CGRect?
     /// Where the text was found, normalized to the photo with a top-left origin. Nil until located.
     var box: CGRect?
 
@@ -308,7 +311,9 @@ enum SpineLocator {
         for index in order {
             let guess = guesses[index]
             var best: (Int, Double)?
+            let area = guess.region?.insetBy(dx: -0.02, dy: -0.02)
             for (boxIndex, box) in boxes.enumerated() where !used.contains(boxIndex) {
+                if let area, !area.contains(CGPoint(x: box.box.midX, y: box.box.midY)) { continue }
                 let score = TitleMatching.titleSimilarity(box.text, guess.title)
                 if score >= minimumSimilarity, score > (best?.1 ?? 0) { best = (boxIndex, score) }
             }

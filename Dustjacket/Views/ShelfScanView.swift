@@ -9,6 +9,7 @@ struct ShelfScanView: View {
     @State private var showCamera = false
     @State private var selectedItemID: UUID?
     @State private var foundTick = 0
+    @AppStorage(ShelfScanManager.Detail.storageKey) private var detail: ShelfScanManager.Detail = .maximum
     @Environment(\.dismiss) private var dismiss
 
     private let status = IntelligenceStatus.shared
@@ -54,11 +55,10 @@ struct ShelfScanView: View {
             }
         }
         .fullScreenCover(isPresented: $showCamera) {
-            CameraPicker { image in
+            ShelfCameraView { image in
                 showCamera = false
                 if let image { manager.start(image) }
             }
-            .ignoresSafeArea()
         }
         .onChange(of: pickerItem) { _, item in
             guard let item else { return }
@@ -118,7 +118,7 @@ struct ShelfScanView: View {
         }
 
         Section {
-            Label("Stand far enough back to fit one or two shelves.", systemImage: "arrow.up.left.and.arrow.down.right")
+            Label("Fit two to four shelves in the photo. Each shelf is read at full resolution.", systemImage: "arrow.up.left.and.arrow.down.right")
             Label("Hold the phone level and avoid glare on shiny spines.", systemImage: "sun.max")
             Label("Spines read best in good light. Turn on the flash if it's dim.", systemImage: "bolt")
         } header: {
@@ -144,7 +144,19 @@ struct ShelfScanView: View {
             Text("Every scan also flags books from these, like American Girl or Star Trek.")
         }
 
-        Section { AIQuotaNotice() }
+        Section {
+            Picker("Detail", selection: $detail) {
+                ForEach(ShelfScanManager.Detail.allCases) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            AIQuotaNotice()
+        } header: {
+            Text("Detail")
+        } footer: {
+            Text(detail == .maximum
+                 ? "Reads the photo shelf by shelf in sections at full resolution, so small spines and logos are legible. Uses up to \(ShelfTiling.defaultMaxTiles) Apple Intelligence requests per scan."
+                 : "Reads the whole photo at once in a single Apple Intelligence request. Faster and lighter on your daily limit, but small spine text is harder to read.")
+        }
     }
 
     // MARK: - Photo
@@ -167,7 +179,16 @@ struct ShelfScanView: View {
         if manager.usedOCRFallback {
             Text("Read with on-device text recognition. Tap a highlighted book to jump to it.")
         } else {
-            AIEngineFootnote(engine: manager.engine, subject: "Spines read")
+            VStack(alignment: .leading, spacing: 4) {
+                AIEngineFootnote(engine: manager.engine, subject: "Spines read")
+                if let megapixels = manager.photoMegapixels, let tiles = manager.tilesRead {
+                    Text(tiles > 1
+                         ? "\(megapixels.formatted(.number.precision(.fractionLength(0)))) MP photo, read in \(tiles) full-resolution sections."
+                         : "\(megapixels.formatted(.number.precision(.fractionLength(0)))) MP photo, read in one pass.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
         }
     }
 
@@ -178,7 +199,11 @@ struct ShelfScanView: View {
             Section {
                 CountedProgressView(title: manager.phase.title, completed: done, total: total, detail: "Checking Hardcover for each spine")
             }
-        case .preparing, .learningTaste, .reading, .scoring:
+        case .readingSections(let done, let total):
+            Section {
+                CountedProgressView(title: manager.phase.title, completed: done, total: total, detail: "Apple Intelligence, at full resolution")
+            }
+        case .preparing, .learningTaste, .findingText, .reading, .scoring:
             Section {
                 WorkingRow(
                     title: manager.phase.title,
