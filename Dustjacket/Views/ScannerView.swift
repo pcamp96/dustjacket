@@ -270,6 +270,7 @@ struct ScannerView: View {
     private var scannerSurface: some View {
         if DataScannerViewController.isSupported && DataScannerViewController.isAvailable {
             DataScannerRepresentable(
+                mode: manager.recognitionMode,
                 onBarcodeDetected: { barcode in
                     Task { @MainActor in
                         manager.handleBarcodeDetected(barcode)
@@ -281,9 +282,13 @@ struct ScannerView: View {
                     }
                 }
             )
-            .id(manager.scannerSessionID)
+            // Recognized data types are fixed when the scanner is created, so a mode change makes a new one.
+            .id("\(manager.scannerSessionID)-\(manager.recognitionMode.rawValue)")
             .overlay {
                 scannerOverlay
+            }
+            .onChange(of: manager.scannerSessionID, initial: true) {
+                manager.startBarcodeCountdown()
             }
         } else {
             ContentUnavailableView(
@@ -295,39 +300,65 @@ struct ScannerView: View {
     }
 
     private var scannerOverlay: some View {
-        VStack {
+        VStack(spacing: 16) {
             Spacer()
 
             RoundedRectangle(cornerRadius: 24)
                 .strokeBorder(.white.opacity(0.8), lineWidth: 2)
-                .frame(width: 260, height: 180)
+                .frame(width: DataScannerRepresentable.frameSize.width, height: DataScannerRepresentable.frameSize.height)
                 .overlay(alignment: .top) {
-                    Text("Point at a barcode or printed ISBN")
+                    Text(manager.recognitionMode == .barcode ? "Point at the barcode" : "Fit the printed ISBN in the frame")
                         .font(.caption.weight(.medium))
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)
                         .glassEffect(.regular, in: Capsule())
                         .offset(y: -18)
+                        .contentTransition(.opacity)
                 }
+                .allowsHitTesting(false)
+
+            if manager.scanState == .scanning {
+                Group {
+                    if manager.recognitionMode == .barcode {
+                        Button("No barcode? Read the ISBN", systemImage: "text.viewfinder") {
+                            manager.readPrintedISBN()
+                        }
+                    } else {
+                        Button("Back to Barcode", systemImage: "barcode.viewfinder") {
+                            manager.useBarcodeOnly()
+                        }
+                    }
+                }
+                .font(.caption.weight(.semibold))
+                .buttonStyle(.glass)
+                .transition(.opacity)
+            }
 
             Spacer()
         }
-        .allowsHitTesting(false)
+        .motionAnimation(.snappy, value: manager.recognitionMode)
     }
 }
 
 // MARK: - DataScanner UIKit Wrapper
 
 struct DataScannerRepresentable: UIViewControllerRepresentable {
+    /// The on-screen frame. In ISBN-text mode, only text inside it is read.
+    static let frameSize = CGSize(width: 260, height: 180)
+
+    var mode: ScanRecognitionMode = .barcode
     var onBarcodeDetected: (String) -> Void
     var onTextDetected: (String) -> Void
 
     func makeUIViewController(context: Context) -> DataScannerViewController {
+        var types: Set<DataScannerViewController.RecognizedDataType> = [
+            .barcode(symbologies: [.ean13, .ean8, .upce])
+        ]
+        if mode == .isbnText {
+            types.insert(.text())
+        }
         let scanner = DataScannerViewController(
-            recognizedDataTypes: [
-                .barcode(symbologies: [.ean13, .ean8, .upce]),
-                .text()
-            ],
+            recognizedDataTypes: types,
             qualityLevel: .balanced,
             recognizesMultipleItems: true,
             isHighFrameRateTrackingEnabled: true,
@@ -344,6 +375,21 @@ struct DataScannerRepresentable: UIViewControllerRepresentable {
             onBarcodeDetected: onBarcodeDetected,
             onTextDetected: onTextDetected
         )
+
+        // Text is read only inside the frame (with some slack), so the rest of the back cover is ignored. Set
+        // here because the view has no size when it is created.
+        if mode == .isbnText {
+            let bounds = uiViewController.view.bounds
+            if !bounds.isEmpty {
+                let size = CGSize(width: Self.frameSize.width + 40, height: Self.frameSize.height + 40)
+                uiViewController.regionOfInterest = CGRect(
+                    x: bounds.midX - size.width / 2,
+                    y: bounds.midY - size.height / 2,
+                    width: size.width,
+                    height: size.height
+                )
+            }
+        }
 
         if !uiViewController.isScanning {
             do {

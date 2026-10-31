@@ -17,6 +17,7 @@ struct SearchView: View {
     @State private var searchTask: Task<Void, Never>?
     @State private var importSheetDraft: MissingEditionDraft?
     @State private var showScanner = false
+    @State private var showShelfScan = false
     @State private var recents = RecentSearches.load()
 
     var body: some View {
@@ -60,10 +61,21 @@ struct SearchView: View {
         }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    showScanner = true
+                Menu {
+                    Button {
+                        showScanner = true
+                    } label: {
+                        Label("Scan Barcode", systemImage: "barcode.viewfinder")
+                    }
+                    Button {
+                        showShelfScan = true
+                    } label: {
+                        Label("Scan a Shelf", systemImage: "books.vertical")
+                    }
                 } label: {
-                    Label("Scan Barcode", systemImage: "barcode.viewfinder")
+                    Label("Scan", systemImage: "barcode.viewfinder")
+                } primaryAction: {
+                    showScanner = true
                 }
             }
         }
@@ -71,6 +83,12 @@ struct SearchView: View {
             NavigationStack {
                 ScannerView(hardcoverService: hardcoverService)
             }
+        }
+        .fullScreenCover(isPresented: $showShelfScan) {
+            NavigationStack {
+                ShelfScanView()
+            }
+            .toastHost()
         }
         .sheet(item: $importSheetDraft) { draft in
             EditionImportSheet(initialDraft: draft) { outcome in
@@ -108,6 +126,22 @@ struct SearchView: View {
             .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
         } footer: {
             Text("Scan the barcode on the back of a book. You can also type an ISBN into search.")
+        }
+
+        Section {
+            Button {
+                showShelfScan = true
+            } label: {
+                Label("Scan a Shelf", systemImage: "books.vertical")
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 4)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.large)
+            .listRowBackground(Color.clear)
+            .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 8, trailing: 16))
+        } footer: {
+            Text("Photograph a bookstore shelf to find books from your wishlist and see which ones fit your taste.")
         }
 
         if !recents.queries.isEmpty {

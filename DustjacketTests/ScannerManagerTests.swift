@@ -34,6 +34,7 @@ final class ScannerManagerTests: XCTestCase {
         try configureEditionImport(service: service)
         let manager = ScannerManager(hardcoverService: service)
 
+        manager.readPrintedISBN()
         manager.handleTextDetected("ISBN 978-0-306-40615-7")
         try await Task.sleep(for: .milliseconds(50))
 
@@ -42,6 +43,29 @@ final class ScannerManagerTests: XCTestCase {
         XCTAssertNotNil(manager.missingImportDraft)
         XCTAssertNil(manager.foundBook)
         XCTAssertEqual(manager.lastScannedISBN, "9780306406157")
+    }
+
+    func testPrintedISBNIsIgnoredUntilTheBarcodeFallback() async throws {
+        let service = TestHardcoverService()
+        try configureEditionImport(service: service)
+        let manager = ScannerManager(hardcoverService: service)
+        XCTAssertEqual(manager.recognitionMode, .barcode)
+
+        manager.handleTextDetected("ISBN 978-0-306-40615-7")
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertTrue(service.editionByISBNCalls.isEmpty)
+
+        manager.readPrintedISBN()
+        XCTAssertEqual(manager.recognitionMode, .isbnText)
+        manager.useBarcodeOnly()
+        XCTAssertEqual(manager.recognitionMode, .barcode)
+    }
+
+    func testResumingScanningGoesBackToBarcodes() {
+        let manager = ScannerManager(hardcoverService: TestHardcoverService())
+        manager.readPrintedISBN()
+        manager.resumeScanning()
+        XCTAssertEqual(manager.recognitionMode, .barcode)
     }
 }
 

@@ -18,6 +18,7 @@ struct BookDetailView: View {
     @State private var showOwnedPicker = false
     @State private var showWantedPicker = false
     @State private var confirmRemove = false
+    @State private var showTasteVerdict = false
     /// A copy the user asked to remove from a swipe action, waiting for confirmation.
     @State private var copyPendingRemoval: CopySelection?
     /// The copy whose actions sheet is open.
@@ -69,6 +70,10 @@ struct BookDetailView: View {
         List {
             headerSection
             statusSection
+
+            if showsTasteCheck {
+                tasteSection
+            }
 
             if book.statusId == ReadLifecyclePlanner.currentlyReadingStatusId || !model.reads.isEmpty
                 || (inLibrary && model.loadSucceeded) {
@@ -145,6 +150,12 @@ struct BookDetailView: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(alertMessage ?? "")
+        }
+        .sheet(isPresented: $showTasteVerdict) {
+            NavigationStack {
+                WouldILikeThisView(book: book)
+            }
+            .toastHost()
         }
         .sheet(isPresented: $showProgressSheet) {
             ProgressUpdateSheet(
@@ -817,6 +828,28 @@ struct BookDetailView: View {
             get: { model.privacySettingId },
             set: { savePrivacy($0) }
         )
+    }
+
+    // MARK: - Would I like this?
+
+    /// Offered for books the user hasn't read, finished or given up on.
+    private var showsTasteCheck: Bool {
+        switch book.statusId.flatMap(ReadingStatus.init(rawValue:)) {
+        case nil, .wantToRead?, .paused?, .ignored?: return true
+        case .currentlyReading?, .read?, .didNotFinish?: return false
+        }
+    }
+
+    private var tasteSection: some View {
+        Section {
+            Button {
+                showTasteVerdict = true
+            } label: {
+                Label("Would I Like This?", systemImage: "heart.text.square")
+            }
+        } footer: {
+            Text("Compares this book with your ratings, reviews and finished books.")
+        }
     }
 
     // MARK: - Synopsis

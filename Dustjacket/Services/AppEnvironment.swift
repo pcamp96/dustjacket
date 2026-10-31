@@ -78,6 +78,7 @@ final class AppEnvironment {
         GoalManager.shared.configure(service: hardcoverService)
         ActivityManager.shared.configure(service: hardcoverService)
         EditionImportManager.shared.configure(service: hardcoverService, context: context)
+        TasteManager.shared.configure(dataSource: hardcoverService)
     }
 
     /// Called at sign-out. The managers have dropped their service and context, so the next sign-in in

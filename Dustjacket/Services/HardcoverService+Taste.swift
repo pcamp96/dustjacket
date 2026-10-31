@@ -1,0 +1,135 @@
+import Foundation
+
+/// The Hardcover reads the taste engine and shelf scan need. Kept apart from `HardcoverServiceProtocol` so
+/// the existing mocks do not change; `HardcoverService` provides both.
+protocol TasteDataSource: Sendable {
+    /// Every library entry with its rating, status, review, tags and description.
+    func fetchTasteLibrary() async throws -> [TasteBook]
+    /// Catalogue records (tags, description, series, length) for books by id. Order is not kept.
+    func fetchTasteBooks(ids: [Int]) async throws -> [TasteBook]
+    func searchBooks(query: String, page: Int, perPage: Int) async throws -> [HardcoverSearchResult]
+}
+
+extension HardcoverSelections {
+    /// Book fields for taste: tags and description on top of the usual identity fields.
+    static let tasteBook = """
+    id
+    title
+    pages
+    image { url }
+    cached_contributors
+    cached_tags
+    description
+    rating
+    book_series { series { id name } position }
+    """
+}
+
+extension HardcoverService: TasteDataSource {
+    /// Descriptions make rows large, so pages are smaller than the library load's.
+    static let tastePageSize = 50
+    /// `_in` lists are kept short, so one request stays well under the request size limit.
+    static let tasteBatchSize = 50
+
+    func fetchTasteLibrary() async throws -> [TasteBook] {
+        let query = """
+        query TasteLibrary($limit: Int!, $offset: Int!) {
+            me {
+                user_books(order_by: { id: asc }, limit: $limit, offset: $offset) {
+                    id
+                    status_id
+                    rating
+                    review_raw
+                    book { \(HardcoverSelections.tasteBook) }
+                }
+            }
+        }
+        """
+        let rows: [TasteUserBookRow] = try await HardcoverPagination.collectAll(pageSize: Self.tastePageSize) { limit, offset in
+            let me: [TasteMeRows] = try await self.client.execute(
+                query: query,
+                variables: ["limit": limit, "offset": offset],
+                responseKeyPath: "me",
+                responseType: [TasteMeRows].self
+            )
+            return me.first?.user_books ?? []
+        }
+        return rows.map { row in
+            var book = TasteBook(row: row.book)
+            book.userBookId = row.id
+            book.statusId = row.status_id
+            book.rating = row.rating
+            book.review = row.review_raw
+            return book
+        }
+    }
+
+    func fetchTasteBooks(ids: [Int]) async throws -> [TasteBook] {
+        let unique = Array(Set(ids)).sorted()
+        guard !unique.isEmpty else { return [] }
+        let query = """
+        query TasteBooks($ids: [Int!]!) {
+            books(where: { id: { _in: $ids } }) {
+                \(HardcoverSelections.tasteBook)
+            }
+        }
+        """
+        var results: [TasteBook] = []
+        for start in stride(from: 0, to: unique.count, by: Self.tasteBatchSize) {
+            let chunk = Array(unique[start..<min(start + Self.tasteBatchSize, unique.count)])
+            let books: [TasteBookRow] = try await client.execute(
+                query: query,
+                variables: ["ids": chunk],
+                responseKeyPath: "books",
+                responseType: [TasteBookRow].self
+            )
+            results.append(contentsOf: books.map(TasteBook.init(row:)))
+        }
+        return results
+    }
+}
+
+// MARK: - Response rows
+
+struct TasteMeRows: Codable, Sendable {
+    let user_books: [TasteUserBookRow]
+}
+
+struct TasteUserBookRow: Codable, Sendable {
+    let id: Int
+    let status_id: Int?
+    let rating: Double?
+    let review_raw: String?
+    let book: TasteBookRow
+}
+
+struct TasteBookRow: Codable, Sendable {
+    let id: Int
+    let title: String
+    let pages: Int?
+    let image: HardcoverImage?
+    let cached_contributors: HardcoverCachedContributors?
+    let cached_tags: HardcoverJSONValue?
+    let description: String?
+    let rating: Double?
+    let book_series: [HardcoverBookSeries]?
+}
+
+extension TasteBook {
+    init(row: TasteBookRow) {
+        let description = row.description?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.init(
+            id: row.id,
+            title: row.title,
+            authors: row.cached_contributors?.author?.compactMap(\.name) ?? [],
+            coverURL: row.image?.url,
+            tags: BookTagsParser.parse(row.cached_tags),
+            description: (description?.isEmpty == false) ? description : nil,
+            seriesId: row.book_series?.first?.series.id,
+            seriesName: row.book_series?.first?.series.name,
+            seriesPosition: row.book_series?.first?.position,
+            pageCount: row.pages,
+            communityRating: row.rating
+        )
+    }
+}

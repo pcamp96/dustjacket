@@ -11,6 +11,8 @@ final class AppRouter {
     private(set) var bookToOpen: Int?
     /// True when the scanner should open.
     private(set) var scannerRequested = false
+    /// True when the shelf scan should open.
+    private(set) var shelfScanRequested = false
     /// A Library view to show (Home's "See All"). ContentView switches to the Library tab; LibraryView applies it.
     private(set) var libraryRoute: LibraryRoute?
 
@@ -22,6 +24,14 @@ final class AppRouter {
 
     func requestScanner() {
         scannerRequested = true
+    }
+
+    func requestShelfScan() {
+        shelfScanRequested = true
+    }
+
+    func finishShelfScanRequest() {
+        shelfScanRequested = false
     }
 
     func openLibrary(_ route: LibraryRoute) {

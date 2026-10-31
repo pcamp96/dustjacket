@@ -31,6 +31,12 @@ struct YouView: View {
                 } label: {
                     Label("Activity", systemImage: "clock.arrow.circlepath")
                 }
+
+                NavigationLink {
+                    TasteProfileView()
+                } label: {
+                    Label("Your Taste", systemImage: "heart.text.square")
+                }
             }
 
             Section("Collection") {

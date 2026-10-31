@@ -21,6 +21,9 @@ final class ScannerManager: ObservableObject {
     @Published var errorMessage: String?
     @Published var isLookingUp = false
     @Published private(set) var scannerSessionID = UUID()
+    /// Barcode first. Printed-ISBN text is read only after no barcode was found for a few seconds, or when the
+    /// user asks, so the camera isn't reading every line on the back cover.
+    @Published private(set) var recognitionMode: ScanRecognitionMode = .barcode
 
     /// Batch mode adds each scanned owned edition to `batchItems` and keeps scanning, instead of showing a result sheet.
     @Published var isBatchMode = false
@@ -34,12 +37,41 @@ final class ScannerManager: ObservableObject {
     private let duplicateCooldown: TimeInterval = 1.5
     private var recentAttempts: [String: Date] = [:]
     private var lookupTask: Task<Void, Never>?
+    private var textFallbackTask: Task<Void, Never>?
+    /// How long the camera looks for a barcode before it also reads printed ISBNs.
+    static let textFallbackDelay: Duration = .seconds(4)
     private var activeLookupID = UUID()
 
     init(hardcoverService _: HardcoverServiceProtocol) {}
 
     deinit {
         lookupTask?.cancel()
+        textFallbackTask?.cancel()
+    }
+
+    // MARK: - Recognition mode
+
+    /// Starts the countdown to the printed-ISBN fallback. Called when the camera appears and after each scan.
+    func startBarcodeCountdown() {
+        textFallbackTask?.cancel()
+        guard recognitionMode == .barcode else { return }
+        textFallbackTask = Task { [weak self] in
+            try? await Task.sleep(for: Self.textFallbackDelay)
+            guard !Task.isCancelled, let self, self.scanState == .scanning, !self.isLookingUp else { return }
+            self.recognitionMode = .isbnText
+        }
+    }
+
+    /// Reads printed ISBNs now, for a book with no barcode or a damaged one.
+    func readPrintedISBN() {
+        textFallbackTask?.cancel()
+        recognitionMode = .isbnText
+    }
+
+    /// Back to barcodes only, with a fresh countdown.
+    func useBarcodeOnly() {
+        recognitionMode = .barcode
+        startBarcodeCountdown()
     }
 
     // MARK: - Tier 1: Barcode
@@ -55,6 +87,7 @@ final class ScannerManager: ObservableObject {
     // MARK: - Tier 2: ISBN in text
 
     func handleTextDetected(_ text: String) {
+        guard recognitionMode == .isbnText else { return }
         guard ISBNLookupService.likelyContainsISBN(text) else { return }
         guard let isbn = ISBNLookupService.extractISBN(from: text) else {
             return
@@ -111,6 +144,7 @@ final class ScannerManager: ObservableObject {
         pendingImport = nil
         errorMessage = nil
         isLookingUp = false
+        recognitionMode = .barcode
         scannerSessionID = UUID()
     }
 
@@ -228,6 +262,11 @@ final class ScannerManager: ObservableObject {
         foundEdition = nil
         missingImportDraft = nil
         pendingImport = nil
+        // The next book starts with its barcode again.
+        if recognitionMode != .barcode {
+            recognitionMode = .barcode
+        }
+        startBarcodeCountdown()
     }
 
     /// Removes a batch add from the library. A queued add is cancelled instead of sent.
@@ -256,6 +295,14 @@ final class ScannerManager: ObservableObject {
 }
 
 // MARK: - Scan State
+
+/// What the scanner camera looks for.
+enum ScanRecognitionMode: String, Equatable {
+    /// EAN-13, EAN-8 and UPC-E barcodes only.
+    case barcode
+    /// Barcodes plus printed text inside the frame, for an "ISBN 978-..." line.
+    case isbnText
+}
 
 enum ScanState: Equatable {
     case scanning

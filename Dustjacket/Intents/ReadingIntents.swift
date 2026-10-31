@@ -112,6 +112,24 @@ struct DustjacketShortcuts: AppShortcutsProvider {
             systemImageName: "barcode.viewfinder"
         )
         AppShortcut(
+            intent: WouldILikeBookIntent(),
+            phrases: [
+                "Would I like a book in \(.applicationName)",
+                "Check a book with \(.applicationName)"
+            ],
+            shortTitle: "Would I Like It?",
+            systemImageName: "heart.text.square"
+        )
+        AppShortcut(
+            intent: ScanShelfIntent(),
+            phrases: [
+                "Scan a shelf in \(.applicationName)",
+                "Scan a bookshelf in \(.applicationName)"
+            ],
+            shortTitle: "Scan a Shelf",
+            systemImageName: "books.vertical"
+        )
+        AppShortcut(
             intent: OpenBookIntent(),
             phrases: [
                 "Open \(\.$target) in \(.applicationName)"

@@ -187,6 +187,12 @@ struct ContentView: View {
                 ScannerView(hardcoverService: hardcoverService)
             }
         }
+        .fullScreenCover(isPresented: shelfScanRequestBinding) {
+            NavigationStack {
+                ShelfScanView()
+            }
+            .toastHost()
+        }
         // Spotlight results open the book in the app.
         .onContinueUserActivity(CSSearchableItemActionType) { activity in
             guard let identifier = activity.userInfo?[CSSearchableItemActivityIdentifier] as? String,
@@ -206,6 +212,13 @@ struct ContentView: View {
         Binding(
             get: { router.bookToOpen != nil },
             set: { if !$0 { router.finishBookRequest() } }
+        )
+    }
+
+    private var shelfScanRequestBinding: Binding<Bool> {
+        Binding(
+            get: { router.shelfScanRequested },
+            set: { if !$0 { router.finishShelfScanRequest() } }
         )
     }
 
