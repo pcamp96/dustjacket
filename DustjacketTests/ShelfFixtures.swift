@@ -121,4 +121,40 @@ enum ShelfFixtures {
             SpineGuess(title: entry.0, author: entry.1, shelfRow: 1, position: index + 1, confidence: .high, seriesText: entry.2)
         }
     }()
+
+    /// IMG_2015 (2026-10-31): "Pre-Teen / Young Adult", the right end of the top shelf, read the way the shelf
+    /// model should report it. Five spines carry the red "American Girl" logo; one of them shows no title.
+    /// Positions count back from the shelf's right end (York is last), so "from the right" directions are exact.
+    static let americanGirlShelf: [SpineGuess] = {
+        let entries: [(title: String, author: String?, series: String?)] = [
+            ("Here Lies a Ghost", nil, nil),
+            ("Smashed Potatoes and Other Thanksgiving Disasters", "Murphy", nil),
+            ("The Black Stallion and the Shape-shifter", "Farley", nil),
+            ("The Adventures of Captain Underpants", "Pilkey", nil),
+            ("Swimming with Dolphins", "Paddock", nil),
+            ("Fight to the Finish", nil, nil),
+            ("Falling Short", "Cisneros", nil),
+            ("Let the Burping Begin", "Krulik", "George Brown, Class Clown"),
+            ("Ida B", "Hannigan", nil),
+            ("Meet Molly", nil, "American Girl"),
+            ("Brave Emily", nil, "American Girl"),
+            ("Meet Felicity", nil, "American Girl"),
+            ("A Smart Girl's Guide: Friendship Troubles", nil, "American Girl"),
+            ("Unreadable spine", nil, "American Girl"),
+            ("Self-Care for Black Women", "Adeoto", nil),
+            ("Wishtree", "Applegate", nil),
+            ("Maleficent: Mistress of Evil", "Rudnick", "Disney"),
+            ("The Ruby Code", nil, nil),
+            ("York: The Shadow Cipher", "Ruby", nil),
+        ]
+        let total = 95  // legible spines on the whole shelf, counted from the photo
+        var guesses = entries.enumerated().map { index, entry in
+            SpineGuess(title: entry.title, author: entry.author, shelfRow: 1,
+                       position: total - entries.count + index + 1, confidence: .high, seriesText: entry.series)
+        }
+        // The two shelves below, so the reading has three rows like the photo.
+        guesses.append(SpineGuess(title: "Swindle", author: "Korman", shelfRow: 2, position: 40))
+        guesses.append(SpineGuess(title: "The Book Thief", author: "Zusak", shelfRow: 3, position: 30))
+        return guesses
+    }()
 }

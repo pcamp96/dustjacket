@@ -331,4 +331,25 @@ struct ShelfMatchingTests {
         #expect(!WatchMatcher.containsPhrase("Startrekking Tales", "Star Trek"))
         #expect(WatchMatcher.containsPhrase("THE AMERICAN GIRLS COLLECTION", "American Girls Collection"))
     }
+
+    /// IMG_2015: run the scan's watch-list step on a real shelf with American Girl books.
+    @Test func findsTheAmericanGirlBooksOnIMG2015() {
+        var items = ShelfPipeline.items(for: ShelfFixtures.americanGirlShelf)
+        for index in items.indices {
+            if let hit = WatchMatcher.match(items[index].guess, in: [Self.americanGirl, Self.starTrek]) {
+                items[index].lookingFor = .watch(hit.name, hit.evidence)
+            }
+        }
+        let found = items.filter { $0.lookingFor != nil }
+        for item in found {
+            print("FOUND \(item.guess.title) | \(item.lookingFor!.title) | \(item.lookingFor!.detail ?? "") | \(item.positionText)")
+        }
+        #expect(found.map(\.guess.title) == [
+            "Meet Molly", "Brave Emily", "Meet Felicity", "A Smart Girl's Guide: Friendship Troubles", "Unreadable spine",
+        ])
+        #expect(found.allSatisfy { $0.lookingFor == .watch("American Girl", .printedSeries) })
+        #expect(found.first?.positionText == "Top shelf, 10th from the right")
+        // Searched first, so they get covers before anything else on the shelf.
+        #expect(ShelfPipeline.searchOrder(items).prefix(5).allSatisfy { $0.seriesText == "American Girl" })
+    }
 }
