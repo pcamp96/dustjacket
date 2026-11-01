@@ -73,8 +73,21 @@ final class IntelligenceStatus {
         }
     }
 
+    /// The build carries the Private Cloud Compute entitlement (`DJ_PCC_ENABLED` in project.yml). Without it,
+    /// FoundationModels ends the app with a fatal error on the first cloud request instead of throwing.
+    static let cloudEntitled: Bool = {
+        let value = Bundle.main.object(forInfoDictionaryKey: "DJPrivateCloudComputeEnabled") as? String
+        return value?.uppercased() == "YES"
+    }()
+
     @available(iOS 27, *)
     private func refreshCloud() {
+        guard Self.cloudEntitled else {
+            cloudAvailable = false
+            quota = .notApplicable
+            canRaiseLimit = false
+            return
+        }
         let model = PrivateCloudComputeLanguageModel()
         cloudAvailable = model.isAvailable
         guard cloudAvailable else {
@@ -95,7 +108,7 @@ final class IntelligenceStatus {
 
     /// Shows the system's options for a higher limit (iCloud+).
     func showLimitIncreaseOptions() {
-        if #available(iOS 27, *) {
+        if #available(iOS 27, *), Self.cloudEntitled {
             PrivateCloudComputeLanguageModel().quotaUsage.limitIncreaseSuggestion?.show()
         }
     }

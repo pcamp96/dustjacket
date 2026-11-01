@@ -33,6 +33,9 @@ targets:
         MARKETING_VERSION: "0.0.1"
         CODE_SIGN_STYLE: Automatic
         CODE_SIGN_ENTITLEMENTS: Entitlements/Dustjacket.entitlements
+        # YES only once the App ID has the managed com.apple.developer.private-cloud-compute entitlement and it is
+        # in Dustjacket.entitlements. Without it, FoundationModels stops the app on the first cloud request.
+        DJ_PCC_ENABLED: "NO"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         SWIFT_EMIT_LOC_STRINGS: "YES"
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
