@@ -238,3 +238,13 @@ The test uploads were 2000×1500 (3 MP); iPhone originals are 12–48 MP. Patric
 - **Costs.** One Private Cloud Compute request per tile, run one after another; check how many 48 MP scans fit in a day. Memory peaks around 0.5 GB while a 48 MP photo is prepared. If the quota runs out partway, the scan keeps the tiles already read and the rest fall to the on-device model where available.
 - **Tests.** `ShelfTilingTests` covers tile layouts for 3–48 MP, shelf bands from OCR, the overlap merge (built from IMG_2015's shelf), row numbering and the locator staying inside its tile. 63 tests pass on Linux.
 - **Spike.** On the Mac, scan your full-size original of IMG_2015 with Maximum and with Standard, and compare how many of the five American Girl spines each finds.
+
+## Add a Shelf: catalogue your own bookshelf (2026-11-01)
+
+The shelf scan has a second purpose, `ShelfScanManager.Purpose.addToLibrary`, opened from Search ("Add a Shelf to Your Copies"), the scan menu and the `AddShelfIntent` App Intent.
+
+- The reading pipeline is the same (OCR, tiled model reading, local and Hardcover matching), but it skips the taste profile, watch list and scoring, and looks up every spine (up to `maxCatalogSearches`, 200) instead of 45.
+- For each matched book not already among the user's copies, it loads the book's editions and picks one with `ShelfEditionChooser`: publisher read off the spine (+4), spine format against the edition format (+2 or -1), the reader's language (+2), then popularity. Ebook and audiobook editions are only used when there is nothing else. Rows say why: "Matches the spine", "Best guess" or "Chosen by you".
+- Books whose spine read with medium or high confidence are ticked as their edition arrives. The user can change the edition (the existing edition picker), fix a wrong match ("Wrong Book?" searches Hardcover), or look up unidentified spines.
+- "Add N Books to Your Copies" marks each ticked edition owned through `LibraryManager.setEditionOwned`, so it goes through the sync queue and works offline, like the barcode scanner's batch mode.
+- Cost: one Hardcover request per spine searched plus one per book for its editions, under the shared rate limiter (about one a second), so a 60-book shelf takes about two minutes after the reading.
