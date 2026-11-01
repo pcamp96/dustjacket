@@ -198,20 +198,20 @@ enum ShelfReader {
         progress(0, plan.tiles.count)
 
         // Several tiles in flight: each request mostly waits on the server, so this cuts the wall time.
+        let tiles = plan.tiles
         await withTaskGroup(of: TileOutcome.self) { group in
-            var next = plan.tiles.makeIterator()
-            func addNext() -> Bool {
-                guard let tile = next.next() else { return false }
-                group.addTask { @MainActor in
+            var nextIndex = 0
+            while nextIndex < min(maxConcurrentTiles, tiles.count) {
+                let tile = tiles[nextIndex]
+                nextIndex += 1
+                group.addTask {
                     await readTile(tile, of: cgImage, size: size, tasteHint: tasteHint, lookFor: lookFor, isSection: isSection)
                 }
-                return true
             }
-            for _ in 0..<maxConcurrentTiles where !addNext() { break }
             var stop = false
             for await outcome in group {
                 finished += 1
-                progress(finished, plan.tiles.count)
+                progress(finished, tiles.count)
                 switch outcome.result {
                 case .success(let reading):
                     readings.append(.init(tile: outcome.tile, guesses: reading.guesses))
@@ -222,7 +222,12 @@ enum ShelfReader {
                     // Out of quota and no on-device fallback: the rest would fail the same way.
                     if (error as? AIError) == .quotaReached { stop = true }
                 }
-                if !stop, !Task.isCancelled { _ = addNext() }
+                guard !stop, !Task.isCancelled, nextIndex < tiles.count else { continue }
+                let tile = tiles[nextIndex]
+                nextIndex += 1
+                group.addTask {
+                    await readTile(tile, of: cgImage, size: size, tasteHint: tasteHint, lookFor: lookFor, isSection: isSection)
+                }
             }
         }
         readings.sort { $0.tile.index < $1.tile.index }
