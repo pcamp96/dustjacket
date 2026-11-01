@@ -50,3 +50,17 @@ struct ScanShelfIntent: AppIntent {
         return .result()
     }
 }
+
+/// Opens the shelf scan to add the books on one of the user's own shelves to their copies.
+struct AddShelfIntent: AppIntent {
+    static let title: LocalizedStringResource = "Add a Bookshelf to My Copies"
+    static let description = IntentDescription("Opens Dustjacket to photograph one of your bookshelves and add its books to your copies.")
+    static let openAppWhenRun = true
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        try IntentRuntime.prepare()
+        AppRouter.shared.requestShelfScan(purpose: .addToLibrary)
+        return .result()
+    }
+}

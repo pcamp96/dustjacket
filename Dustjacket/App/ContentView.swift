@@ -189,7 +189,7 @@ struct ContentView: View {
         }
         .fullScreenCover(isPresented: shelfScanRequestBinding) {
             NavigationStack {
-                ShelfScanView()
+                ShelfScanView(purpose: router.shelfScanPurpose)
             }
             .toastHost()
         }

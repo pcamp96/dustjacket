@@ -226,9 +226,7 @@ enum EditionLikelihood: String, Codable, Sendable {
         for edition in wished {
             var publisherMatch: Bool?
             if let spine = guess.publisher, let publisher = edition.publisher, !spine.isEmpty, !publisher.isEmpty {
-                let lhs = Set(TitleMatching.words(spine)), rhs = Set(TitleMatching.words(publisher))
-                let ignored: Set<String> = ["books", "press", "publishing", "publishers", "group", "inc", "ltd", "and"]
-                publisherMatch = !lhs.subtracting(ignored).isDisjoint(with: rhs.subtracting(ignored))
+                publisherMatch = publishersMatch(spine, publisher)
             }
             var formatMatch: Bool?
             if guess.format != .unknown, let format = edition.format {
@@ -245,6 +243,15 @@ enum EditionLikelihood: String, Codable, Sendable {
             }
         }
         return sawEvidence ? .different : .unknown
+    }
+
+    /// True when a publisher read off a spine ("TOR") names the catalogue publisher ("Tor Books"). Generic
+    /// words like "Books" and "Press" don't count, so "Ace Books" and "Tor Books" don't match.
+    static func publishersMatch(_ spine: String, _ publisher: String) -> Bool {
+        let ignored: Set<String> = ["books", "press", "publishing", "publishers", "group", "inc", "ltd", "and", "the"]
+        let lhs = Set(TitleMatching.words(spine)).subtracting(ignored)
+        let rhs = Set(TitleMatching.words(publisher)).subtracting(ignored)
+        return !lhs.isEmpty && !lhs.isDisjoint(with: rhs)
     }
 }
 

@@ -3,17 +3,29 @@ import SwiftUI
 
 /// Scan a bookstore shelf: Dustjacket reads the spines, flags books on the user's wishlist and Want to Read
 /// with where they are, and ranks the rest by fit. Presented full screen from Search and from App Intents.
+///
+/// With `.addToLibrary`, the user photographs their own shelf instead and adds the books to their copies,
+/// each in the edition that matches its spine.
 struct ShelfScanView: View {
-    @State private var manager = ShelfScanManager()
+    @State private var manager: ShelfScanManager
     @State private var pickerItem: PhotosPickerItem?
     @State private var showCamera = false
     @State private var selectedItemID: UUID?
     @State private var foundTick = 0
+    @State private var addedTick = 0
+    @State private var editionItem: ShelfItem?
+    @State private var rematchItem: ShelfItem?
     @AppStorage(ShelfScanManager.Detail.storageKey) private var detail: ShelfScanManager.Detail = .maximum
     @Environment(\.dismiss) private var dismiss
 
     private let status = IntelligenceStatus.shared
     private let watchList = WatchListStore.shared
+
+    init(purpose: ShelfScanManager.Purpose = .discover) {
+        _manager = State(initialValue: ShelfScanManager(purpose: purpose))
+    }
+
+    private var isAdding: Bool { manager.purpose == .addToLibrary }
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -23,7 +35,11 @@ struct ShelfScanView: View {
                 } else {
                     photoSection
                     progressSection
-                    resultSections
+                    if isAdding {
+                        addResultSections
+                    } else {
+                        resultSections
+                    }
                 }
             }
             .listStyle(.insetGrouped)
@@ -32,11 +48,46 @@ struct ShelfScanView: View {
                 withAnimation(Motion.standard) { proxy.scrollTo(id, anchor: .center) }
             }
         }
-        .navigationTitle("Scan a Shelf")
+        .navigationTitle(isAdding ? "Add a Shelf" : "Scan a Shelf")
         .navigationBarTitleDisplayMode(.inline)
         .motionAnimation(value: manager.items.map(\.match?.bookId))
         .motionAnimation(value: manager.phase)
+        .motionAnimation(value: manager.addedBookIds)
         .sensoryFeedback(.success, trigger: foundTick)
+        .sensoryFeedback(.success, trigger: addedTick)
+        .safeAreaInset(edge: .bottom) {
+            if isAdding, manager.readyToAddCount > 0 {
+                addButton
+            }
+        }
+        .sheet(item: $editionItem) { item in
+            if let bookId = item.match?.bookId {
+                EditionPickerSheet(
+                    bookId: bookId,
+                    bookTitle: item.match?.title ?? item.guess.title,
+                    purpose: .ownedCopy,
+                    currentEditionId: manager.chosenEdition(for: bookId)?.id,
+                    ownedEditionIds: Set(LibraryManager.shared.ownedEditions(for: bookId).map(\.editionId)),
+                    wantedEditionIds: Set(LibraryManager.shared.wishedEditions(for: bookId).map(\.editionId)),
+                    hardcoverService: AppEnvironment.shared.hardcoverService,
+                    preferredFormat: ShelfEditionChooser.preferredFormat(for: item.guess.format),
+                    onSelect: { manager.setEdition($0, forBookId: bookId) }
+                )
+            }
+        }
+        .sheet(item: $rematchItem) { item in
+            NavigationStack {
+                SpineSearchView(initialQuery: item.guess.searchQuery) { result in
+                    manager.rematch(itemID: item.id, to: result)
+                    rematchItem = nil
+                }
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { rematchItem = nil }
+                    }
+                }
+            }
+        }
         .navigationDestination(for: Book.self) { BookDetailView(book: $0) }
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
@@ -85,9 +136,11 @@ struct ShelfScanView: View {
     private var startSections: some View {
         Section {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Photograph a shelf in a bookstore or library.")
+                Text(isAdding ? "Photograph one of your bookshelves." : "Photograph a shelf in a bookstore or library.")
                     .font(.headline)
-                Text("Dustjacket finds books from your wishlist and Want to Read, shows where they are, and ranks the rest by how well they fit your reading.")
+                Text(isAdding
+                     ? "Dustjacket reads every spine, finds each book on Hardcover and picks the edition that matches it. You choose which ones to add to your copies."
+                     : "Dustjacket finds books from your wishlist and Want to Read, shows where they are, and ranks the rest by how well they fit your reading.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
@@ -130,18 +183,20 @@ struct ShelfScanView: View {
         }
         .font(.subheadline)
 
-        Section {
-            NavigationLink {
-                WatchListView()
-            } label: {
-                LabeledContent {
-                    Text(watchList.watches.isEmpty ? "None" : "\(watchList.watches.count)")
+        if !isAdding {
+            Section {
+                NavigationLink {
+                    WatchListView()
                 } label: {
-                    Label("Series and Authors to Spot", systemImage: "binoculars")
+                    LabeledContent {
+                        Text(watchList.watches.isEmpty ? "None" : "\(watchList.watches.count)")
+                    } label: {
+                        Label("Series and Authors to Spot", systemImage: "binoculars")
+                    }
                 }
+            } footer: {
+                Text("Every scan also flags books from these, like American Girl or Star Trek.")
             }
-        } footer: {
-            Text("Every scan also flags books from these, like American Girl or Star Trek.")
         }
 
         Section {
@@ -198,6 +253,10 @@ struct ShelfScanView: View {
         case .matching(let done, let total):
             Section {
                 CountedProgressView(title: manager.phase.title, completed: done, total: total, detail: "Checking Hardcover for each spine")
+            }
+        case .pickingEditions(let done, let total):
+            Section {
+                CountedProgressView(title: manager.phase.title, completed: done, total: total, detail: "Picking the edition that matches each spine")
             }
         case .readingSections(let done, let total):
             Section {
@@ -308,6 +367,137 @@ struct ShelfScanView: View {
                 Text("Tap one to search for it.")
             }
         }
+    }
+
+    // MARK: - Adding a shelf
+
+    @ViewBuilder
+    private var addResultSections: some View {
+        let candidates = manager.addCandidates
+        if !candidates.isEmpty {
+            Section {
+                ForEach(candidates) { item in
+                    addRow(item)
+                }
+            } header: {
+                HStack {
+                    Text("Books to Add (\(candidates.count))")
+                    Spacer()
+                    if !selectableBookIds.isEmpty {
+                        Button(allSelected ? "Select None" : "Select All") { toggleAll() }
+                            .font(.caption)
+                            .textCase(nil)
+                    }
+                }
+            } footer: {
+                Text("Each book gets the edition that best matches its spine: the publisher printed on it, and whether it's a hardcover or paperback. Use the menu to change the edition, or fix a book that was read wrong.")
+            }
+        }
+
+        if !manager.alreadyOwnedItems.isEmpty {
+            Section {
+                DisclosureGroup("Already in Your Copies (\(manager.alreadyOwnedItems.count))") {
+                    ForEach(manager.alreadyOwnedItems) { item in
+                        row(item)
+                    }
+                }
+            }
+        }
+
+        if manager.phase == .finished, manager.remainingSearchCount > 0 {
+            Section {
+                Button {
+                    manager.searchMore()
+                } label: {
+                    Label("Look Up \(min(manager.remainingSearchCount, ShelfScanManager.maxCatalogSearches)) More Spines", systemImage: "magnifyingglass")
+                }
+            }
+        }
+
+        if manager.phase == .finished, !manager.unidentified.isEmpty {
+            Section {
+                DisclosureGroup("Couldn't Identify (\(manager.unidentified.count))") {
+                    ForEach(manager.unidentified) { item in
+                        Button {
+                            rematchItem = item
+                        } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.guess.title)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.primary)
+                                Text(item.positionText)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .id(item.id)
+                    }
+                }
+            } footer: {
+                Text("Tap one to search for it and add it.")
+            }
+        }
+    }
+
+    private func addRow(_ item: ShelfItem) -> some View {
+        let bookId = item.match?.bookId ?? 0
+        return ShelfAddRow(
+            item: item,
+            pick: manager.editionPicks[bookId],
+            isSelected: manager.selectedBookIds.contains(bookId),
+            isAdded: manager.addedBookIds.contains(bookId),
+            isHighlighted: selectedItemID == item.id,
+            onToggle: {
+                if manager.selectedBookIds.contains(bookId) {
+                    manager.selectedBookIds.remove(bookId)
+                } else {
+                    manager.selectedBookIds.insert(bookId)
+                }
+            },
+            onChangeEdition: { editionItem = item },
+            onWrongBook: { rematchItem = item },
+            onRetry: { manager.retryEditions() }
+        )
+        .id(item.id)
+        .listRowBackground(selectedItemID == item.id ? Color.accentColor.opacity(0.12) : nil)
+    }
+
+    /// Books that can be ticked: an edition is picked and they haven't been added yet.
+    private var selectableBookIds: Set<Int> {
+        Set(manager.addCandidates.compactMap(\.match?.bookId).filter {
+            manager.chosenEdition(for: $0) != nil && !manager.addedBookIds.contains($0)
+        })
+    }
+
+    private var allSelected: Bool {
+        selectableBookIds.isSubset(of: manager.selectedBookIds)
+    }
+
+    private func toggleAll() {
+        if allSelected {
+            manager.selectedBookIds.subtract(selectableBookIds)
+        } else {
+            manager.selectedBookIds.formUnion(selectableBookIds)
+        }
+    }
+
+    private var addButton: some View {
+        let count = manager.readyToAddCount
+        return Button {
+            let added = manager.addSelected()
+            addedTick += 1
+            ToastCenter.shared.confirm(added == 1 ? "Added 1 book to your copies" : "Added \(added) books to your copies")
+        } label: {
+            Text(count == 1 ? "Add 1 Book to Your Copies" : "Add \(count) Books to Your Copies")
+                .font(.headline)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 6)
+        }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.large)
+        .padding(.horizontal)
+        .padding(.bottom, 8)
+        .transition(.move(edge: .bottom).combined(with: .opacity))
     }
 
     @ViewBuilder
@@ -485,9 +675,12 @@ struct SpineSearchView: View {
     @State private var results: [HardcoverSearchResult] = []
     @State private var isSearching = false
     @State private var errorMessage: String?
+    /// When set, tapping a result picks it (adding a shelf) instead of opening the book.
+    private let onPick: ((HardcoverSearchResult) -> Void)?
 
-    init(initialQuery: String) {
+    init(initialQuery: String, onPick: ((HardcoverSearchResult) -> Void)? = nil) {
         _query = State(initialValue: initialQuery)
+        self.onPick = onPick
     }
 
     var body: some View {
@@ -501,18 +694,16 @@ struct SpineSearchView: View {
                     .foregroundStyle(.secondary)
             }
             ForEach(results, id: \.id) { result in
-                let book = Book(searchResult: result)
-                NavigationLink(value: book) {
-                    HStack(spacing: 12) {
-                        BookCoverView(url: result.imageURL, width: 36, height: 54, cornerRadius: 4)
-                            .accessibilityHidden(true)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(result.title ?? "Untitled")
-                                .font(.system(.subheadline, design: .serif, weight: .semibold))
-                            Text(result.authorNames.joined(separator: ", "))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
+                if let onPick {
+                    Button {
+                        onPick(result)
+                    } label: {
+                        resultLabel(result)
+                    }
+                    .tint(.primary)
+                } else {
+                    NavigationLink(value: Book(searchResult: result)) {
+                        resultLabel(result)
                     }
                 }
             }
@@ -522,6 +713,20 @@ struct SpineSearchView: View {
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always))
         .onSubmit(of: .search) { Task { await search() } }
         .task { await search() }
+    }
+
+    private func resultLabel(_ result: HardcoverSearchResult) -> some View {
+        HStack(spacing: 12) {
+            BookCoverView(url: result.imageURL, width: 36, height: 54, cornerRadius: 4)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(result.title ?? "Untitled")
+                    .font(.system(.subheadline, design: .serif, weight: .semibold))
+                Text(result.authorNames.joined(separator: ", "))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
     }
 
     private func search() async {

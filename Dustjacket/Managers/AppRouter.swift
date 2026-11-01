@@ -13,6 +13,8 @@ final class AppRouter {
     private(set) var scannerRequested = false
     /// True when the shelf scan should open.
     private(set) var shelfScanRequested = false
+    /// What the requested shelf scan is for: a store shelf, or the user's own shelf to add.
+    private(set) var shelfScanPurpose: ShelfScanManager.Purpose = .discover
     /// A Library view to show (Home's "See All"). ContentView switches to the Library tab; LibraryView applies it.
     private(set) var libraryRoute: LibraryRoute?
 
@@ -26,7 +28,8 @@ final class AppRouter {
         scannerRequested = true
     }
 
-    func requestShelfScan() {
+    func requestShelfScan(purpose: ShelfScanManager.Purpose = .discover) {
+        shelfScanPurpose = purpose
         shelfScanRequested = true
     }
 

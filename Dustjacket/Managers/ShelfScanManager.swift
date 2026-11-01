@@ -5,6 +5,9 @@ import UIKit
 
 /// Runs a shelf scan: read the photo, place each book, match it to Hardcover, flag wishlist books and score
 /// the rest against the user's taste. See docs/AI_RECOMMENDATIONS.md, "Feature 2" and "Feature 3".
+///
+/// With `.addToLibrary` it catalogues the user's own shelf instead: every spine is looked up, the likeliest
+/// edition of each book is picked from the spine, and the user adds the ones they choose to their copies.
 @MainActor
 @Observable
 final class ShelfScanManager {
@@ -16,6 +19,7 @@ final class ShelfScanManager {
         case reading
         case readingSections(done: Int, total: Int)
         case matching(done: Int, total: Int)
+        case pickingEditions(done: Int, total: Int)
         case scoring
         case finished
         case failed(String)
@@ -29,6 +33,7 @@ final class ShelfScanManager {
             case .reading: return "Reading the spines…"
             case .readingSections: return "Reading the shelf section by section…"
             case .matching: return "Finding the books…"
+            case .pickingEditions: return "Matching editions…"
             case .scoring: return "Checking them against your taste…"
             case .finished: return "Done"
             case .failed: return "Couldn't scan this shelf"
@@ -46,6 +51,23 @@ final class ShelfScanManager {
     /// At most this many unmatched spines are searched on Hardcover. Each search is one request against the
     /// rate limit (one per second after a burst of ten), so a full scan takes under a minute.
     static let maxSearches = 45
+    /// Adding a shelf looks up every spine (up to this many), since each one is a book to add.
+    static let maxCatalogSearches = 200
+
+    /// What the scan is for: books to buy on a store shelf, or the user's own shelf to add to their copies.
+    enum Purpose: Sendable {
+        case discover
+        case addToLibrary
+    }
+
+    /// The edition picked for a book when adding a shelf.
+    enum EditionPick: Equatable, Sendable {
+        case loading
+        case chosen(ShelfEditionChooser.Choice)
+        /// Hardcover lists no editions for the book.
+        case noEditions
+        case failed
+    }
 
     /// "Maximum" reads the photo in full-resolution tiles (several model requests); "Standard" sends one image.
     enum Detail: String, CaseIterable, Identifiable, Sendable {
@@ -78,14 +100,33 @@ final class ShelfScanManager {
         items.filter { $0.match == nil && !searchedIDs.contains($0.id) }.count
     }
 
+    let purpose: Purpose
+    /// Adding a shelf: the edition for each book, keyed by book id.
+    private(set) var editionPicks: [Int: EditionPick] = [:]
+    /// Adding a shelf: books ticked to add.
+    var selectedBookIds = Set<Int>()
+    /// Adding a shelf: books added to the user's copies from this scan.
+    private(set) var addedBookIds = Set<Int>()
+
     @ObservationIgnored private var searchedIDs = Set<UUID>()
     @ObservationIgnored private let watchList = WatchListStore.shared
     @ObservationIgnored private var scanTask: Task<Void, Never>?
     @ObservationIgnored private let dataSource: TasteDataSource?
+    @ObservationIgnored private let loadEditions: @MainActor (Int) async throws -> [Edition]
 
-    init(dataSource: TasteDataSource? = AppEnvironment.shared.hardcoverService) {
+    init(
+        purpose: Purpose = .discover,
+        dataSource: TasteDataSource? = AppEnvironment.shared.hardcoverService,
+        loadEditions: (@MainActor (Int) async throws -> [Edition])? = nil
+    ) {
+        self.purpose = purpose
         self.dataSource = dataSource
+        self.loadEditions = loadEditions ?? { bookId in
+            try await AppEnvironment.shared.hardcoverService.getEditionsByBookId(bookId).map { Edition(from: $0) }
+        }
     }
+
+    private var searchLimit: Int { purpose == .addToLibrary ? Self.maxCatalogSearches : Self.maxSearches }
 
     // MARK: - Sections for the UI
 
@@ -120,6 +161,37 @@ final class ShelfScanManager {
         items.filter { $0.match == nil && $0.lookingFor == nil && searchedIDs.contains($0.id) }
     }
 
+    /// Adding a shelf: matched books, once each, that aren't already among the user's copies (or were added
+    /// from this scan). Shelf order.
+    var addCandidates: [ShelfItem] {
+        let library = LibraryManager.shared
+        var seen = Set<Int>()
+        return items.filter { item in
+            guard let bookId = item.match?.bookId, seen.insert(bookId).inserted else { return false }
+            return addedBookIds.contains(bookId) || !library.isBookOwned(bookId)
+        }
+    }
+
+    /// Adding a shelf: matched books already among the user's copies.
+    var alreadyOwnedItems: [ShelfItem] {
+        let library = LibraryManager.shared
+        var seen = Set<Int>()
+        return items.filter { item in
+            guard let bookId = item.match?.bookId, seen.insert(bookId).inserted else { return false }
+            return !addedBookIds.contains(bookId) && library.isBookOwned(bookId)
+        }
+    }
+
+    /// Adding a shelf: ticked books that have an edition and haven't been added yet.
+    var readyToAddCount: Int {
+        selectedBookIds.subtracting(addedBookIds).filter { chosenEdition(for: $0) != nil }.count
+    }
+
+    func chosenEdition(for bookId: Int) -> Edition? {
+        if case .chosen(let choice) = editionPicks[bookId] { return choice.edition }
+        return nil
+    }
+
     // MARK: - Scan
 
     func start(_ image: UIImage) {
@@ -144,6 +216,9 @@ final class ShelfScanManager {
         searchedIDs = []
         photoMegapixels = nil
         tilesRead = nil
+        editionPicks = [:]
+        selectedBookIds = []
+        addedBookIds = []
     }
 
     /// Searches the next batch of unmatched spines, then scores them.
@@ -153,8 +228,12 @@ final class ShelfScanManager {
             await searchHardcover()
             markLookingFor(targets: Self.libraryTargets())
             if Task.isCancelled { return }
-            phase = .scoring
-            await score()
+            if purpose == .addToLibrary {
+                await pickEditions()
+            } else {
+                phase = .scoring
+                await score()
+            }
             if Task.isCancelled { return }
             phase = .finished
         }
@@ -185,13 +264,16 @@ final class ShelfScanManager {
         }
         lap("Prepared \(ocrImage.width)×\(ocrImage.height) OCR image, \(detail) detail")
 
-        // Taste first, so it can build while the user waits on the first scan; later scans reuse it.
-        watchList.loadIfNeeded()
-        phase = .learningTaste
+        // Taste first, so it can build while the user waits on the first scan; later scans reuse it. Adding a
+        // shelf needs no taste.
         let taste = TasteManager.shared
-        await taste.prepareProfile()
-        lap("Taste profile")
-        if Task.isCancelled { return }
+        if purpose == .discover {
+            watchList.loadIfNeeded()
+            phase = .learningTaste
+            await taste.prepareProfile()
+            lap("Taste profile")
+            if Task.isCancelled { return }
+        }
 
         phase = .findingText
         let boxes = await SpineTextRecognizer.recognize(ocrImage)
@@ -200,8 +282,8 @@ final class ShelfScanManager {
 
         var guesses: [SpineGuess] = []
         if #available(iOS 27, *), IntelligenceStatus.shared.imageInputAvailable {
-            let hint = ShelfReader.tasteHint(from: taste.profile)
-            let lookFor = watchList.promptNames
+            let hint = purpose == .discover ? ShelfReader.tasteHint(from: taste.profile) : nil
+            let lookFor = purpose == .discover ? watchList.promptNames : []
             do {
                 let reading: ShelfReader.Reading
                 switch detail {
@@ -235,13 +317,18 @@ final class ShelfScanManager {
         }
 
         items = ShelfPipeline.items(for: guesses)
-        markWatchHits()
+        if purpose == .discover { markWatchHits() }
         await match()
         lap("Matching and Hardcover search")
         if Task.isCancelled { return }
-        phase = .scoring
-        await score()
-        lap("Scoring")
+        if purpose == .addToLibrary {
+            await pickEditions()
+            lap("Editions")
+        } else {
+            phase = .scoring
+            await score()
+            lap("Scoring")
+        }
         if Task.isCancelled { return }
         phase = .finished
         ShelfLog.note("Scan finished in \(ShelfLog.seconds(since: scanStart))")
@@ -274,7 +361,7 @@ final class ShelfScanManager {
     /// Searches Hardcover for the next batch of unmatched spines: likely picks first, then the most legible.
     private func searchHardcover() async {
         let pending = ShelfPipeline.searchOrder(items.filter { $0.match == nil && !searchedIDs.contains($0.id) })
-            .prefix(Self.maxSearches)
+            .prefix(searchLimit)
         guard let dataSource, !pending.isEmpty else { return }
 
         var done = 0
@@ -326,7 +413,7 @@ final class ShelfScanManager {
             }
         }
         // A matched title can turn out to be in a watched series; specific wishlist hits keep priority.
-        markWatchHits()
+        if purpose == .discover { markWatchHits() }
     }
 
     /// Flags spines from watched series, brands and authors. Fills only items with nothing better.
@@ -345,6 +432,94 @@ final class ShelfScanManager {
                 items[index].lookingFor = .watch(hit.name, hit.evidence)
             }
         }
+    }
+
+    // MARK: - Adding a shelf
+
+    /// Picks an edition for every book to add that doesn't have one yet. One request per book, in shelf order,
+    /// so the rows fill in from the top. Books whose spine read clearly are ticked as their edition arrives.
+    private func pickEditions() async {
+        let pending = addCandidates.filter { item in
+            guard let bookId = item.match?.bookId else { return false }
+            return editionPicks[bookId] == nil || editionPicks[bookId] == .failed
+        }
+        guard !pending.isEmpty else { return }
+        for item in pending {
+            if let bookId = item.match?.bookId { editionPicks[bookId] = .loading }
+        }
+        var done = 0
+        phase = .pickingEditions(done: 0, total: pending.count)
+        for item in pending {
+            if Task.isCancelled { return }
+            guard let bookId = item.match?.bookId else { continue }
+            do {
+                let editions = try await loadEditions(bookId)
+                if let choice = ShelfEditionChooser.choose(from: editions, for: item.guess) {
+                    editionPicks[bookId] = .chosen(choice)
+                    if item.guess.confidence != .low { selectedBookIds.insert(bookId) }
+                } else {
+                    editionPicks[bookId] = .noEditions
+                }
+            } catch {
+                editionPicks[bookId] = .failed
+                Logger.sync.notice("Shelf add could not load editions: \(String(describing: error), privacy: .public)")
+            }
+            done += 1
+            phase = .pickingEditions(done: done, total: pending.count)
+        }
+    }
+
+    /// Uses the edition the user picked from the list, and ticks the book.
+    func setEdition(_ edition: Edition, forBookId bookId: Int) {
+        editionPicks[bookId] = .chosen(.init(edition: edition, confidence: .chosenByYou))
+        selectedBookIds.insert(bookId)
+    }
+
+    /// Points a spine at a different book (the match was wrong, or the spine wasn't found), then picks its edition.
+    func rematch(itemID: UUID, to result: HardcoverSearchResult) {
+        guard let bookId = result.id, let index = items.firstIndex(where: { $0.id == itemID }) else { return }
+        if let old = items[index].match?.bookId, old != bookId {
+            selectedBookIds.remove(old)
+        }
+        items[index].match = ShelfItem.ShelfMatch(
+            bookId: bookId,
+            title: result.title ?? items[index].guess.title,
+            authors: result.authorNames,
+            coverURL: result.imageURL,
+            score: 1,
+            fromLibrary: false
+        )
+        // Chosen by hand, so it is wanted: ticked once its edition is in.
+        items[index].guess.confidence = .high
+        retryEditions()
+    }
+
+    /// Picks editions for books that have none yet, or whose editions failed to load.
+    func retryEditions() {
+        guard purpose == .addToLibrary, !phase.isWorking else { return }
+        scanTask = Task {
+            await pickEditions()
+            if Task.isCancelled { return }
+            phase = .finished
+        }
+    }
+
+    /// Adds every ticked book to the user's copies in its picked edition, through the sync queue (so it works
+    /// offline). Returns how many were added.
+    @discardableResult
+    func addSelected() -> Int {
+        let library = LibraryManager.shared
+        var added = 0
+        for item in addCandidates {
+            guard let bookId = item.match?.bookId, selectedBookIds.contains(bookId), !addedBookIds.contains(bookId),
+                  let edition = chosenEdition(for: bookId) else { continue }
+            let book = self.book(for: item) ?? Book(from: edition)
+            library.setEditionOwned(EditionListEntry(edition: edition, bookId: bookId), owned: true, book: book)
+            addedBookIds.insert(bookId)
+            added += 1
+        }
+        ShelfLog.note("Added \(added) books from the shelf to the user's copies")
+        return added
     }
 
     // MARK: - Scoring

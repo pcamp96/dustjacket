@@ -18,6 +18,7 @@ struct SearchView: View {
     @State private var importSheetDraft: MissingEditionDraft?
     @State private var showScanner = false
     @State private var showShelfScan = false
+    @State private var showShelfAdd = false
     @State private var recents = RecentSearches.load()
 
     var body: some View {
@@ -72,6 +73,11 @@ struct SearchView: View {
                     } label: {
                         Label("Scan a Shelf", systemImage: "books.vertical")
                     }
+                    Button {
+                        showShelfAdd = true
+                    } label: {
+                        Label("Add a Shelf to Your Copies", systemImage: "text.badge.plus")
+                    }
                 } label: {
                     Label("Scan", systemImage: "barcode.viewfinder")
                 } primaryAction: {
@@ -87,6 +93,12 @@ struct SearchView: View {
         .fullScreenCover(isPresented: $showShelfScan) {
             NavigationStack {
                 ShelfScanView()
+            }
+            .toastHost()
+        }
+        .fullScreenCover(isPresented: $showShelfAdd) {
+            NavigationStack {
+                ShelfScanView(purpose: .addToLibrary)
             }
             .toastHost()
         }
@@ -140,8 +152,20 @@ struct SearchView: View {
             .controlSize(.large)
             .listRowBackground(Color.clear)
             .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 8, trailing: 16))
+
+            Button {
+                showShelfAdd = true
+            } label: {
+                Label("Add a Shelf to Your Copies", systemImage: "text.badge.plus")
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 4)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.large)
+            .listRowBackground(Color.clear)
+            .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 8, trailing: 16))
         } footer: {
-            Text("Photograph a bookstore shelf to find books from your wishlist and see which ones fit your taste.")
+            Text("Photograph a bookstore shelf to find books from your wishlist and see which ones fit your taste, or photograph your own shelf to add its books to your copies.")
         }
 
         if !recents.queries.isEmpty {
