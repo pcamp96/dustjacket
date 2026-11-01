@@ -131,6 +131,7 @@ enum LanguageModelRouter {
         var lastError: AIError?
         for engine in allowFallback ? order : [prefer] {
             guard let session = makeSession(engine: engine, instructions: instructions) else {
+                ShelfLog.note("\(engine) model unavailable, skipping")
                 lastError = lastError ?? .unavailable(status.unavailableReason ?? "Apple Intelligence isn't available.")
                 continue
             }
@@ -140,6 +141,7 @@ enum LanguageModelRouter {
                 return (output, engine)
             } catch {
                 let mapped = map(error, engine: engine)
+                ShelfLog.note("\(engine) request failed: \(error); \(mapped.allowsFallback ? "trying the other model" : "stopping")")
                 lastError = mapped
                 if engine == .cloud { status.refresh() }
                 guard mapped.allowsFallback else { throw mapped }

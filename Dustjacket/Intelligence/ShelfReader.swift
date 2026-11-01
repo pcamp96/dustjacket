@@ -191,24 +191,42 @@ enum ShelfReader {
         var labels: [String] = []
         var engine: AIEngine?
         var lastError: Error?
+        var finished = 0
+        let isSection = plan.tiles.count > 1
+        let started = ContinuousClock.now
+        ShelfLog.note("Reading \(plan.tiles.count) tiles of \(Int(size.width))×\(Int(size.height)), \(maxConcurrentTiles) at a time")
         progress(0, plan.tiles.count)
-        for tile in plan.tiles {
-            if Task.isCancelled { break }
-            guard let cropped = cgImage.cropping(to: tile.pixelRect(in: size)) else { continue }
-            // Tiles are at most `maxTilePixels`, so this only shrinks when the tile cap made tiles larger.
-            let tileImage = ShelfImagePreparation.upright(UIImage(cgImage: cropped), maxDimension: ShelfTiling.maxTilePixels)
-            do {
-                let reading = try await read(tileImage, tasteHint: tasteHint, lookFor: lookFor, isSection: plan.tiles.count > 1)
-                readings.append(.init(tile: tile, guesses: reading.guesses))
-                labels.append(contentsOf: reading.sectionLabels)
-                engine = engine ?? reading.engine
-            } catch {
-                lastError = error
-                // Out of quota and no on-device fallback: the rest would fail the same way.
-                if (error as? AIError) == .quotaReached { break }
+
+        // Several tiles in flight: each request mostly waits on the server, so this cuts the wall time.
+        await withTaskGroup(of: TileOutcome.self) { group in
+            var next = plan.tiles.makeIterator()
+            func addNext() -> Bool {
+                guard let tile = next.next() else { return false }
+                group.addTask { @MainActor in
+                    await readTile(tile, of: cgImage, size: size, tasteHint: tasteHint, lookFor: lookFor, isSection: isSection)
+                }
+                return true
             }
-            progress(tile.index + 1, plan.tiles.count)
+            for _ in 0..<maxConcurrentTiles where !addNext() { break }
+            var stop = false
+            for await outcome in group {
+                finished += 1
+                progress(finished, plan.tiles.count)
+                switch outcome.result {
+                case .success(let reading):
+                    readings.append(.init(tile: outcome.tile, guesses: reading.guesses))
+                    labels.append(contentsOf: reading.sectionLabels)
+                    engine = engine ?? reading.engine
+                case .failure(let error):
+                    lastError = error
+                    // Out of quota and no on-device fallback: the rest would fail the same way.
+                    if (error as? AIError) == .quotaReached { stop = true }
+                }
+                if !stop, !Task.isCancelled { _ = addNext() }
+            }
         }
+        readings.sort { $0.tile.index < $1.tile.index }
+        ShelfLog.note("Read \(readings.count) of \(plan.tiles.count) tiles in \(ShelfLog.seconds(since: started))")
         guard let engine, !readings.isEmpty else {
             throw lastError ?? AIError.failed("No part of the photo could be read.")
         }
@@ -218,6 +236,40 @@ enum ShelfReader {
         }
         let merged = ShelfTiling.merge(readings, bandsAreShelves: plan.bandsAreShelves)
         return Reading(guesses: merged, sectionLabels: uniqueLabels, engine: engine, tilesRead: readings.count)
+    }
+
+    /// Tile requests in flight at once.
+    static let maxConcurrentTiles = 3
+
+    private struct TileOutcome {
+        let tile: ShelfTile
+        let result: Result<Reading, Error>
+    }
+
+    @available(iOS 27, *)
+    @MainActor
+    private static func readTile(
+        _ tile: ShelfTile,
+        of cgImage: CGImage,
+        size: CGSize,
+        tasteHint: String?,
+        lookFor: [String],
+        isSection: Bool
+    ) async -> TileOutcome {
+        guard let cropped = cgImage.cropping(to: tile.pixelRect(in: size)) else {
+            return TileOutcome(tile: tile, result: .failure(AIError.failed("A section of the photo couldn't be cut out.")))
+        }
+        // Tiles are at most `maxTilePixels`, so this only shrinks when the tile cap made tiles larger.
+        let tileImage = ShelfImagePreparation.upright(UIImage(cgImage: cropped), maxDimension: ShelfTiling.maxTilePixels)
+        let started = ContinuousClock.now
+        do {
+            let reading = try await read(tileImage, tasteHint: tasteHint, lookFor: lookFor, isSection: isSection)
+            ShelfLog.note("Tile \(tile.index + 1): \(reading.guesses.count) books, \(reading.engine), \(ShelfLog.seconds(since: started))")
+            return TileOutcome(tile: tile, result: .success(reading))
+        } catch {
+            ShelfLog.note("Tile \(tile.index + 1) failed after \(ShelfLog.seconds(since: started)): \(error)")
+            return TileOutcome(tile: tile, result: .failure(error))
+        }
     }
 
     /// The reader's taste in a few lines, for the interest hint. Short, to leave the context for the books.

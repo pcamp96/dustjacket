@@ -169,6 +169,12 @@ final class ShelfScanManager {
         searchedIDs = []
         tilesRead = nil
         let detail = Detail.current
+        let scanStart = ContinuousClock.now
+        var step = ContinuousClock.now
+        func lap(_ name: String) {
+            ShelfLog.note("\(name): \(ShelfLog.seconds(since: step))")
+            step = ContinuousClock.now
+        }
         // The original pixels, upright. Tiles are cut from this, so nothing is shrunk before the model sees it.
         let full = ShelfImagePreparation.upright(image, maxDimension: ShelfImagePreparation.fullResolutionLimit)
         photoMegapixels = full.cgImage.map { Double($0.width * $0.height) / 1_000_000 }
@@ -177,16 +183,19 @@ final class ShelfScanManager {
             phase = .failed("This photo couldn't be read. Try another one.")
             return
         }
+        lap("Prepared \(ocrImage.width)×\(ocrImage.height) OCR image, \(detail) detail")
 
         // Taste first, so it can build while the user waits on the first scan; later scans reuse it.
         watchList.loadIfNeeded()
         phase = .learningTaste
         let taste = TasteManager.shared
         await taste.prepareProfile()
+        lap("Taste profile")
         if Task.isCancelled { return }
 
         phase = .findingText
         let boxes = await SpineTextRecognizer.recognize(ocrImage)
+        lap("OCR, \(boxes.count) text boxes")
         if Task.isCancelled { return }
 
         var guesses: [SpineGuess] = []
@@ -210,6 +219,7 @@ final class ShelfScanManager {
                 sectionLabels = reading.sectionLabels
                 engine = reading.engine
                 if detail == .maximum { tilesRead = reading.tilesRead }
+                lap("Model reading, \(reading.guesses.count) books")
             } catch {
                 Logger.sync.notice("Shelf reading fell back to OCR: \(String(describing: error), privacy: .public)")
             }
@@ -227,11 +237,14 @@ final class ShelfScanManager {
         items = ShelfPipeline.items(for: guesses)
         markWatchHits()
         await match()
+        lap("Matching and Hardcover search")
         if Task.isCancelled { return }
         phase = .scoring
         await score()
+        lap("Scoring")
         if Task.isCancelled { return }
         phase = .finished
+        ShelfLog.note("Scan finished in \(ShelfLog.seconds(since: scanStart))")
     }
 
     // MARK: - Matching
