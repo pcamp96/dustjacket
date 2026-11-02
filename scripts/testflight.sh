@@ -5,7 +5,7 @@
 # The build number is the commit count, so every upload from a new commit is unique.
 set -euo pipefail
 cd "${0:A:h}/.."
-export PATH=/opt/homebrew/bin:$PATH
+XCODEGEN=/opt/homebrew/bin/xcodegen  # by path: Homebrew first on PATH breaks the export (its rsync lacks -E)
 
 BUILD=$(git rev-list --count HEAD)
 OUT=build/testflight/$(date +%Y-%m-%d)-$(git rev-parse --short HEAD)
@@ -28,7 +28,7 @@ PLIST
 
 {
   echo "== Dustjacket build $BUILD ($(git rev-parse --short HEAD))"
-  xcodegen generate --quiet
+  "$XCODEGEN" generate --quiet
   xcodebuild -project Dustjacket.xcodeproj -scheme Dustjacket -configuration Release \
     -destination "generic/platform=iOS" -archivePath "$OUT/Dustjacket.xcarchive" \
     DEVELOPMENT_TEAM=7YRDJ7AV9J CURRENT_PROJECT_VERSION=$BUILD CODE_SIGNING_ALLOWED=NO archive \
