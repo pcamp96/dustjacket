@@ -31,8 +31,18 @@ PLIST
   xcodegen generate --quiet
   xcodebuild -project Dustjacket.xcodeproj -scheme Dustjacket -configuration Release \
     -destination "generic/platform=iOS" -archivePath "$OUT/Dustjacket.xcarchive" \
-    DEVELOPMENT_TEAM=7YRDJ7AV9J CURRENT_PROJECT_VERSION=$BUILD -allowProvisioningUpdates archive \
-    2>&1 | grep -E "errSec|error:|ARCHIVE (SUCCEEDED|FAILED)"
+    DEVELOPMENT_TEAM=7YRDJ7AV9J CURRENT_PROJECT_VERSION=$BUILD CODE_SIGNING_ALLOWED=NO archive \
+    2>&1 | grep -E "error:|ARCHIVE (SUCCEEDED|FAILED)"
+  APP="$OUT/Dustjacket.xcarchive/Products/Applications/Dustjacket.app"
+  sign() { # bundle, bundle id, entitlements file
+    local ent="$OUT/$2.entitlements"
+    cp "$3" "$ent"
+    /usr/libexec/PlistBuddy -c "Add :application-identifier string 7YRDJ7AV9J.$2" \
+      -c "Add :com.apple.developer.team-identifier string 7YRDJ7AV9J" -c "Add :get-task-allow bool false" "$ent" >/dev/null
+    codesign -f -s - --entitlements "$ent" "$1"
+  }
+  sign "$APP/PlugIns/DustjacketWidgets.appex" com.campanale.dustjacket.widgets Entitlements/DustjacketWidgets.entitlements
+  sign "$APP" com.campanale.dustjacket Entitlements/Dustjacket.entitlements
   xcodebuild -exportArchive -archivePath "$OUT/Dustjacket.xcarchive" \
     -exportOptionsPlist "$OUT/ExportOptions.plist" -exportPath "$OUT/export" -allowProvisioningUpdates \
     2>&1 | grep -E "error|Invalid|Upload (succeeded|failed)|EXPORT (SUCCEEDED|FAILED)"
