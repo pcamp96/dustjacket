@@ -1,6 +1,7 @@
 #!/bin/zsh
 # Archives Dustjacket and uploads it to App Store Connect for TestFlight.
-# Run in Terminal on the Mac (signing needs the unlocked login keychain, which SSH sessions don't get).
+# Works over SSH: the archive is built unsigned and ad-hoc signed with its entitlements (no keychain needed), and
+# the export is signed by Xcode's cloud-managed distribution certificate before the upload.
 # The build number is the commit count, so every upload from a new commit is unique.
 set -euo pipefail
 cd "${0:A:h}/.."
@@ -34,6 +35,6 @@ PLIST
     2>&1 | grep -E "errSec|error:|ARCHIVE (SUCCEEDED|FAILED)"
   xcodebuild -exportArchive -archivePath "$OUT/Dustjacket.xcarchive" \
     -exportOptionsPlist "$OUT/ExportOptions.plist" -exportPath "$OUT/export" -allowProvisioningUpdates \
-    2>&1 | grep -E "error|Upload|EXPORT (SUCCEEDED|FAILED)|Progress"
+    2>&1 | grep -E "error|Invalid|Upload (succeeded|failed)|EXPORT (SUCCEEDED|FAILED)"
   echo DONE
 } 2>&1 | tee "$LOG"
