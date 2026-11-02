@@ -1,0 +1,39 @@
+#!/bin/zsh
+# Archives Dustjacket and uploads it to App Store Connect for TestFlight.
+# Run in Terminal on the Mac (signing needs the unlocked login keychain, which SSH sessions don't get).
+# The build number is the commit count, so every upload from a new commit is unique.
+set -euo pipefail
+cd "${0:A:h}/.."
+export PATH=/opt/homebrew/bin:$PATH
+
+BUILD=$(git rev-list --count HEAD)
+OUT=build/testflight/$(date +%Y-%m-%d)-$(git rev-parse --short HEAD)
+LOG=build/testflight/last.log
+mkdir -p "$OUT"
+
+cat > "$OUT/ExportOptions.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>destination</key><string>upload</string>
+	<key>method</key><string>app-store-connect</string>
+	<key>signingStyle</key><string>automatic</string>
+	<key>teamID</key><string>7YRDJ7AV9J</string>
+	<key>uploadSymbols</key><true/>
+</dict>
+</plist>
+PLIST
+
+{
+  echo "== Dustjacket build $BUILD ($(git rev-parse --short HEAD))"
+  xcodegen generate --quiet
+  xcodebuild -project Dustjacket.xcodeproj -scheme Dustjacket -configuration Release \
+    -destination "generic/platform=iOS" -archivePath "$OUT/Dustjacket.xcarchive" \
+    DEVELOPMENT_TEAM=7YRDJ7AV9J CURRENT_PROJECT_VERSION=$BUILD -allowProvisioningUpdates archive \
+    2>&1 | grep -E "errSec|error:|ARCHIVE (SUCCEEDED|FAILED)"
+  xcodebuild -exportArchive -archivePath "$OUT/Dustjacket.xcarchive" \
+    -exportOptionsPlist "$OUT/ExportOptions.plist" -exportPath "$OUT/export" -allowProvisioningUpdates \
+    2>&1 | grep -E "error|Upload|EXPORT (SUCCEEDED|FAILED)|Progress"
+  echo DONE
+} 2>&1 | tee "$LOG"
