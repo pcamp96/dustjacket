@@ -25,7 +25,8 @@ final class MutationQueue: ObservableObject {
     /// Whether the device is online. Replaced in tests.
     var connectivityCheck: @MainActor () -> Bool = { NetworkMonitor.shared.isConnected }
 
-    private let minimumDelay: Duration = .milliseconds(300)
+    /// Spacing between writes. Replaced in tests.
+    var minimumDelay: Duration = .milliseconds(300)
     private var hardcoverService: HardcoverServiceProtocol?
     private var modelContext: ModelContext?
 
