@@ -362,6 +362,8 @@ func resetSharedState() {
     MutationQueue.shared.connectivityCheck = { true }
     // Hardcover's read lag is simulated by the scripted service, so the look-ups for its read do not wait.
     MutationQueue.shared.openReadLookupDelays = [0, 0]
+    // The scripted service has no rate limit, so writes need no spacing.
+    MutationQueue.shared.minimumDelay = .zero
     SyncManager.shared.resetState()
     DJListMigrationManager.shared.reset()
     GoalManager.shared.resetState(clearConfiguration: true)
