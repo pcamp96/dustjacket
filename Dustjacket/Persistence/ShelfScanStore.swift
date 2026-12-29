@@ -47,6 +47,13 @@ actor ShelfScanStore {
         write(record, in: folder)
     }
 
+    /// Forgets a scan with nothing in it, unless another has replaced it.
+    func remove(_ id: UUID, purpose: ShelfScanManager.Purpose, account: Int?) {
+        let folder = folder(purpose, account: account)
+        guard FileManager.default.fileExists(atPath: photoURL(id, in: folder).path) else { return }
+        try? FileManager.default.removeItem(at: folder)
+    }
+
     func record(purpose: ShelfScanManager.Purpose, account: Int?) -> ShelfScanRecord? {
         let folder = folder(purpose, account: account)
         guard let data = try? Data(contentsOf: recordURL(in: folder)),
@@ -64,7 +71,7 @@ actor ShelfScanStore {
     func purposeToReopen(account: Int?, now: Date = .now) -> ShelfScanManager.Purpose? {
         [ShelfScanManager.Purpose.discover, .addToLibrary]
             .compactMap { purpose in record(purpose: purpose, account: account).map { (purpose, $0) } }
-            .filter { $0.1.isOnScreen && now.timeIntervalSince($0.1.updatedAt) < Self.reopenLimit }
+            .filter { $0.1.reopensByItself(now: now) }
             .max { $0.1.updatedAt < $1.1.updatedAt }?.0
     }
 

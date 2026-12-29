@@ -25,6 +25,8 @@ struct ShelfScanRecord: Codable, Sendable {
     var status: Status = .working
     /// The scan was on screen when it was last saved, so it's shown again after the app was closed on it.
     var isOnScreen = true
+    /// Times the scan opened by itself since it last got further. Optional so that scans saved by build 91 open.
+    var reopens: Int?
 
     /// Read in sections; false for one image of the whole photo.
     var readsSections = true
@@ -57,6 +59,12 @@ struct ShelfScanRecord: Codable, Sendable {
     var unreadTiles: [ShelfTile] {
         let done = Set(readings.map(\.tile.index)).union(failedTiles)
         return (plan?.tiles ?? []).filter { !done.contains($0.index) }
+    }
+
+    /// Whether to open the scan again by itself. Only once without getting further: if the scan is what closes the
+    /// app, it would otherwise do so at every launch.
+    func reopensByItself(now: Date = .now) -> Bool {
+        isOnScreen && (reopens ?? 0) == 0 && now.timeIntervalSince(updatedAt) < ShelfScanStore.reopenLimit
     }
 
     /// Books matched so far, each counted once.

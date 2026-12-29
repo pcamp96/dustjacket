@@ -292,6 +292,15 @@ struct ShelfScanView: View {
                 Button("Stop and Keep These Books", systemImage: "stop.circle") { manager.stop() }
             }
         }
+        if manager.phase == .finished, manager.booksMissingEditions > 0 {
+            Section {
+                Button("Find Missing Editions", systemImage: "books.vertical") { manager.findEditions() }
+            } footer: {
+                Text(manager.booksMissingEditions == 1
+                     ? "One book needs an edition before you can add it."
+                     : "\(manager.booksMissingEditions) books need an edition before you can add them.")
+            }
+        }
         if manager.phase == .finished, manager.unreadSectionCount > 0 {
             Section {
                 Button("Keep Scanning", systemImage: "play.circle") { manager.keepScanning() }
@@ -500,6 +509,7 @@ struct ShelfScanView: View {
         return ShelfAddRow(
             item: item,
             pick: manager.editionPicks[bookId],
+            isScanWorking: manager.phase.isWorking,
             isSelected: manager.selectedBookIds.contains(bookId),
             isAdded: manager.addedBookIds.contains(bookId),
             isHighlighted: selectedItemID == item.id,
@@ -512,7 +522,7 @@ struct ShelfScanView: View {
             },
             onChangeEdition: { editionItem = item },
             onWrongBook: { rematchItem = item },
-            onRetry: { manager.retryEditions() }
+            onFindEditions: { manager.findEditions() }
         )
         .id(item.id)
         .listRowBackground(selectedItemID == item.id ? Color.accentColor.opacity(0.12) : nil)

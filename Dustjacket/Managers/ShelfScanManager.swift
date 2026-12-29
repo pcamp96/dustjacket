@@ -214,6 +214,14 @@ final class ShelfScanManager {
         }
     }
 
+    /// Adding a shelf: books whose edition hasn't been looked for, or couldn't be loaded.
+    var booksMissingEditions: Int {
+        addCandidates.filter { item in
+            guard let bookId = item.match?.bookId, !addedBookIds.contains(bookId) else { return false }
+            return editionPicks[bookId] == nil || editionPicks[bookId] == .failed
+        }.count
+    }
+
     /// Adding a shelf: matched books already among the user's copies.
     var alreadyOwnedItems: [ShelfItem] {
         let library = LibraryManager.shared
@@ -246,13 +254,24 @@ final class ShelfScanManager {
         scanTask = Task { await prepare(image) }
     }
 
-    /// Stops reading and looking up, keeps every book found so far and scores what isn't scored yet.
+    /// Stops reading and looking up, keeps every book found so far, and scores them or picks their editions.
+    /// Stopping again while editions load ends that too.
     func stop() {
         guard phase.isWorking else { return }
-        scanTask?.cancel()
         record?.status = .stopped
+        if case .pickingEditions = phase { wrapUp(pickingEditions: false) } else { wrapUp() }
         save()
-        scanTask = Task { await finish() }
+    }
+
+    /// The last steps for the books already found, without reading or looking up more.
+    private func wrapUp(pickingEditions: Bool = true) {
+        scanTask?.cancel()
+        isPaused = false
+        scanTask = Task {
+            if pickingEditions, purpose == .addToLibrary { await pickEditions() }
+            if Task.isCancelled { return }
+            await finish()
+        }
     }
 
     /// Reads the sections and looks up the spines an earlier stop left out.
@@ -267,8 +286,12 @@ final class ShelfScanManager {
 
     /// Leaves the scan. What's done stays saved, and the start screen offers it again.
     func leave() {
-        guard record != nil else { return }
         cancel()
+        guard record != nil else {
+            // The scan failed, and what was worth keeping is saved already.
+            clear()
+            return
+        }
         record?.isOnScreen = false
         save()
         savedScan = record.map(Self.summary)
@@ -318,8 +341,12 @@ final class ShelfScanManager {
     /// any other is offered on the start screen.
     func loadSavedScan() async {
         guard record == nil, savedScan == nil else { return }
-        guard let saved = await store.record(purpose: purpose, account: SessionCleanup.signedInUserId), record == nil else { return }
-        if saved.isOnScreen, Date.now.timeIntervalSince(saved.updatedAt) < ShelfScanStore.reopenLimit {
+        guard var saved = await store.record(purpose: purpose, account: SessionCleanup.signedInUserId), record == nil else { return }
+        if saved.reopensByItself() {
+            // On disk before anything else happens, so it counts even if opening the photo closes the app.
+            saved.reopens = 1
+            await store.save(saved, purpose: purpose)
+            guard record == nil else { return }
             await open(saved)
         } else {
             savedScan = Self.summary(saved)
@@ -396,6 +423,8 @@ final class ShelfScanManager {
         isInBackground = true
         updateKeepAwake()
         guard record != nil else { return }
+        // A finished scan that got this far opened fine, so it may open by itself again.
+        if record?.status != .working { record?.reopens = nil }
         save()
         guard phase.isWorking, backgroundTask == .invalid else { return }
         backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Shelf scan") { [weak self] in
@@ -410,12 +439,12 @@ final class ShelfScanManager {
         if isPaused {
             isPaused = false
             ShelfLog.note("Carrying on after the background")
-            run()
+            if record?.status == .working { run() } else { wrapUp() }
         }
         updateKeepAwake()
     }
 
-    private func pause() {
+    func pause() {
         if phase.isWorking, !isPaused {
             ShelfLog.note("Paused in the background")
             isPaused = true
@@ -441,7 +470,7 @@ final class ShelfScanManager {
         let shown = await Self.resized(full, to: ShelfImagePreparation.displayMaxDimension)
         guard !Task.isCancelled else { return }
         guard let pixels = full.cgImage, var record else {
-            phase = .failed("This photo couldn't be read. Try another one.")
+            fail("This photo couldn't be read. Try another one.")
             return
         }
         record.megapixels = Double(pixels.width * pixels.height) / 1_000_000
@@ -478,7 +507,7 @@ final class ShelfScanManager {
         if record?.boxes == nil {
             phase = .findingText
             guard let pixels = fullPhoto?.cgImage else {
-                phase = .failed("This photo couldn't be read. Try another one.")
+                fail("This photo couldn't be read. Try another one.")
                 return
             }
             let boxes = await reader.findText(pixels)
@@ -507,7 +536,7 @@ final class ShelfScanManager {
         }
         if Task.isCancelled { return }
         guard !items.isEmpty else {
-            phase = .failed("No book titles could be read. Move closer, avoid glare and try again.")
+            fail("No book titles could be read. Move closer, avoid glare and try again.")
             return
         }
         note("Looked up the books")
@@ -525,6 +554,24 @@ final class ShelfScanManager {
         save()
     }
 
+    /// Ends a scan that found nothing. It's forgotten, or it would run again at every launch, unless sections are
+    /// still unread: then the start screen offers it.
+    private func fail(_ message: String) {
+        if var record {
+            if reader.canReadImages(), record.plan != nil, !record.unreadTiles.isEmpty {
+                record.isOnScreen = false
+                self.record = record
+                save()
+                savedScan = Self.summary(record)
+            } else {
+                Task { [store, purpose, record] in await store.remove(record.id, purpose: purpose, account: record.accountId) }
+            }
+        }
+        record = nil
+        phase = .failed(message)
+        endBackgroundTask()
+    }
+
     /// Scores what isn't scored yet and shows the results.
     private func finish() async {
         if purpose == .discover {
@@ -535,6 +582,7 @@ final class ShelfScanManager {
         usedOCRFallback = record?.readings.isEmpty != false
         noteReadingProgress()
         if record?.status == .working { record?.status = .finished }
+        editionPicks = editionPicks.filter { $0.value != .loading }
         phase = .finished
         endBackgroundTask()
         save()
@@ -617,6 +665,7 @@ final class ShelfScanManager {
                 if Task.isCancelled { return }
                 switch outcome.result {
                 case .success(let reading):
+                    record?.reopens = nil
                     record?.readings.append(.init(tile: outcome.tile, guesses: reading.guesses, isPartial: reading.engine != .cloud))
                     for label in reading.sectionLabels where !sectionLabels.contains(where: { $0.caseInsensitiveCompare(label) == .orderedSame }) {
                         sectionLabels.append(label)
@@ -741,6 +790,9 @@ final class ShelfScanManager {
             do {
                 let results = try await dataSource.searchBooks(query: guess.searchQuery, page: 1, perPage: 5)
                 record?.searchesUsed += 1
+                // While sections are unread, one of them may be what closes the app, and a lookup finishes long
+                // before a section does. So lookups count as getting further only once the reading is over.
+                if isReadingDone { record?.reopens = nil }
                 lookups.store(results, for: guess.searchQuery)
                 searchedIDs.insert(guess.id)
                 note(results, for: guess)
@@ -841,6 +893,8 @@ final class ShelfScanManager {
             guard let bookId = item.match?.bookId else { continue }
             do {
                 let editions = try await loadEditions(bookId)
+                // Stopped or left meanwhile: the results are on screen, so don't touch them.
+                if Task.isCancelled { return }
                 if let choice = ShelfEditionChooser.choose(from: editions, for: item.guess) {
                     editionPicks[bookId] = .chosen(choice)
                     if item.guess.confidence != .low { selectedBookIds.insert(bookId) }
@@ -848,6 +902,7 @@ final class ShelfScanManager {
                     editionPicks[bookId] = .noEditions
                 }
             } catch {
+                if Task.isCancelled { return }
                 editionPicks[bookId] = .failed
                 Logger.sync.notice("Shelf add could not load editions: \(String(describing: error), privacy: .public)")
             }
@@ -880,18 +935,13 @@ final class ShelfScanManager {
         )
         // Chosen by hand, so it is wanted: ticked once its edition is in.
         items[index].guess.confidence = .high
-        retryEditions()
+        findEditions()
     }
 
     /// Picks editions for books that have none yet, or whose editions failed to load.
-    func retryEditions() {
+    func findEditions() {
         guard purpose == .addToLibrary, !phase.isWorking else { return }
-        scanTask = Task {
-            await pickEditions()
-            if Task.isCancelled { return }
-            phase = .finished
-            save()
-        }
+        wrapUp()
     }
 
     /// Adds every ticked book to the user's copies in its picked edition, through the sync queue (so it works
