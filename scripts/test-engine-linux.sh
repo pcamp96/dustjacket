@@ -19,6 +19,7 @@ app_files=(
   Dustjacket/Intelligence/VectorMath.swift
   Dustjacket/Intelligence/ShelfMatching.swift
   Dustjacket/Intelligence/ShelfResults.swift
+  Dustjacket/Intelligence/ShelfText.swift
   Dustjacket/Intelligence/ShelfTiling.swift
   Dustjacket/Intelligence/AIFallbacks.swift
   Dustjacket/Models/BookFormat.swift

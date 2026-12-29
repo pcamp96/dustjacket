@@ -114,6 +114,11 @@ struct ContentView: View {
         }
         .task {
             AppEnvironment.shared.configureManagers()
+            // A scan was on screen when the app closed: show it again, and it carries on from where it was.
+            if !router.shelfScanRequested,
+               let purpose = await ShelfScanStore.shared.purposeToReopen(account: SessionCleanup.signedInUserId) {
+                router.requestShelfScan(purpose: purpose)
+            }
             await libraryManager.fetchLibrary()
         }
         // Keyed by the account id, so the prompt waits until the user is known. Runs again if the account changes.

@@ -1,7 +1,7 @@
 import Foundation
 
 /// One book found on a shelf photo.
-struct ShelfItem: Identifiable, Sendable {
+struct ShelfItem: Identifiable, Codable, Sendable {
     var guess: SpineGuess
     var match: ShelfMatch?
     var verdict: TasteVerdict?
@@ -11,7 +11,7 @@ struct ShelfItem: Identifiable, Sendable {
 
     var id: UUID { guess.id }
 
-    struct ShelfMatch: Hashable, Sendable {
+    struct ShelfMatch: Codable, Hashable, Sendable {
         let bookId: Int
         let title: String
         let authors: [String]
@@ -22,7 +22,7 @@ struct ShelfItem: Identifiable, Sendable {
     }
 
     /// Why this book matters to the user right now.
-    enum LookingFor: Hashable, Sendable {
+    enum LookingFor: Codable, Hashable, Sendable {
         case wishlist(EditionLikelihood)
         case wantToRead
         case nextInSeries(String)
@@ -56,11 +56,36 @@ struct ShelfItem: Identifiable, Sendable {
 
 /// The pure steps of a shelf scan, kept apart from `ShelfScanManager` so they are unit-tested.
 enum ShelfPipeline {
+    /// Whether a lookup is likely to find this spine. Skips shelf labels and scraps of text.
+    static func isWorthSearching(_ guess: SpineGuess, sectionLabels: [String]) -> Bool {
+        let title = TitleMatching.normalized(guess.title)
+        guard !title.isEmpty, !sectionLabels.contains(where: { TitleMatching.normalized($0) == title }) else { return false }
+        guard let spineText = guess.spineText else { return true }
+        let words = TitleMatching.words(spineText).filter { $0.count >= 3 }
+        return words.count >= 2 && words.joined().count >= 8
+    }
+
+    /// One row per book: extra copies, and a book read twice, are listed once at the best reading.
+    static func oncePerBook(_ items: [ShelfItem]) -> [ShelfItem] {
+        var best: [Int: ShelfItem] = [:]
+        for item in items {
+            guard let id = item.match?.bookId else { continue }
+            if let other = best[id], (other.guess.confidence, other.match?.score ?? 0) >= (item.guess.confidence, item.match?.score ?? 0) { continue }
+            best[id] = item
+        }
+        return items.filter { item in item.match.map { best[$0.bookId]?.id == item.id } ?? true }
+    }
+
     static let searchAcceptScore = 0.78
     static let lowConfidenceAcceptScore = 0.88
+    /// For spines read by text recognition only, whose score already allows for misread letters.
+    static let spineTextAcceptScore = 0.84
 
-    static func items(for guesses: [SpineGuess]) -> [ShelfItem] {
-        let rowCount = guesses.map(\.shelfRow).max() ?? 1
+    /// - Parameter shelfCount: shelves in the photo, when known. Otherwise the lowest shelf with a book is the last.
+    /// - Parameter unfinishedRows: shelves still being read. Their books can't be counted from an end yet, so the
+    ///   text says which side of the photo they're on.
+    static func items(for guesses: [SpineGuess], shelfCount: Int? = nil, unfinishedRows: Set<Int> = []) -> [ShelfItem] {
+        let rowCount = max(shelfCount ?? 1, guesses.map(\.shelfRow).max() ?? 1)
         var countPerRow: [Int: Int] = [:]
         for guess in guesses {
             countPerRow[guess.shelfRow] = max(countPerRow[guess.shelfRow] ?? 0, guess.position)
@@ -68,7 +93,9 @@ enum ShelfPipeline {
         return guesses.map { guess in
             ShelfItem(
                 guess: guess,
-                positionText: ShelfPositionText.describe(
+                positionText: unfinishedRows.contains(guess.shelfRow) || guess.spineText != nil
+                    ? ShelfPositionText.describe(row: guess.shelfRow, rowCount: rowCount, place: guess.box ?? guess.region)
+                    : ShelfPositionText.describe(
                     row: guess.shelfRow,
                     rowCount: rowCount,
                     position: guess.position,
@@ -86,8 +113,11 @@ enum ShelfPipeline {
         return items.map(\.guess).sorted { lhs, rhs in
             let lhsHit = hits.contains(lhs.id), rhsHit = hits.contains(rhs.id)
             if lhsHit != rhsHit { return lhsHit }
+            // Spines a model has read are surer than text recognition alone.
+            if (lhs.spineText == nil) != (rhs.spineText == nil) { return lhs.spineText == nil }
             if lhs.interest.rank != rhs.interest.rank { return lhs.interest.rank < rhs.interest.rank }
             if lhs.confidence != rhs.confidence { return lhs.confidence > rhs.confidence }
+            if let left = lhs.legibility, let right = rhs.legibility, left != right { return left > right }
             if lhs.shelfRow != rhs.shelfRow { return lhs.shelfRow < rhs.shelfRow }
             return lhs.position < rhs.position
         }
@@ -105,7 +135,8 @@ enum ShelfPipeline {
 
     /// The search hit that is confidently this spine, or nil.
     static func bestSearchMatch(for guess: SpineGuess, in results: [HardcoverSearchResult]) -> ShelfItem.ShelfMatch? {
-        let threshold = guess.confidence == .low ? lowConfidenceAcceptScore : searchAcceptScore
+        let threshold = guess.spineText != nil ? spineTextAcceptScore
+            : guess.confidence == .low ? lowConfidenceAcceptScore : searchAcceptScore
         var best: (result: HardcoverSearchResult, score: Double)?
         for result in results {
             guard let title = result.title, result.id != nil else { continue }

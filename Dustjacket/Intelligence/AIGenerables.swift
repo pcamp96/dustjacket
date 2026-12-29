@@ -112,6 +112,57 @@ struct ShelfReadingOutput {
     var books: [SpineOutput]
 }
 
+/// One book in a section of a photo that shows a single shelf. The reply's length sets how long a section takes,
+/// so this leaves out what the app knows already: the shelf, and the place, which is the order of the list.
+@Generable
+struct SectionSpineOutput {
+    @Guide(description: "The book's title exactly as printed, without the author, series name or publisher.")
+    var title: String
+
+    @Guide(description: "The author's name as printed, or an empty string when it is not visible.")
+    var author: String
+
+    @Guide(description: "The publisher or imprint name or logo text as printed, or an empty string when it is not visible.")
+    var publisher: String
+
+    @Guide(description: "Physical format judged from the spine's height and thickness compared with the books around it.")
+    var format: SpineFormatOutput
+
+    @Guide(description: "high when the title is fully legible; low when it is partly guessed.")
+    var confidence: SpineConfidenceOutput
+
+    @Guide(description: "How likely the reader described in READER TASTE would want this book, judged from its title and kind. medium when unsure.")
+    var interest: SpineInterestOutput
+
+    @Guide(description: "A series name, brand or line printed on the spine or cover, such as 'Star Trek: The Next Generation' or 'American Girl'. Empty when none is printed.")
+    var seriesOrBrand: String
+
+    @Guide(description: "The exact name from LOOK FOR that this book belongs to, judged from its logo, design, title or characters. Empty when it belongs to none or no LOOK FOR list is given.")
+    var lookFor: String
+}
+
+@Generable
+struct SectionReadingOutput {
+    @Guide(description: "Section signs or shelf labels visible in the photo, such as 'Self Help' or 'Money / Business'. Empty when none.", .maximumCount(6))
+    var sectionLabels: [String]
+
+    @Guide(description: "Every book whose title can be read, in order from left to right. Skip books whose title cannot be read at all.", .maximumCount(120))
+    var books: [SectionSpineOutput]
+}
+
+extension ShelfReadingOutput {
+    /// A single-shelf reading in the full shape: every book on shelf 1, in list order.
+    init(section: SectionReadingOutput) {
+        self.init(sectionLabels: section.sectionLabels, books: section.books.enumerated().map { index, book in
+            SpineOutput(
+                title: book.title, author: book.author, publisher: book.publisher, facing: .spine, format: book.format,
+                shelfRow: 1, position: index + 1, confidence: book.confidence, interest: book.interest,
+                seriesOrBrand: book.seriesOrBrand, lookFor: book.lookFor
+            )
+        })
+    }
+}
+
 extension SpineGuess {
     init(output: SpineOutput) {
         func clean(_ text: String) -> String? {

@@ -4,7 +4,7 @@ import Foundation
 /// publisher's name or logo, and whether it looks like a hardcover or a paperback. Used when adding a whole
 /// shelf to the user's copies. Pure, so it is unit-tested.
 enum ShelfEditionChooser {
-    enum Confidence: String, Sendable {
+    enum Confidence: String, Codable, Sendable {
         /// The publisher on the spine matches this edition.
         case matchesSpine
         /// Nothing on the spine singles out an edition: the most popular one in a fitting format and language.
@@ -21,7 +21,7 @@ enum ShelfEditionChooser {
         }
     }
 
-    struct Choice: Equatable, Sendable {
+    struct Choice: Codable, Equatable, Sendable {
         let edition: Edition
         let confidence: Confidence
     }

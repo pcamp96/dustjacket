@@ -248,3 +248,18 @@ The shelf scan has a second purpose, `ShelfScanManager.Purpose.addToLibrary`, op
 - Books whose spine read with medium or high confidence are ticked as their edition arrives. The user can change the edition (the existing edition picker), fix a wrong match ("Wrong Book?" searches Hardcover), or look up unidentified spines.
 - "Add N Books to Your Copies" marks each ticked edition owned through `LibraryManager.setEditionOwned`, so it goes through the sync queue and works offline, like the barcode scanner's batch mode.
 - Cost: one Hardcover request per spine searched plus one per book for its editions, under the shared rate limiter (about one a second), so a 60-book shelf takes about two minutes after the reading.
+
+## Scans that are never lost, and show books as they go (2026-12-29)
+
+A scan on a real shelf ran until the phone locked, and started over with nothing kept. Nothing was on disk: closing the app mid-scan lost everything, and leaving the screen (even to open a found book) cancelled it.
+
+- **Saved as it goes.** `ShelfScanStore` keeps the last scan of each kind, with its photo, in Application Support per account. It is saved after the text is found, after each section and after each lookup. Not backed up; removed at sign-out. `ShelfScanRecord` is what's saved.
+- **Carries on.** A scan that was on screen when the app closed opens again at launch (within 12 hours) and reads only the sections it hasn't. One the user closed is offered on the start screen. In the background the scan uses the time the system gives (about 30 seconds), then waits. A request that fails in the background doesn't count against its section.
+- **Screen.** Kept awake only while a scan is working in the foreground.
+- **Text first.** `SpineTextRecognizer` reads the photo at 4096 px in overlapping 1024 px squares, turned both ways, instead of whole. `SpineText` groups the lines into spines by their direction, so leaning books stay apart. Wishlist, Want to Read and watch-list finds show from this, before any model answers. The shelves (`shelfBands`) come from it too; read whole, one test photo looked like a single shelf.
+- **Books as they're read.** `ShelfAssembler` merges each section as it comes back and keeps ids, matches and rows for spines already shown. "Stop and Keep These Books" ends early; "Keep Scanning" reads the rest.
+- **Lookups during the reading.** Hardcover searches run while sections are read, clearest and likeliest first (up to 90 then, 45 once reading is over), instead of afterwards. `ShelfLookupCache` keeps answers for 30 days.
+- **Less to send and to wait for.** Sections cover only the part of a shelf with books, and a section of one shelf asks the model for fewer fields per book (`SectionSpineOutput`).
+- **Each book once.** A spine read in two sections, or across two shelf bands (a neighboring bookcase's shelves sit at other heights), is kept once by its place on the photo. Lists show a book once however many copies are on the shelf.
+
+Measured on two of eight real 3 MP shelf photos, against titles listed by hand, with a stand-in for Hardcover: with text recognition only, books found went from 2 to 28 of 125 and from 1 to 22 of 139. Private Cloud Compute could not be measured in the simulator.
