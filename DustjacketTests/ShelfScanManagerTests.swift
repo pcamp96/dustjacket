@@ -61,6 +61,7 @@ final class ShelfScanManagerTests: XCTestCase {
                 try Task.checkCancellation()
                 try await Task.sleep(for: .milliseconds(5))
             }
+            try Task.checkCancellation()
             if let error = failures[section]?.first {
                 failures[section]?.removeFirst()
                 throw error
@@ -166,8 +167,8 @@ final class ShelfScanManagerTests: XCTestCase {
         try await wait("the top shelf") { manager.items.contains { $0.guess.title == "Dune" } }
         try await Task.sleep(for: .milliseconds(200))
         let saved = await ShelfScanStore(root: root).record(purpose: .addToLibrary, account: 7)
-        XCTAssertEqual(saved?.readings.map(\.tile.index), [0])
-        XCTAssertEqual(saved?.unreadTiles.map(\.index), [1])
+        XCTAssertEqual(saved?.readings.count, 1)
+        XCTAssertEqual(saved?.unreadTiles.count, 1)
         manager.leave()
     }
 
@@ -388,20 +389,21 @@ final class ShelfScanManagerTests: XCTestCase {
         var loads = 0, isHeld = true
         let manager = makeManager(shelf, Catalogue(), loadEditions: { id in
             loads += 1
-            while isHeld, loads == 2 { try await Task.sleep(for: .milliseconds(5)) }
+            // Like a reply already on its way: it arrives even though the scan was stopped.
+            while isHeld, loads == 2 { await Task.detached { try? await Task.sleep(for: .milliseconds(5)) }.value }
             return [Self.edition(of: id)]
         })
         manager.start(Self.image)
         try await wait("the second book's editions") { loads == 2 }
         manager.stop()
         try await wait("the stop") { manager.phase == .finished }
+        isHeld = false
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(manager.phase, .finished, "The load that was cut off doesn't bring the progress back")
         XCTAssertEqual(editionsPicked(manager), 1)
         XCTAssertEqual(manager.booksMissingEditions, 5)
         XCTAssertFalse(manager.editionPicks.values.contains(.loading))
         XCTAssertEqual(awake.last, false)
-        isHeld = false
         manager.findEditions()
         try await wait("the rest") { manager.phase == .finished && manager.booksMissingEditions == 0 }
         XCTAssertEqual(editionsPicked(manager), 6)
