@@ -4,7 +4,7 @@ import CoreGraphics
 import Foundation
 
 /// One piece of a shelf photo sent to the model on its own, at full resolution.
-struct ShelfTile: Equatable, Sendable {
+struct ShelfTile: Codable, Equatable, Sendable {
     /// 0-based, in reading order (top band first, left to right).
     let index: Int
     /// The horizontal band (a shelf, when bands come from the photo) this tile belongs to, 0-based.
@@ -25,7 +25,7 @@ struct ShelfTile: Equatable, Sendable {
 }
 
 /// A tile layout for a shelf photo.
-struct ShelfTilePlan: Equatable, Sendable {
+struct ShelfTilePlan: Codable, Equatable, Sendable {
     var tiles: [ShelfTile]
     /// True when each band is one shelf (found from the photo), so a band's books share one shelf row.
     var bandsAreShelves: Bool
@@ -43,6 +43,9 @@ enum ShelfTiling {
     static let overlapPixels: CGFloat = 260
     /// Extra height above and below a shelf band, as a fraction of the photo.
     static let bandMargin: CGFloat = 0.02
+    /// Space kept around the text on a shelf when the empty parts of the photo are left out: book tops and
+    /// bottoms run past their text, and the first and last spines may show none.
+    static let contentMargin = CGSize(width: 0.03, height: 0.05)
     /// Upper bound on tiles per scan (each is one model request against the daily limit).
     static let defaultMaxTiles = 24
 
@@ -81,13 +84,29 @@ enum ShelfTiling {
         return bands.isEmpty ? nil : bands
     }
 
+    /// The part of each band that holds books, from the spine text found there. A band with no text is whole.
+    static func content(of bands: [ClosedRange<CGFloat>], boxes: [RecognizedTextBox]) -> [CGRect] {
+        let spines = boxes.map(\.box).filter { $0.height > $0.width * 1.5 }
+        return bands.map { band in
+            let whole = CGRect(x: 0, y: band.lowerBound, width: 1, height: band.upperBound - band.lowerBound)
+            let onShelf = spines.filter { band.contains($0.midY) }
+            guard let first = onShelf.first else { return whole }
+            let text = onShelf.dropFirst().reduce(first) { $0.union($1) }
+            let padded = text.insetBy(dx: -contentMargin.width, dy: -contentMargin.height)
+            return padded.intersection(CGRect(x: 0, y: whole.minY - bandMargin, width: 1, height: whole.height + 2 * bandMargin))
+                .intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+        }
+    }
+
     // MARK: - Layout
 
     /// Tiles for a photo of `pixelSize`. With shelf bands, each shelf is cut left to right; without, the photo
     /// is a plain grid. When the layout needs more than `maxTiles`, tiles grow (and are shrunk when sent).
+    /// - Parameter content: the part of each band that holds books, so empty shelf, wall and floor aren't sent.
     static func plan(
         pixelSize: CGSize,
         bands: [ClosedRange<CGFloat>]?,
+        content: [CGRect]? = nil,
         maxTilePixels: CGFloat = maxTilePixels,
         overlapPixels: CGFloat = overlapPixels,
         maxTiles: Int = defaultMaxTiles
@@ -95,7 +114,7 @@ enum ShelfTiling {
         guard pixelSize.width > 0, pixelSize.height > 0 else { return ShelfTilePlan(tiles: [], bandsAreShelves: false) }
         var tileEdge = maxTilePixels
         while true {
-            let plan = layout(pixelSize: pixelSize, bands: bands, tileEdge: tileEdge, overlapPixels: overlapPixels)
+            let plan = layout(pixelSize: pixelSize, bands: bands, content: content, tileEdge: tileEdge, overlapPixels: overlapPixels)
             if plan.tiles.count <= max(1, maxTiles) { return plan }
             tileEdge *= 1.25
         }
@@ -104,6 +123,7 @@ enum ShelfTiling {
     private static func layout(
         pixelSize: CGSize,
         bands: [ClosedRange<CGFloat>]?,
+        content: [CGRect]?,
         tileEdge: CGFloat,
         overlapPixels: CGFloat
     ) -> ShelfTilePlan {
@@ -112,7 +132,10 @@ enum ShelfTiling {
 
         // Bands in normalized y. Without shelves, a grid of equal bands with a little overlap.
         var rowBands: [ClosedRange<CGFloat>]
-        if let bands {
+        let areas = content.flatMap { $0.count == bands?.count ? $0 : nil }
+        if let areas {
+            rowBands = areas.map { $0.minY...$0.maxY }
+        } else if let bands {
             rowBands = bands.map { band in
                 max(0, band.lowerBound - bandMargin)...min(1, band.upperBound + bandMargin)
             }
@@ -129,8 +152,12 @@ enum ShelfTiling {
         }
 
         var tiles: [ShelfTile] = []
-        let columns = spans(length: width, tile: tileEdge, overlap: overlapPixels)
+        // Splitting a tall band breaks the link between bands and areas; those tiles span the whole width.
+        let areaPerBand = areas.flatMap { $0.count == rowBands.count ? $0 : nil }
         for (bandIndex, band) in rowBands.enumerated() {
+            let left = (areaPerBand?[bandIndex].minX ?? 0) * width
+            let columns = spans(length: (areaPerBand?[bandIndex].width ?? 1) * width, tile: tileEdge, overlap: overlapPixels)
+                .map { ($0.lowerBound + left)...($0.upperBound + left) }
             for (columnIndex, column) in columns.enumerated() {
                 tiles.append(ShelfTile(
                     index: tiles.count,
@@ -163,18 +190,23 @@ enum ShelfTiling {
     // MARK: - Merge
 
     /// One tile's reading.
-    struct TileReading: Sendable {
+    struct TileReading: Codable, Sendable {
         let tile: ShelfTile
-        let guesses: [SpineGuess]
+        var guesses: [SpineGuess]
+        /// Read by the smaller on-device model, which misses most spines on a full shelf.
+        var isPartial = false
     }
 
     /// Joins tile readings into one shelf reading: shelf rows from the bands, positions counted left to right
-    /// across columns, and books read twice where neighbouring tiles overlap kept once.
+    /// across columns, and books read twice where tiles overlap kept once. Works on any subset of the tiles, so
+    /// books can be shown while the rest are still being read.
     static func merge(_ readings: [TileReading], bandsAreShelves: Bool) -> [SpineGuess] {
         let byBand = Dictionary(grouping: readings, by: \.tile.band)
         var result: [SpineGuess] = []
         var rowBase = 0
         for band in byBand.keys.sorted() {
+            // A shelf keeps its number while the ones above it are unread.
+            if bandsAreShelves { rowBase = band }
             let columns = byBand[band, default: []].sorted { $0.tile.column < $1.tile.column }
             // Within a band, local shelf rows (when a band isn't one shelf) are kept apart.
             var rowsInBand: [Int: [SpineGuess]] = [:]
@@ -188,6 +220,9 @@ enum ShelfTiling {
                     let thisRow = thisColumn[localRow] ?? []
                     // A duplicate sits at the end of the previous tile and the start of this one.
                     if isOverlapDuplicate(guess, earlier: earlier, headIndex: thisRow.count) { continue }
+                    // The bands above and below share a margin, and a neighboring bookcase's shelves sit at other
+                    // heights, so one spine can be read in two bands.
+                    if result.contains(where: { isSamePlace($0, guess) && isSameTitle($0, guess) }) { continue }
                     guess.region = reading.tile.rect
                     thisColumn[localRow, default: []].append(guess)
                 }
@@ -213,9 +248,24 @@ enum ShelfTiling {
     private static func isOverlapDuplicate(_ guess: SpineGuess, earlier: [SpineGuess], headIndex: Int) -> Bool {
         guard !earlier.isEmpty, headIndex < overlapWindow else { return false }
         return earlier.suffix(overlapWindow).contains { other in
-            TitleMatching.titleSimilarity(other.title, guess.title) >= 0.9
-                && (other.author == nil || guess.author == nil || TitleMatching.authorMatches(other.author, [guess.author!]) != false)
+            // Two copies found in two places are two books, however close.
+            if other.box != nil, guess.box != nil, !isSamePlace(other, guess) { return false }
+            return isSameTitle(other, guess)
         }
+    }
+
+    private static func isSameTitle(_ lhs: SpineGuess, _ rhs: SpineGuess) -> Bool {
+        TitleMatching.titleSimilarity(lhs.title, rhs.title) >= 0.9
+            && (lhs.author == nil || rhs.author == nil || TitleMatching.authorMatches(lhs.author, [rhs.author!]) != false)
+    }
+
+    /// Both were found on the photo, in boxes that mostly cover each other.
+    static func isSamePlace(_ lhs: SpineGuess, _ rhs: SpineGuess) -> Bool {
+        guard let left = lhs.box, let right = rhs.box else { return false }
+        let shared = left.intersection(right)
+        guard !shared.isNull else { return false }
+        let smaller = min(left.width * left.height, right.width * right.height)
+        return smaller > 0 && (shared.width * shared.height) / smaller > 0.5
     }
 
     /// How many spines at a tile's edge can also appear in its neighbour. The overlap is a few spines wide.

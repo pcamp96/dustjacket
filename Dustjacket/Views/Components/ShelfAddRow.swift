@@ -5,13 +5,15 @@ import SwiftUI
 struct ShelfAddRow: View {
     let item: ShelfItem
     let pick: ShelfScanManager.EditionPick?
+    /// Editions are still on their way. Otherwise a book without one waits for the user to ask.
+    let isScanWorking: Bool
     let isSelected: Bool
     let isAdded: Bool
     var isHighlighted = false
     var onToggle: () -> Void
     var onChangeEdition: () -> Void
     var onWrongBook: () -> Void
-    var onRetry: () -> Void
+    var onFindEditions: () -> Void
 
     var body: some View {
         HStack(spacing: 12) {
@@ -50,8 +52,8 @@ struct ShelfAddRow: View {
                     Button("Change Edition", systemImage: "books.vertical", action: onChangeEdition)
                         .disabled(item.match == nil)
                     Button("Wrong Book?", systemImage: "magnifyingglass", action: onWrongBook)
-                    if pick == .failed {
-                        Button("Load Editions Again", systemImage: "arrow.clockwise", action: onRetry)
+                    if !isScanWorking, pick == .failed || pick == nil {
+                        Button("Find Missing Editions", systemImage: "arrow.clockwise", action: onFindEditions)
                     }
                 } label: {
                     Image(systemName: "ellipsis.circle")
@@ -103,6 +105,10 @@ struct ShelfAddRow: View {
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(isAdded ? .green : color(for: choice.confidence))
             }
+        case nil where !isScanWorking:
+            Text("No edition picked yet")
+                .font(.caption)
+                .foregroundStyle(.secondary)
         case .loading, nil:
             HStack(spacing: 6) {
                 ProgressView().controlSize(.mini)

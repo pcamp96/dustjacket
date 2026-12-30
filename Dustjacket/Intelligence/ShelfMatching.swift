@@ -31,6 +31,11 @@ struct SpineGuess: Codable, Equatable, Sendable, Identifiable {
     var region: CGRect?
     /// Where the text was found, normalized to the photo with a top-left origin. Nil until located.
     var box: CGRect?
+    /// Everything text recognition read on this spine, one line of print per line, when no model has read it.
+    /// Title and author aren't told apart, so matching looks at every line.
+    var spineText: String?
+    /// How clearly `spineText` reads: its letters, weighted by how sure text recognition was of each line.
+    var legibility: Double?
 
     enum Facing: String, Codable, Sendable { case spine, cover }
     enum FormatHint: String, Codable, Sendable { case hardcover, paperback, massMarket, unknown }
@@ -59,7 +64,8 @@ struct SpineGuess: Codable, Equatable, Sendable, Identifiable {
 
     /// The text to send to Hardcover search.
     var searchQuery: String {
-        [title, author].compactMap { $0?.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: " ")
+        if let spineText { return spineText.replacingOccurrences(of: "\n", with: " ") }
+        return [title, author].compactMap { $0?.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: " ")
     }
 }
 
@@ -131,6 +137,9 @@ enum TitleMatching {
 
     /// Combined confidence that a guess is this book, 0–1.
     static func matchScore(guess: SpineGuess, title: String, authors: [String]) -> Double {
+        if let spineText = guess.spineText {
+            return spineTextScore(spineText, title: title, authors: authors)
+        }
         var titleScore = titleSimilarity(guess.title, title)
         // Some catalogue titles lead with the name the spine prints as the author ("Sam Walton: Made in America").
         if let author = guess.author {
@@ -141,6 +150,40 @@ enum TitleMatching {
         case false?: return titleScore - 0.2
         case nil: return titleScore
         }
+    }
+
+    /// The share of the title's letters found on the spine, word by word, allowing for misread letters
+    /// ("HANDROOH 15 TRE GALAR REGION" has all of "Handbook to the Galar Region").
+    static func coverage(of title: String, in spineText: String) -> Double {
+        let spineWords = words(spineText)
+        // Small words are misread most and say least, unless the title is mostly small words.
+        let long = words(title).filter { $0.count > 3 }
+        let titleWords = long.joined().count >= 8 ? long : words(title)
+        let total = titleWords.reduce(0) { $0 + $1.count }
+        guard total > 0 else { return 0 }
+        let found = titleWords.reduce(0) { sum, word in
+            let allowed = word.count <= 3 ? 0 : word.count <= 6 ? 1 : word.count <= 9 ? 2 : 3
+            let isThere = spineWords.contains { abs($0.count - word.count) <= allowed && levenshtein($0, word) <= allowed }
+            return isThere ? sum + word.count : sum
+        }
+        return Double(found) / Double(total)
+    }
+
+    /// `matchScore` for a spine read by text recognition only. A title whose author isn't on the spine needs at
+    /// least two words of its own there, since stray text matches short titles easily.
+    static func spineTextScore(_ spineText: String, title: String, authors: [String]) -> Double {
+        let readings = spineText.components(separatedBy: "\n") + [spineText]
+        var titleScore = readings.map { titleSimilarity($0, title) }.max() ?? 0
+        let main = mainTitle(title), mainWords = words(main)
+        let isLong = mainWords.count >= 2 && mainWords.joined().count >= 8
+        if isLong { titleScore = max(titleScore, coverage(of: title, in: spineText) * 0.95) }
+        // "Middle School" or "Diary of a Wimpy Kid" alone names a series, not which book in it.
+        let subtitle = words(title).dropFirst(mainWords.count).joined(separator: " ")
+        if words(title).count >= mainWords.count + 2, coverage(of: subtitle, in: spineText) < 0.5 {
+            titleScore = min(titleScore, 0.7)
+        }
+        if authorMatches(spineText, authors) == true { return min(1, titleScore + 0.15) }
+        return isLong ? titleScore : min(titleScore, 0.6)
     }
 
     static func levenshtein(_ lhs: String, _ rhs: String) -> Int {
@@ -200,6 +243,16 @@ enum LocalShelfMatcher {
             }
         }
         return best.map { (target: $0.0, score: $0.1) }
+    }
+
+    /// Matches many spines at once, away from the main thread: a big library against a full shelf takes a while.
+    static func matches(for guesses: [SpineGuess], in targets: [ShelfTarget]) async -> [UUID: (target: ShelfTarget, score: Double)] {
+        var result: [UUID: (target: ShelfTarget, score: Double)] = [:]
+        for guess in guesses {
+            if Task.isCancelled { break }
+            if let match = match(guess, in: targets) { result[guess.id] = match }
+        }
+        return result
     }
 }
 
@@ -263,6 +316,13 @@ enum ShelfPositionText {
         "\(shelf(row: row, rowCount: rowCount)), \(place(position: position, count: countInRow))"
     }
 
+    /// "Top shelf, left side": for a shelf that's still being read.
+    static func describe(row: Int, rowCount: Int, place: CGRect?) -> String {
+        guard let place else { return shelf(row: row, rowCount: rowCount) }
+        let side = place.midX < 0.36 ? "left side" : place.midX > 0.64 ? "right side" : "middle"
+        return "\(shelf(row: row, rowCount: rowCount)), \(side)"
+    }
+
     static func shelf(row: Int, rowCount: Int) -> String {
         if rowCount <= 1 { return "On the shelf" }
         if row <= 1 { return "Top shelf" }
@@ -300,9 +360,13 @@ enum ShelfPositionText {
 // MARK: - Locating spines in OCR output
 
 /// A line of text found by Vision, with its box normalized to the original photo (top-left origin).
-struct RecognizedTextBox: Equatable, Sendable {
+struct RecognizedTextBox: Codable, Equatable, Sendable {
     let text: String
     let box: CGRect
+    /// Where the line runs. A leaning spine's box also covers its neighbours; the line doesn't.
+    var line: TextLine?
+    /// Vision's confidence, 0–1.
+    var confidence: Double = 1
 }
 
 enum SpineLocator {
@@ -339,6 +403,11 @@ enum SpineLocator {
             result[index].box = rect
         }
         return result
+    }
+
+    /// `locate`, away from the main thread.
+    static func placed(_ guesses: [SpineGuess], in boxes: [RecognizedTextBox]) async -> [SpineGuess] {
+        locate(guesses, in: boxes)
     }
 
     /// Two boxes on one vertical spine overlap horizontally; on one cover-out book they overlap vertically.

@@ -17,6 +17,7 @@ struct ShelfScanView: View {
     @State private var rematchItem: ShelfItem?
     @AppStorage(ShelfScanManager.Detail.storageKey) private var detail: ShelfScanManager.Detail = .maximum
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
 
     private let status = IntelligenceStatus.shared
     private let watchList = WatchListStore.shared
@@ -92,14 +93,14 @@ struct ShelfScanView: View {
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
                 Button("Close") {
-                    manager.cancel()
+                    manager.leave()
                     dismiss()
                 }
             }
             if manager.photo != nil && !manager.phase.isWorking {
                 ToolbarItem(placement: .primaryAction) {
                     Button("New Photo", systemImage: "camera") {
-                        manager.reset()
+                        manager.leave()
                         selectedItemID = nil
                     }
                 }
@@ -126,14 +127,46 @@ struct ShelfScanView: View {
         .task {
             status.refresh()
             watchList.loadIfNeeded()
+            await manager.loadSavedScan()
         }
-        .onDisappear { manager.cancel() }
+        .onChange(of: scenePhase) { _, scene in
+            switch scene {
+            case .background: manager.appDidEnterBackground()
+            case .active: manager.appDidBecomeActive()
+            default: break
+            }
+        }
+        // Opening a book's page also hides this view, and the scan goes on behind it. Sign-out closes the scan.
+        .onDisappear {
+            if !AppRouter.shared.shelfScanRequested { manager.leave() }
+        }
     }
 
     // MARK: - Start
 
     @ViewBuilder
     private var startSections: some View {
+        if let saved = manager.savedScan {
+            Section {
+                Button {
+                    Task { await manager.openSavedScan() }
+                } label: {
+                    Label {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(saved.isUnfinished ? "Continue Your Last Scan" : "Open Your Last Scan")
+                            Text("\(saved.bookCount == 1 ? "1 book" : "\(saved.bookCount) books") found, \(saved.date.formatted(.relative(presentation: .named)))")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    } icon: {
+                        Image(systemName: "clock.arrow.circlepath")
+                    }
+                }
+            } footer: {
+                Text("Taking or choosing a new photo replaces it.")
+            }
+        }
+
         Section {
             VStack(alignment: .leading, spacing: 8) {
                 Text(isAdding ? "Photograph one of your bookshelves." : "Photograph a shelf in a bookstore or library.")
@@ -238,8 +271,8 @@ struct ShelfScanView: View {
                 AIEngineFootnote(engine: manager.engine, subject: "Spines read")
                 if let megapixels = manager.photoMegapixels, let tiles = manager.tilesRead {
                     Text(tiles > 1
-                         ? "\(megapixels.formatted(.number.precision(.fractionLength(0)))) MP photo, read in \(tiles) full-resolution sections."
-                         : "\(megapixels.formatted(.number.precision(.fractionLength(0)))) MP photo, read in one pass.")
+                         ? "\(megapixels.formatted(.number.precision(.fractionLength(0)))) MP photo, read in \(tiles) full-resolution sections in \(timeWorked)."
+                         : "\(megapixels.formatted(.number.precision(.fractionLength(0)))) MP photo, read in one pass in \(timeWorked).")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -247,8 +280,40 @@ struct ShelfScanView: View {
         }
     }
 
+    private var timeWorked: String {
+        Duration.seconds(manager.secondsWorked).formatted(.units(allowed: [.minutes, .seconds], width: .wide))
+    }
+
     @ViewBuilder
     private var progressSection: some View {
+        progressRow
+        if manager.phase.isWorking, !manager.items.isEmpty {
+            Section {
+                Button("Stop and Keep These Books", systemImage: "stop.circle") { manager.stop() }
+            }
+        }
+        if manager.phase == .finished, manager.booksMissingEditions > 0 {
+            Section {
+                Button("Find Missing Editions", systemImage: "books.vertical") { manager.findEditions() }
+            } footer: {
+                Text(manager.booksMissingEditions == 1
+                     ? "One book needs an edition before you can add it."
+                     : "\(manager.booksMissingEditions) books need an edition before you can add them.")
+            }
+        }
+        if manager.phase == .finished, manager.unreadSectionCount > 0 {
+            Section {
+                Button("Keep Scanning", systemImage: "play.circle") { manager.keepScanning() }
+            } footer: {
+                Text(manager.unreadSectionCount == 1
+                     ? "One section of the photo hasn't been read yet."
+                     : "\(manager.unreadSectionCount) sections of the photo haven't been read yet.")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var progressRow: some View {
         switch manager.phase {
         case .matching(let done, let total):
             Section {
@@ -273,7 +338,7 @@ struct ShelfScanView: View {
             Section {
                 Label(message, systemImage: "exclamationmark.triangle")
                     .font(.subheadline)
-                Button("Try Another Photo") { manager.reset() }
+                Button("Try Another Photo") { manager.leave() }
             }
         case .idle, .finished:
             EmptyView()
@@ -444,6 +509,7 @@ struct ShelfScanView: View {
         return ShelfAddRow(
             item: item,
             pick: manager.editionPicks[bookId],
+            isScanWorking: manager.phase.isWorking,
             isSelected: manager.selectedBookIds.contains(bookId),
             isAdded: manager.addedBookIds.contains(bookId),
             isHighlighted: selectedItemID == item.id,
@@ -456,7 +522,7 @@ struct ShelfScanView: View {
             },
             onChangeEdition: { editionItem = item },
             onWrongBook: { rematchItem = item },
-            onRetry: { manager.retryEditions() }
+            onFindEditions: { manager.findEditions() }
         )
         .id(item.id)
         .listRowBackground(selectedItemID == item.id ? Color.accentColor.opacity(0.12) : nil)

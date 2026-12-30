@@ -225,7 +225,7 @@ Watch hits are searched on Hardcover first so they get covers. A specific wishli
 The test uploads were 2000×1500 (3 MP); iPhone originals are 12–48 MP. Patrick asked for the most resolution possible.
 
 - **Camera.** `ShelfCameraView` replaces the system picker (12 MP) with an AVFoundation still camera at the sensor's largest size: 48 MP (8064×6048) on iPhones with a 48 MP main camera, otherwise the largest the format supports. It keeps photos level with the horizon (`RotationCoordinator`) and falls back to the system picker if setup fails. The top of the screen shows the size, for example "48 MP". Photos chosen from the library arrive at full resolution too.
-- **Full-resolution pipeline.** The upright original is kept at up to 8192 px. OCR runs at up to 6000 px (previously 3000). The screen shows a 2400 px copy; boxes are normalized, so all copies line up.
+- **Full-resolution pipeline.** The upright original is kept at up to 8192 px. OCR runs at up to 6000 px (previously 3000; squares of a 4096 px copy since 2026-12-29, see the end). The screen shows a 2400 px copy; boxes are normalized, so all copies line up.
 - **Tiles (Detail: Maximum, the default).** `ShelfTiling` finds each shelf from the spine-text boxes (tall OCR boxes grouped by height), adds a 2% margin above and below, and cuts each shelf left to right into overlapping tiles of at most 2048 px with 260 px of overlap. Each tile goes to the model at native resolution with a "this is one section" instruction. Tiles per photo of four shelves:
   - 3 MP: 4 (one per shelf)
   - 12 MP: 12
@@ -248,3 +248,28 @@ The shelf scan has a second purpose, `ShelfScanManager.Purpose.addToLibrary`, op
 - Books whose spine read with medium or high confidence are ticked as their edition arrives. The user can change the edition (the existing edition picker), fix a wrong match ("Wrong Book?" searches Hardcover), or look up unidentified spines.
 - "Add N Books to Your Copies" marks each ticked edition owned through `LibraryManager.setEditionOwned`, so it goes through the sync queue and works offline, like the barcode scanner's batch mode.
 - Cost: one Hardcover request per spine searched plus one per book for its editions, under the shared rate limiter (about one a second), so a 60-book shelf takes about two minutes after the reading.
+
+## Scans that are never lost, and show books as they go (2026-12-29)
+
+A scan on a real shelf ran until the phone locked, and started over with nothing kept. Nothing was on disk: closing the app mid-scan lost everything, and leaving the screen (even to open a found book) cancelled it.
+
+- **Saved as it goes.** `ShelfScanStore` keeps the last scan of each kind, with its photo, in Application Support per account. It is saved after the text is found, after each section and after each lookup. Not backed up; removed at sign-out. `ShelfScanRecord` is what's saved.
+- **Carries on.** A scan that was on screen when the app closed opens again at launch (within 12 hours) and reads only the sections it hasn't. One the user closed is offered on the start screen. In the background the scan uses the time the system gives (about 30 seconds), then waits. A request that fails in the background doesn't count against its section.
+- **Not in a loop.** A scan opens by itself only once without getting further (`ShelfScanRecord.reopens`); after that the start screen offers it. A finished section counts as further, and so does a lookup once the reading is over. A scan that finds no titles is forgotten.
+- **Screen.** Kept awake only while a scan is working in the foreground.
+- **Text first.** `SpineTextRecognizer` reads the photo at 4096 px in overlapping 1024 px squares, turned both ways, instead of whole. `SpineText` groups the lines into spines by their direction, so leaning books stay apart. Wishlist, Want to Read and watch-list finds show from this, before any model answers. The shelves (`shelfBands`) come from it too; read whole, one test photo looked like a single shelf.
+- **Books as they're read.** `ShelfAssembler` merges each section as it comes back and keeps ids, matches and rows for spines already shown. "Stop and Keep These Books" ends early; "Keep Scanning" reads the rest.
+- **Lookups during the reading.** Hardcover searches run while sections are read, clearest and likeliest first (up to 90 then, 45 once reading is over), instead of afterwards. `ShelfLookupCache` keeps answers for 30 days.
+- **Less to send and to wait for.** Sections cover only the part of a shelf with books, and a section of one shelf asks the model for fewer fields per book (`SectionSpineOutput`).
+- **Each book once.** A spine read in two sections, or across two shelf bands (a neighboring bookcase's shelves sit at other heights), is kept once by its place on the photo. Lists show a book once however many copies are on the shelf.
+
+Measured in the simulator on two real shelves (24 MP originals), against titles listed by hand, with a stand-in for Hardcover and text recognition only. "Before" is build 89's code:
+
+| | Shelf A, 125 titles | Shelf B, 139 titles |
+|---|---|---|
+| Books found | 3, now 28 | 0, now 26 |
+| Wishlist books found | 1 of 3, now 3 of 3 | 0 of 4, now 4 of 4 |
+| Sections to read, 24 MP | 16, now 12 | 16, now 13 |
+| Sections to read, 48 MP | 20, now 17 | 20, now 16 |
+
+Wishlist books show as soon as the text is found, before any section is read. Enlarging the same photos to 48 MP didn't help text recognition, which reads every photo at 4096 px. Private Cloud Compute doesn't work in the simulator, so its speed, its accuracy, and whether real 48 MP detail helps it still need an iPhone.

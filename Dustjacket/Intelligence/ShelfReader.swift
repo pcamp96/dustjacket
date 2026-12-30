@@ -10,8 +10,6 @@ enum ShelfImagePreparation {
     /// Long edge sent to the model in one request. Larger images cost more tokens and time (WWDC26 session
     /// 241). Maximum detail sends tiles of this size cut from the full-resolution photo instead of shrinking it.
     static let modelMaxDimension: CGFloat = ShelfTiling.maxTilePixels
-    /// Long edge for OCR. Small spine text needs the pixels; boxes are normalized, so this only affects quality.
-    static let ocrMaxDimension: CGFloat = 6_000
     /// The photo is kept at up to this size (48 MP is 8064 px), so tiles come from the original pixels.
     static let fullResolutionLimit: CGFloat = 8_192
     /// Long edge of the copy shown on screen with the highlights.
@@ -32,6 +30,25 @@ enum ShelfImagePreparation {
         return UIGraphicsImageRenderer(size: target, format: format).image { _ in
             image.draw(in: CGRect(origin: .zero, size: target))
         }
+    }
+
+    /// The image resized so its long edge is `longEdge`, larger or smaller.
+    static func scaled(_ image: CGImage, longEdge: CGFloat) -> CGImage? {
+        let scale = longEdge / CGFloat(max(image.width, image.height))
+        guard abs(scale - 1) > 0.01 else { return image }
+        let width = Int((CGFloat(image.width) * scale).rounded()), height = Int((CGFloat(image.height) * scale).rounded())
+        guard let context = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        context.interpolationQuality = .high
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return context.makeImage()
     }
 
     /// The image turned 90°, clockwise or counterclockwise. Used for OCR of vertical spine text.
@@ -60,49 +77,98 @@ enum ShelfImagePreparation {
 
 // MARK: - OCR (Vision)
 
-/// Finds text on a shelf photo with Vision, in three passes: as shot, and turned each way for spines.
-/// Used to place highlight boxes on the photo, and as the fallback reader without image-capable models.
+/// Finds text on a shelf photo with Vision. The photo is read in overlapping squares, each turned so the spines
+/// lie flat: read whole, Vision finds only the largest titles (on eight real shelf photos, 24 to 77 lines instead
+/// of 245 to 340). Used to show the first finds, find the shelves, place highlight boxes, and read the shelf
+/// without an image-capable model.
 enum SpineTextRecognizer {
-    static let minimumConfidence: Float = 0.35
+    static let minimumConfidence: Float = 0.3
+    /// Long edge the photo is read at. Smaller photos are enlarged to it, which also finds more small text.
+    static let readingEdge: CGFloat = 4_096
+    static let squareEdge: CGFloat = 1_024
+    /// Squares read at once. Each holds a few megabytes of pixels.
+    static let concurrentSquares = 4
+
+    private enum Turn: Sendable { case none, clockwise, counterclockwise }
 
     static func recognize(_ image: CGImage) async -> [RecognizedTextBox] {
-        // Sequential: the passes share one image, and Vision already uses several cores per pass.
-        var all = await pass(image, mapBack: { $0 })
-        all += await pass(ShelfImagePreparation.rotated(image, clockwise: true), mapBack: NormalizedRotation.fromClockwise)
-        all += await pass(ShelfImagePreparation.rotated(image, clockwise: false), mapBack: NormalizedRotation.fromCounterclockwise)
-        return deduplicated(all)
+        guard let scaled = ShelfImagePreparation.scaled(image, longEdge: readingEdge) else { return [] }
+        let size = CGSize(width: scaled.width, height: scaled.height)
+        var squares: [(CGRect, Turn)] = []
+        for turn in [Turn.clockwise, .counterclockwise] {
+            for y in ShelfTiling.spans(length: size.height, tile: squareEdge, overlap: squareEdge * 0.3) {
+                for x in ShelfTiling.spans(length: size.width, tile: squareEdge, overlap: squareEdge * 0.12) {
+                    let rect = CGRect(x: x.lowerBound, y: y.lowerBound, width: x.upperBound - x.lowerBound, height: y.upperBound - y.lowerBound)
+                    squares.append((rect.integral.intersection(CGRect(origin: .zero, size: size)), turn))
+                }
+            }
+        }
+        // Shelf labels and covers facing out read upright, and are large enough to find in one go.
+        squares.append((CGRect(origin: .zero, size: size), .none))
+
+        let work = squares
+        let lines = await withTaskGroup(of: [RecognizedTextBox].self) { group in
+            var next = 0
+            while next < min(concurrentSquares, work.count) {
+                let (rect, turn) = work[next]
+                next += 1
+                group.addTask { await read(rect, turned: turn, of: scaled) }
+            }
+            var found: [RecognizedTextBox] = []
+            for await lines in group {
+                found += lines
+                guard next < work.count, !Task.isCancelled else { continue }
+                let (rect, turn) = work[next]
+                next += 1
+                group.addTask { await read(rect, turned: turn, of: scaled) }
+            }
+            return found
+        }
+        return SpineText.deduplicated(lines)
     }
 
-    private static func pass(_ image: CGImage?, mapBack: (CGRect) -> CGRect) async -> [RecognizedTextBox] {
-        guard let image else { return [] }
+    private static func read(_ rect: CGRect, turned turn: Turn, of image: CGImage) async -> [RecognizedTextBox] {
+        guard let square = image.cropping(to: rect),
+              let turned = turn == .none ? square : ShelfImagePreparation.rotated(square, clockwise: turn == .clockwise) else { return [] }
         var request = RecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = true
-        guard let observations = try? await request.perform(on: image) else { return [] }
+        guard let observations = try? await request.perform(on: turned) else { return [] }
+        let width = CGFloat(image.width), height = CGFloat(image.height)
+
+        /// A point in the turned square (Vision's bottom-left origin), on the photo (top-left origin, normalized).
+        func place(_ point: NormalizedPoint) -> CGPoint {
+            let x = point.x, y = 1 - point.y
+            let inSquare: CGPoint
+            switch turn {
+            case .none: inSquare = CGPoint(x: x, y: y)
+            case .clockwise: inSquare = CGPoint(x: y, y: 1 - x)
+            case .counterclockwise: inSquare = CGPoint(x: 1 - y, y: x)
+            }
+            return CGPoint(x: (rect.minX + inSquare.x * rect.width) / width, y: (rect.minY + inSquare.y * rect.height) / height)
+        }
+
         return observations.compactMap { observation in
-            guard let candidate = observation.topCandidates(1).first,
-                  candidate.confidence >= minimumConfidence else { return nil }
+            guard let candidate = observation.topCandidates(1).first, candidate.confidence >= minimumConfidence else { return nil }
             let text = candidate.string.trimmingCharacters(in: .whitespacesAndNewlines)
             guard text.count >= 2 else { return nil }
-            let rect = NormalizedRotation.flipToTopLeft(observation.boundingBox.cgRect)
-            return RecognizedTextBox(text: text, box: mapBack(rect))
+            let corners = [observation.topLeft, observation.topRight, observation.bottomRight, observation.bottomLeft].map(place)
+            let xs = corners.map(\.x), ys = corners.map(\.y)
+            guard let minX = xs.min(), let maxX = xs.max(), let minY = ys.min(), let maxY = ys.max() else { return nil }
+            // In widths of the photo, so leaning spines keep their angle.
+            let even = corners.map { CGPoint(x: $0.x, y: $0.y * height / width) }
+            func middle(_ a: CGPoint, _ b: CGPoint) -> CGPoint { CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2) }
+            return RecognizedTextBox(
+                text: text,
+                box: CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY),
+                line: TextLine(
+                    start: middle(even[0], even[3]),
+                    end: middle(even[1], even[2]),
+                    thickness: hypot(even[0].x - even[3].x, even[0].y - even[3].y)
+                ),
+                confidence: Double(candidate.confidence)
+            )
         }
-    }
-
-    /// The same words found in two passes (a cover read upright and sideways) are kept once, the longer reading.
-    static func deduplicated(_ boxes: [RecognizedTextBox]) -> [RecognizedTextBox] {
-        var kept: [RecognizedTextBox] = []
-        for box in boxes.sorted(by: { $0.text.count > $1.text.count }) {
-            let duplicate = kept.contains { other in
-                let overlap = other.box.intersection(box.box)
-                guard !overlap.isNull else { return false }
-                let smaller = min(other.box.width * other.box.height, box.box.width * box.box.height)
-                return smaller > 0 && (overlap.width * overlap.height) / smaller > 0.6
-                    && TitleMatching.titleSimilarity(box.text, other.text) > 0.6
-            }
-            if !duplicate { kept.append(box) }
-        }
-        return kept
     }
 }
 
@@ -120,22 +186,22 @@ enum ShelfReader {
         var guesses: [SpineGuess]
         var sectionLabels: [String]
         var engine: AIEngine
-        /// Tiles read successfully; 1 for a single-image reading.
-        var tilesRead = 1
     }
 
     /// Reads the shelf with Private Cloud Compute, falling back to the on-device model (both take images on
     /// iOS 27). Throws when neither can run, so the caller can use the OCR fallback.
     /// - Parameter tasteHint: a few lines on the reader's taste, so the model can mark each book's likely
     ///   interest. Only orders the Hardcover searches; nil marks every book unknown.
-    /// - Parameter isSection: the image is one tile of a larger photo.
+    /// - Parameter scope: what the image shows. A section is one tile of a larger photo.
     @available(iOS 27, *)
     @MainActor
-    static func read(_ image: UIImage, tasteHint: String?, lookFor: [String] = [], isSection: Bool = false) async throws -> Reading {
+    static func read(_ image: UIImage, tasteHint: String?, lookFor: [String] = [], scope: Scope = .wholePhoto) async throws -> Reading {
         var parts: [String] = []
-        if isSection {
+        if scope != .wholePhoto {
             parts.append(
-                "This image is one section of a larger shelf photo. Count shelves and places within this section only. "
+                (scope == .oneShelf
+                    ? "This image is one section of a larger shelf photo, showing one shelf. List its books from left to right. "
+                    : "This image is one section of a larger shelf photo. Count shelves and places within this section only. ")
                     + "Skip books cut off at the left or right edge unless their title is readable, and ignore books cut off "
                     + "at the top or bottom edge, which belong to the shelf above or below."
             )
@@ -151,6 +217,12 @@ enum ShelfReader {
         let (output, engine) = try await LanguageModelRouter.run(prefer: .cloud, instructions: instructions) { session, engine in
             // The on-device model's context is small; send it a smaller image.
             let sized = engine == .cloud ? image : ShelfImagePreparation.upright(image, maxDimension: 1_024)
+            if scope == .oneShelf {
+                return ShelfReadingOutput(section: try await session.respond(generating: SectionReadingOutput.self) {
+                    request
+                    Attachment(sized)
+                }.content)
+            }
             return try await session.respond(generating: ShelfReadingOutput.self) {
                 request
                 Attachment(sized)
@@ -170,111 +242,24 @@ enum ShelfReader {
         return Reading(guesses: deduplicated(guesses), sectionLabels: uniqueLabels, engine: engine)
     }
 
-    /// Reads a full-resolution photo in tiles (one shelf at a time, each tile at native resolution), then
-    /// merges the readings. Tiles that fail are skipped; throws only when every tile fails.
-    /// - Parameter boxes: OCR boxes of the same photo, used to find the shelves.
-    @available(iOS 27, *)
-    @MainActor
-    static func readTiled(
-        _ image: UIImage,
-        boxes: [RecognizedTextBox],
-        tasteHint: String?,
-        lookFor: [String],
-        maxTiles: Int = ShelfTiling.defaultMaxTiles,
-        progress: (Int, Int) -> Void = { _, _ in }
-    ) async throws -> Reading {
-        guard let cgImage = image.cgImage else { throw AIError.failed("This photo couldn't be read.") }
-        let size = CGSize(width: cgImage.width, height: cgImage.height)
-        let plan = ShelfTiling.plan(pixelSize: size, bands: ShelfTiling.shelfBands(from: boxes), maxTiles: maxTiles)
-
-        var readings: [ShelfTiling.TileReading] = []
-        var labels: [String] = []
-        var engine: AIEngine?
-        var lastError: Error?
-        var finished = 0
-        let isSection = plan.tiles.count > 1
-        let started = ContinuousClock.now
-        ShelfLog.note("Reading \(plan.tiles.count) tiles of \(Int(size.width))×\(Int(size.height)), \(maxConcurrentTiles) at a time")
-        progress(0, plan.tiles.count)
-
-        // Several tiles in flight: each request mostly waits on the server, so this cuts the wall time.
-        let tiles = plan.tiles
-        await withTaskGroup(of: TileOutcome.self) { group in
-            var nextIndex = 0
-            while nextIndex < min(maxConcurrentTiles, tiles.count) {
-                let tile = tiles[nextIndex]
-                nextIndex += 1
-                group.addTask {
-                    await readTile(tile, of: cgImage, size: size, tasteHint: tasteHint, lookFor: lookFor, isSection: isSection)
-                }
-            }
-            var stop = false
-            for await outcome in group {
-                finished += 1
-                progress(finished, tiles.count)
-                switch outcome.result {
-                case .success(let reading):
-                    readings.append(.init(tile: outcome.tile, guesses: reading.guesses))
-                    labels.append(contentsOf: reading.sectionLabels)
-                    engine = engine ?? reading.engine
-                case .failure(let error):
-                    lastError = error
-                    // Out of quota and no on-device fallback: the rest would fail the same way.
-                    if (error as? AIError) == .quotaReached { stop = true }
-                }
-                guard !stop, !Task.isCancelled, nextIndex < tiles.count else { continue }
-                let tile = tiles[nextIndex]
-                nextIndex += 1
-                group.addTask {
-                    await readTile(tile, of: cgImage, size: size, tasteHint: tasteHint, lookFor: lookFor, isSection: isSection)
-                }
-            }
-        }
-        readings.sort { $0.tile.index < $1.tile.index }
-        ShelfLog.note("Read \(readings.count) of \(plan.tiles.count) tiles in \(ShelfLog.seconds(since: started))")
-        guard let engine, !readings.isEmpty else {
-            throw lastError ?? AIError.failed("No part of the photo could be read.")
-        }
-        var uniqueLabels: [String] = []
-        for label in labels where !uniqueLabels.contains(where: { $0.caseInsensitiveCompare(label) == .orderedSame }) {
-            uniqueLabels.append(label)
-        }
-        let merged = ShelfTiling.merge(readings, bandsAreShelves: plan.bandsAreShelves)
-        return Reading(guesses: merged, sectionLabels: uniqueLabels, engine: engine, tilesRead: readings.count)
+    /// What an image sent to the model shows.
+    enum Scope: Sendable {
+        case wholePhoto
+        /// A tile that may hold several shelves.
+        case section
+        /// A tile of one shelf.
+        case oneShelf
     }
 
-    /// Tile requests in flight at once.
+    /// Tile requests in flight at once: each mostly waits on the server, so this cuts the wall time.
     static let maxConcurrentTiles = 3
 
-    private struct TileOutcome {
-        let tile: ShelfTile
-        let result: Result<Reading, Error>
-    }
-
-    @available(iOS 27, *)
-    @MainActor
-    private static func readTile(
-        _ tile: ShelfTile,
-        of cgImage: CGImage,
-        size: CGSize,
-        tasteHint: String?,
-        lookFor: [String],
-        isSection: Bool
-    ) async -> TileOutcome {
-        guard let cropped = cgImage.cropping(to: tile.pixelRect(in: size)) else {
-            return TileOutcome(tile: tile, result: .failure(AIError.failed("A section of the photo couldn't be cut out.")))
-        }
-        // Tiles are at most `maxTilePixels`, so this only shrinks when the tile cap made tiles larger.
-        let tileImage = ShelfImagePreparation.upright(UIImage(cgImage: cropped), maxDimension: ShelfTiling.maxTilePixels)
-        let started = ContinuousClock.now
-        do {
-            let reading = try await read(tileImage, tasteHint: tasteHint, lookFor: lookFor, isSection: isSection)
-            ShelfLog.note("Tile \(tile.index + 1): \(reading.guesses.count) books, \(reading.engine), \(ShelfLog.seconds(since: started))")
-            return TileOutcome(tile: tile, result: .success(reading))
-        } catch {
-            ShelfLog.note("Tile \(tile.index + 1) failed after \(ShelfLog.seconds(since: started)): \(error)")
-            return TileOutcome(tile: tile, result: .failure(error))
-        }
+    /// One tile of the photo, at native resolution. Tiles are at most `maxTilePixels`, so this only shrinks when
+    /// the tile cap made them larger.
+    static func image(of tile: ShelfTile, in photo: CGImage) -> UIImage? {
+        let size = CGSize(width: photo.width, height: photo.height)
+        guard let cropped = photo.cropping(to: tile.pixelRect(in: size)) else { return nil }
+        return ShelfImagePreparation.upright(UIImage(cgImage: cropped), maxDimension: ShelfTiling.maxTilePixels)
     }
 
     /// The reader's taste in a few lines, for the interest hint. Short, to leave the context for the books.

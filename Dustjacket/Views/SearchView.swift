@@ -17,8 +17,6 @@ struct SearchView: View {
     @State private var searchTask: Task<Void, Never>?
     @State private var importSheetDraft: MissingEditionDraft?
     @State private var showScanner = false
-    @State private var showShelfScan = false
-    @State private var showShelfAdd = false
     @State private var recents = RecentSearches.load()
 
     var body: some View {
@@ -69,12 +67,12 @@ struct SearchView: View {
                         Label("Scan Barcode", systemImage: "barcode.viewfinder")
                     }
                     Button {
-                        showShelfScan = true
+                        AppRouter.shared.requestShelfScan(purpose: .discover)
                     } label: {
                         Label("Scan a Shelf", systemImage: "books.vertical")
                     }
                     Button {
-                        showShelfAdd = true
+                        AppRouter.shared.requestShelfScan(purpose: .addToLibrary)
                     } label: {
                         Label("Add a Shelf to Your Copies", systemImage: "text.badge.plus")
                     }
@@ -89,18 +87,6 @@ struct SearchView: View {
             NavigationStack {
                 ScannerView(hardcoverService: hardcoverService)
             }
-        }
-        .fullScreenCover(isPresented: $showShelfScan) {
-            NavigationStack {
-                ShelfScanView()
-            }
-            .toastHost()
-        }
-        .fullScreenCover(isPresented: $showShelfAdd) {
-            NavigationStack {
-                ShelfScanView(purpose: .addToLibrary)
-            }
-            .toastHost()
         }
         .sheet(item: $importSheetDraft) { draft in
             EditionImportSheet(initialDraft: draft) { outcome in
@@ -142,7 +128,7 @@ struct SearchView: View {
 
         Section {
             Button {
-                showShelfScan = true
+                AppRouter.shared.requestShelfScan(purpose: .discover)
             } label: {
                 Label("Scan a Shelf", systemImage: "books.vertical")
                     .frame(maxWidth: .infinity)
@@ -154,7 +140,7 @@ struct SearchView: View {
             .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 8, trailing: 16))
 
             Button {
-                showShelfAdd = true
+                AppRouter.shared.requestShelfScan(purpose: .addToLibrary)
             } label: {
                 Label("Add a Shelf to Your Copies", systemImage: "text.badge.plus")
                     .frame(maxWidth: .infinity)
