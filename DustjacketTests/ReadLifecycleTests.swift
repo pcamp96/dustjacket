@@ -443,7 +443,7 @@ final class ReadingProgressManagerTests: XCTestCase {
         // A book with no page count at all, so a percentage cannot be converted.
         let noPages = HardcoverBook(
             id: 2, title: "No Pages", slug: nil, pages: nil, image: nil,
-            cached_contributors: nil, contributions: nil, book_series: nil
+            contributions: nil, book_series: nil
         )
         let book = Book(from: noPages).with(statusId: .some(2), userBookId: .some(5), openReadId: .some(700))
         LibraryManager.shared.addBookOptimistically(book)

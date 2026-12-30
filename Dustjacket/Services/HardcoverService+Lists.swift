@@ -229,7 +229,7 @@ extension HardcoverService {
                             slug
                             pages
                             image { url }
-                            cached_contributors
+                            contributions { contribution author { id name } }
                             book_series {
                                 series { id name }
                                 position

@@ -254,14 +254,7 @@ extension Book {
     }
 
     private static func extractAuthors(from book: HardcoverBook) -> [String] {
-        // Prefer cached_contributors (faster), fall back to contributions
-        if let cached = book.cached_contributors?.author {
-            return cached.compactMap(\.name)
-        }
-        if let contributions = book.contributions {
-            return contributions.map(\.author.name)
-        }
-        return []
+        (book.contributions ?? []).authorNames
     }
 }
 

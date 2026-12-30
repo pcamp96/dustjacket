@@ -103,7 +103,8 @@ final class TasteManager {
             guard !Task.isCancelled else { return nil }
             let previous = profile ?? loadFromDisk()
             var built = TasteProfileBuilder.build(library: library, previousTraits: previous?.reviewTraits ?? [:], userId: userId)
-            built.userSummary = previous?.userSummary
+            // An older version is rebuilt from scratch, except for what the person wrote.
+            built.userSummary = previous?.userSummary ?? storedUserSummary()
 
             // Review traits: on the device, one review at a time.
             if IntelligenceStatus.shared.onDeviceAvailable {
@@ -301,6 +302,17 @@ final class TasteManager {
               let stored = try? JSONDecoder().decode(TasteProfile.self, from: data),
               stored.version == TasteProfile.currentVersion, stored.userId == userId else { return nil }
         return stored
+    }
+
+    /// The person's own wording, from a profile saved by any version.
+    private func storedUserSummary() -> String? {
+        struct Stored: Decodable {
+            let userId: Int?
+            let userSummary: String?
+        }
+        guard let url = Self.profileURL(userId: userId), let data = try? Data(contentsOf: url),
+              let stored = try? JSONDecoder().decode(Stored.self, from: data), stored.userId == userId else { return nil }
+        return stored.userSummary
     }
 
     private func save(_ profile: TasteProfile) {

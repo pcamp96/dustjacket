@@ -17,7 +17,7 @@ extension HardcoverSelections {
     title
     pages
     image { url }
-    cached_contributors
+    contributions { contribution author { id name } }
     cached_tags
     description
     rating
@@ -108,7 +108,7 @@ struct TasteBookRow: Codable, Sendable {
     let title: String
     let pages: Int?
     let image: HardcoverImage?
-    let cached_contributors: HardcoverCachedContributors?
+    let contributions: [HardcoverContribution]?
     let cached_tags: HardcoverJSONValue?
     let description: String?
     let rating: Double?
@@ -122,7 +122,7 @@ extension TasteBookRow {
         title = try row.decodeIfPresent(String.self, forKey: .title) ?? HardcoverBook.untitled
         pages = try row.decodeIfPresent(Int.self, forKey: .pages)
         image = try row.decodeIfPresent(HardcoverImage.self, forKey: .image)
-        cached_contributors = try row.decodeIfPresent(HardcoverCachedContributors.self, forKey: .cached_contributors)
+        contributions = try row.decodeIfPresent([Filled<HardcoverContribution>].self, forKey: .contributions)?.compactMap(\.value)
         cached_tags = try row.decodeIfPresent(HardcoverJSONValue.self, forKey: .cached_tags)
         description = try row.decodeIfPresent(String.self, forKey: .description)
         rating = try row.decodeIfPresent(Double.self, forKey: .rating)
@@ -136,7 +136,7 @@ extension TasteBook {
         self.init(
             id: row.id,
             title: row.title,
-            authors: row.cached_contributors?.author?.compactMap(\.name) ?? [],
+            authors: (row.contributions ?? []).authorNames,
             coverURL: row.image?.url,
             tags: BookTagsParser.parse(row.cached_tags),
             description: (description?.isEmpty == false) ? description : nil,

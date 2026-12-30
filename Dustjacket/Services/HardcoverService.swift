@@ -104,8 +104,7 @@ enum HardcoverSelections {
     slug
     pages
     image { url }
-    cached_contributors
-    contributions { author { id name } }
+    contributions { contribution author { id name } }
     book_series { series { id name } position }
     """
 
@@ -327,13 +326,7 @@ final class HardcoverService: HardcoverServiceProtocol, @unchecked Sendable {
                     image {
                         url
                     }
-                    cached_contributors
-                    contributions {
-                        author {
-                            id
-                            name
-                        }
-                    }
+                    contributions { contribution author { id name } }
                     book_series {
                         series {
                             id
@@ -361,13 +354,7 @@ final class HardcoverService: HardcoverServiceProtocol, @unchecked Sendable {
                         image {
                             url
                         }
-                        cached_contributors
-                        contributions {
-                            author {
-                                id
-                                name
-                            }
-                        }
+                        contributions { contribution author { id name } }
                         book_series {
                             series {
                                 id

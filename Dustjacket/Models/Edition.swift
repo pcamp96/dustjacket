@@ -54,13 +54,7 @@ extension Edition {
         self.bookCoverURL = hcEdition.book?.image?.url
         self.bookSlug = hcEdition.book?.slug
 
-        if let contributions = hcEdition.book?.contributions {
-            self.authorNames = contributions.map(\.author.name)
-        } else if let cached = hcEdition.book?.cached_contributors?.author {
-            self.authorNames = cached.compactMap(\.name)
-        } else {
-            self.authorNames = []
-        }
+        self.authorNames = (hcEdition.book?.contributions ?? []).authorNames
 
         self.seriesID = hcEdition.book?.book_series?.first?.series.id
         self.seriesName = hcEdition.book?.book_series?.first?.series.name

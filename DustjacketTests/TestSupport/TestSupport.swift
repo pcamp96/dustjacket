@@ -394,7 +394,6 @@ func makeBookModel(id: Int = 1, title: String = "Book") -> HardcoverBook {
         slug: "book-\(id)",
         pages: 320,
         image: HardcoverImage(url: nil),
-        cached_contributors: nil,
         contributions: nil,
         book_series: nil
     )
@@ -472,7 +471,6 @@ func makeEdition(
             slug: "book-\(bookId)",
             pages: 320,
             image: HardcoverImage(url: nil),
-            cached_contributors: nil,
             contributions: nil,
             book_series: nil
         )

@@ -93,6 +93,39 @@ final class SessionCleanupTests: XCTestCase {
         XCTAssertEqual(taste.profile?.userSummary, "Second")
     }
 
+    func testAnOlderTasteProfileIsRebuiltButKeepsThePersonsWording() async throws {
+        let userKey = SessionCleanup.signedInUserIdKey
+        let liveUser = UserDefaults.standard.object(forKey: userKey)
+        UserDefaults.standard.set(987_655, forKey: userKey)
+        let file = URL.applicationSupportDirectory.appending(path: "Taste/profile-987655.json")
+        let taste = TasteManager.shared
+        taste.resetState()
+        defer {
+            taste.resetState()
+            try? FileManager.default.removeItem(at: file)
+            UserDefaults.standard.set(liveUser, forKey: userKey)
+        }
+
+        // A recent profile from version 1, changed by hand so that only the version makes it old.
+        var old = TasteProfileBuilder.build(library: [], previousTraits: [:], userId: 987_655)
+        old.version = 1
+        old.generatedSummary = "Written without authors"
+        old.userSummary = "I like short books"
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(old).write(to: file)
+
+        let source = SlowTasteSource()
+        taste.configure(dataSource: source)
+        let build = Task { await taste.prepareProfile() }
+        await waitUntil { source.started }
+        source.finish()
+        let rebuilt = await build.value
+
+        XCTAssertEqual(rebuilt?.version, TasteProfile.currentVersion)
+        XCTAssertEqual(rebuilt?.userSummary, "I like short books")
+        XCTAssertNotEqual(rebuilt?.generatedSummary, "Written without authors")
+    }
+
     /// Holds the library read open until `finish()`, and ignores cancellation as a reply already on its way would.
     private final class SlowTasteSource: TasteDataSource, @unchecked Sendable {
         private let lock = NSLock()

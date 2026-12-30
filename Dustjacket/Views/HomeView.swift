@@ -407,7 +407,7 @@ struct FormatBadge: View {
     let books = (1...5).map { index in
         Book(from: HardcoverBook(
             id: index, title: ["Divergent", "Insurgent", "Allegiant", "Mortal Engines", "Four"][index - 1],
-            slug: nil, pages: 300, image: nil, cached_contributors: nil, contributions: nil, book_series: nil
+            slug: nil, pages: 300, image: nil, contributions: nil, book_series: nil
         ))
     }
     NavigationStack {

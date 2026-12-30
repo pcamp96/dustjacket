@@ -47,7 +47,6 @@ struct HardcoverBook: Codable, Sendable {
     let slug: String?
     let pages: Int?
     let image: HardcoverImage?
-    let cached_contributors: HardcoverCachedContributors?
     let contributions: [HardcoverContribution]?
     let book_series: [HardcoverBookSeries]?
     /// Synopsis. Only requested by `HardcoverSelections.bookWithDescription`, so it is nil elsewhere.
@@ -69,7 +68,6 @@ extension HardcoverBook {
         slug = try row.decodeIfPresent(String.self, forKey: .slug)
         pages = try row.decodeIfPresent(Int.self, forKey: .pages)
         image = try row.decodeIfPresent(HardcoverImage.self, forKey: .image)
-        cached_contributors = try row.decodeIfPresent(HardcoverCachedContributors.self, forKey: .cached_contributors)
         contributions = try row.decodeIfPresent([Filled<HardcoverContribution>].self, forKey: .contributions)?.compactMap(\.value)
         book_series = try row.decodeIfPresent([Filled<HardcoverBookSeries>].self, forKey: .book_series)?.compactMap(\.value)
         description = try row.decodeIfPresent(String.self, forKey: .description)
@@ -87,35 +85,32 @@ struct Filled<Value: Decodable & Sendable>: Decodable, Sendable {
     }
 }
 
-struct HardcoverCachedContributors: Codable, Sendable {
-    // This can be various JSON shapes — we extract author names
-    let author: [HardcoverCachedAuthor]?
-
-    init(from decoder: Decoder) throws {
-        if let container = try? decoder.container(keyedBy: CodingKeys.self) {
-            author = try container.decodeIfPresent([HardcoverCachedAuthor].self, forKey: .author)
-        } else {
-            author = nil
-        }
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case author
-    }
-}
-
-struct HardcoverCachedAuthor: Codable, Sendable {
-    let name: String?
-    let id: Int?
-}
-
+/// One credit on a book. `contribution` is the role, such as "Narrator". Hardcover often leaves it empty for authors.
 struct HardcoverContribution: Codable, Sendable {
-    let author: HardcoverAuthor
+    let contribution: String?
+    let author: HardcoverAuthor?
 }
 
 struct HardcoverAuthor: Codable, Sendable {
     let id: Int
-    let name: String
+    let name: String?
+}
+
+extension [HardcoverContribution] {
+    /// The authors, without narrators, translators and so on. Everyone credited when no one is an author.
+    /// Each name once, in Hardcover's order.
+    var authorNames: [String] {
+        func names(_ credits: [HardcoverContribution]) -> [String] {
+            var seen = Set<String>()
+            return credits.compactMap { $0.author?.name?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty && seen.insert($0).inserted }
+        }
+        let authors = names(filter { credit in
+            let role = credit.contribution?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+            return role.isEmpty || role == "author"
+        })
+        return authors.isEmpty ? names(self) : authors
+    }
 }
 
 /// One volume of a series in Hardcover's catalogue (`book_series`), whether or not the user has it.

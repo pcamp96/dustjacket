@@ -2,6 +2,29 @@ import XCTest
 @testable import Dustjacket
 
 final class HardcoverServiceTests: XCTestCase {
+    func testAuthorNamesLeaveOutNarratorsAndTranslators() throws {
+        func names(_ credits: String) throws -> [String] {
+            let book = #"{"id":10,"title":"T","contributions":[\#(credits)]}"#
+            let model = try JSONDecoder().decode(HardcoverBook.self, from: Data(book.utf8))
+            let row = try JSONDecoder().decode(TasteBookRow.self, from: Data(book.utf8))
+            let edition = try JSONDecoder().decode(HardcoverEdition.self, from: Data(#"{"id":1,"book":\#(book)}"#.utf8))
+            let found = Book(from: model).authorNames
+            XCTAssertEqual(TasteBook(row: row).authors, found, "Taste and the library agree")
+            XCTAssertEqual(Edition(from: edition).authorNames, found, "Editions and the library agree")
+            return found
+        }
+        func credit(_ role: String?, _ name: String) -> String {
+            #"{"contribution":\#(role.map { "\"\($0)\"" } ?? "null"),"author":{"id":1,"name":"\#(name)"}}"#
+        }
+
+        XCTAssertEqual(try names([credit("Narrator", "Reader"), credit(nil, "Ann"), credit("", "Bo")].joined(separator: ",")), ["Ann", "Bo"])
+        XCTAssertEqual(try names([credit("author", "Ann"), credit("Translator", "Tom")].joined(separator: ",")), ["Ann"])
+        XCTAssertEqual(try names(credit("Translator", "Tom")), ["Tom"], "Better than no name")
+        XCTAssertEqual(try names([credit(nil, "Ann"), credit("Author", "Ann"), credit(nil, "Bo")].joined(separator: ",")), ["Ann", "Bo"])
+        XCTAssertEqual(try names(#"{"contribution":null,"author":null},{"author":{"id":2,"name":null}},"# + credit(nil, "Ann")), ["Ann"])
+        XCTAssertEqual(try names(""), [])
+    }
+
     func testAnIncompleteBookDoesNotStopTheLibraryFromLoading() throws {
         let json = """
         [{"id":1,"status_id":1,"book":{"id":10,"title":null,"contributions":[{"author":null},{"author":{"id":5,"name":"Ann"}}],
@@ -195,7 +218,7 @@ final class HardcoverServiceTests: XCTestCase {
         [{"lists":[{"id":5,"name":"Owned","slug":"owned","list_books":[{
             "id":101,"book_id":7,"edition_id":70,"date_added":"2026-01-02T00:00:00Z",
             "book":{"id":7,"title":"Dune","slug":"dune","pages":412,"image":{"url":"https://img/x.jpg"},
-                    "cached_contributors":null,"contributions":[{"author":{"id":3,"name":"Frank Herbert"}}],
+                    "contributions":[{"author":{"id":3,"name":"Frank Herbert"}}],
                     "book_series":[]},
             "edition":{"id":70,"title":"Dune","isbn_13":null,"isbn_10":null,"edition_format":"Audiobook",
                        "physical_format":null,"pages":null,"audio_seconds":77400,"users_count":12,
@@ -230,7 +253,7 @@ final class HardcoverServiceTests: XCTestCase {
             "reading_journals":[{"id":3,"event":"progress","entry":null,"created_at":"2026-01-03",
                                  "privacy_setting_id":1,"edition_id":70}],
             "book":{"id":7,"title":"Dune","slug":"dune","pages":412,"image":null,
-                    "cached_contributors":null,"contributions":null,"book_series":null}
+                    "contributions":null,"book_series":null}
         }]}]
         """.data(using: .utf8)!
 
