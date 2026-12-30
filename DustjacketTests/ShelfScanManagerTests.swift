@@ -517,7 +517,7 @@ final class ShelfScanManagerTests: XCTestCase {
         let place = CGRect(x: 0.3, y: 0.1, width: 0.02, height: 0.2)
         let line = TextLine(start: CGPoint(x: 0.3, y: 0.1), end: CGPoint(x: 0.3, y: 0.3), thickness: 0.02)
         let reader = ShelfScanReader(
-            findText: { _ in [RecognizedTextBox(text: "MIDDLEMRCH ELIOT", box: place, line: line)] },
+            findText: { _ in [RecognizedTextBox(text: "MIDDLE MRCH", box: place, line: line)] },
             canReadImages: { true },
             read: { _, _, _, _ in
                 while await shelf.closed.contains(0) { try await Task.sleep(for: .milliseconds(5)) }
@@ -527,7 +527,7 @@ final class ShelfScanManagerTests: XCTestCase {
         let manager = ShelfScanManager(purpose: .addToLibrary, dataSource: catalogue, loadEditions: { _ in [] }, reader: reader,
                                        store: ShelfScanStore(root: root), lookups: ShelfLookupCache(file: root.appending(path: "lookups.json")), setKeepAwake: { _ in })
         manager.start(Self.image)
-        try await wait("the rough lookup") { catalogue.asked == ["MIDDLEMRCH ELIOT"] }
+        try await wait("the rough lookup") { catalogue.asked == ["MIDDLE MRCH"] }
         shelf.closed = []
         try await wait("the better reading") { manager.items.first?.guess.title == "Middlemarch" }
         XCTAssertEqual(manager.items.count, 1)

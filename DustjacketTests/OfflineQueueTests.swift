@@ -325,7 +325,7 @@ final class OfflineQueueTests: XCTestCase {
     func testAConnectionThatComesBackWhileTheQueueWindsUpSendsTheRest() async throws {
         let service = TestHardcoverService()
         service.insertJournalDelay = .milliseconds(100)
-        service.fetchAllUserBooksDelay = .milliseconds(400)
+        service.fetchAllUserBooksDelay = .milliseconds(1_000)
         let context = try configured(service)
         for (bookId, event) in [(1, "a"), (2, "b")] {
             let payload = MutationPayload(bookId: bookId, journalEvent: event, privacySettingId: 1)
@@ -337,7 +337,7 @@ final class OfflineQueueTests: XCTestCase {
         await waitUntil { service.insertJournalCalls.count == 1 }
         MutationQueue.shared.connectivityCheck = { false }
         // "a" goes through, the queue stops, and it reloads the library.
-        try await Task.sleep(for: .milliseconds(300))
+        try await Task.sleep(for: .milliseconds(800))
         MutationQueue.shared.connectivityCheck = { true }
         await MutationQueue.shared.processQueue(userInitiated: true)
         await first.value
