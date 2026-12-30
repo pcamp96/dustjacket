@@ -533,7 +533,7 @@ final class ShelfScanManager {
 
         // Taste builds while the photo is read. Adding a shelf needs none.
         let taste = TasteManager.shared
-        let tasteTask: Task<Void, Never>? = purpose == .discover ? Task { await taste.prepareProfile() } : nil
+        let tasteTask: Task<Void, Never>? = purpose == .discover ? Task { await taste.prepareProfileForScan() } : nil
         if purpose == .discover { watchList.loadIfNeeded() }
 
         if record?.boxes == nil {
@@ -588,6 +588,8 @@ final class ShelfScanManager {
         if Task.isCancelled { return }
         note("Scan finished")
         save()
+        // For the next scan. Not waited for.
+        if purpose == .discover { Task { await taste.prepareProfile() } }
     }
 
     /// Ends a scan that found nothing. It's forgotten, or it would run again at every launch, unless sections are

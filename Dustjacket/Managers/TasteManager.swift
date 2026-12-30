@@ -14,6 +14,8 @@ final class TasteManager {
 
     /// Rebuilt from Hardcover after this long. A manual refresh always rebuilds.
     static let maxProfileAge: TimeInterval = 24 * 60 * 60
+    /// A shelf scan uses a profile up to this old, and refreshes it when it's done.
+    static let maxScanProfileAge: TimeInterval = 30 * 24 * 60 * 60
 
     enum BuildStep: Equatable {
         case loadingLibrary
@@ -87,6 +89,23 @@ final class TasteManager {
         let result = await task.value
         buildTask = nil
         return result
+    }
+
+    /// The profile to scan a shelf with: the last one, even when it's due for a refresh, because rebuilding can take
+    /// minutes. Builds one only when there is none, or it's very old. Call `prepareProfile()` afterwards.
+    func prepareProfileForScan() async {
+        let currentUser = SessionCleanup.signedInUserId
+        if currentUser != userId {
+            profile = nil
+            embeddings = [:]
+            userId = currentUser
+        }
+        if let known = profile ?? loadFromDisk(), Date.now.timeIntervalSince(known.builtAt) < Self.maxScanProfileAge {
+            if profile == nil { profile = known }
+            if embeddings.isEmpty { embeddings = loadEmbeddings() ?? [:] }
+            return
+        }
+        await prepareProfile()
     }
 
     private func build() async -> TasteProfile? {
