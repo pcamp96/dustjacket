@@ -44,6 +44,8 @@ final class MutationQueue: ObservableObject {
     private(set) var isSuspended = false
     /// Backoff after a counted transient failure. Automatic triggers wait for it; user actions do not.
     private var nextAttemptAt: Date?
+    /// The current run ended because the connection dropped. When it's back before the run has wound up, run again.
+    private var stoppedOffline = false
     private var retryTask: Task<Void, Never>?
     /// Set after a write that checks Hardcover before writing failed in a way that may have applied it.
     /// Hardcover's reads lag its writes by several seconds (docs/LIVE_RESULTS.md), so the replay waits until
@@ -600,8 +602,9 @@ final class MutationQueue: ObservableObject {
         var outcome: DrainOutcome
         repeat {
             rerunRequested = false
+            stoppedOffline = false
             outcome = await drainOnce(generation: currentGeneration)
-        } while outcome == .finished && rerunRequested && currentGeneration == generation
+        } while (outcome == .finished || (stoppedOffline && connectivityCheck())) && rerunRequested && currentGeneration == generation
     }
 
     private func drainOnce(generation currentGeneration: Int) async -> DrainOutcome {
@@ -617,6 +620,7 @@ final class MutationQueue: ObservableObject {
         queue: while true {
             guard currentGeneration == generation else { return .stopped }
             guard !isSuspended, !isPausedForAuthorization, connectivityCheck() else {
+                stoppedOffline = !connectivityCheck()
                 outcome = .stopped
                 break queue
             }
@@ -679,6 +683,7 @@ final class MutationQueue: ObservableObject {
                     mutation.status = "pending"
                     mutation.lastError = nil
                     try? context.save()
+                    stoppedOffline = true
                     // Reconnecting triggers a drain. When the device still reports a connection (Hardcover or
                     // DNS unreachable, a captive portal), nothing would, so try again after a while.
                     if connectivityCheck() {
