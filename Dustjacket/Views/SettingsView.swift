@@ -86,6 +86,14 @@ struct SettingsView: View {
                 Link(destination: URL(string: "https://hardcover.app")!) {
                     Label("Hardcover Website", systemImage: "safari")
                 }
+
+                Link(destination: URL(string: "https://dustjacketapp.com/support")!) {
+                    Label("Support", systemImage: "questionmark.circle")
+                }
+
+                Link(destination: URL(string: "https://dustjacketapp.com/privacy")!) {
+                    Label("Privacy Policy", systemImage: "hand.raised")
+                }
             }
 
             Section {
