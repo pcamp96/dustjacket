@@ -290,6 +290,8 @@ final class ShelfScanManager {
         record?.shelfToRead = row
         record?.status = .working
         record?.firstResultSeconds = nil
+        record?.searchesUsed = 0
+        searchFailures = [:]
         secondsWorked = 0
         run()
     }

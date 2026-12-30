@@ -652,8 +652,8 @@ final class ShelfScanManagerTests: XCTestCase {
         }
     }
 
-    private func makeStoreManager(_ store: Store, _ catalogue: Catalogue) -> ShelfScanManager {
-        ShelfScanManager(purpose: .discover, dataSource: catalogue, loadEditions: { _ in [] }, reader: store.reader,
+    private func makeStoreManager(_ store: Store, _ catalogue: Catalogue, purpose: ShelfScanManager.Purpose = .discover) -> ShelfScanManager {
+        ShelfScanManager(purpose: purpose, dataSource: catalogue, loadEditions: { _ in [] }, reader: store.reader,
                          store: ShelfScanStore(root: root), lookups: ShelfLookupCache(file: root.appending(path: "lookups.json")), setKeepAwake: { _ in })
     }
 
@@ -755,6 +755,27 @@ final class ShelfScanManagerTests: XCTestCase {
         await next.loadSavedScan()
         try await wait("the top shelf") { next.phase == .finished && next.items.count == 6 }
         XCTAssertEqual(next.otherShelves, [3])
+        next.leave()
+    }
+
+    func testEachShelfAddedGetsItsOwnLookups() async throws {
+        let store = Store(), first = makeStoreManager(store, Catalogue(), purpose: .addToLibrary)
+        first.start(Self.image)
+        try await wait("the first shelf") { first.phase == .finished }
+        try await Task.sleep(for: .milliseconds(200))
+        let disk = ShelfScanStore(root: root)
+        let found = await disk.record(purpose: .addToLibrary, account: 7)
+        var saved = try XCTUnwrap(found)
+        saved.searchesUsed = 1_000
+        await disk.save(saved, purpose: .addToLibrary)
+
+        let catalogue = Catalogue(), next = makeStoreManager(store, catalogue, purpose: .addToLibrary)
+        await next.loadSavedScan()
+        try await wait("the saved scan") { next.phase == .finished }
+        next.readShelf(3)
+        try await wait("the next shelf") { next.phase == .finished && next.items.count == 6 }
+        XCTAssertEqual(catalogue.searches.count, 3)
+        XCTAssertEqual(next.items.filter { $0.match != nil }.count, 6)
         next.leave()
     }
 
