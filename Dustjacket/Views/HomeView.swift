@@ -241,7 +241,7 @@ struct HomeView: View {
             NavigationLink {
                 GoalsView()
             } label: {
-                Label("Set a reading goal", systemImage: "target")
+                Label(goalManager.errorMessage == nil ? "Set a reading goal" : "Your goals couldn't be loaded", systemImage: "target")
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding()
                     .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 14))
@@ -307,6 +307,7 @@ struct HomeView: View {
         await SyncManager.shared.drainQueue()
         await libraryManager.fetchLibrary(refresh: true)
         await goalManager.fetchGoals(force: true)
+        if !libraryManager.isEmpty { ToastCenter.shared.refreshFailed(libraryManager.errorMessage) }
     }
 }
 

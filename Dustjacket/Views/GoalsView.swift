@@ -12,6 +12,18 @@ struct GoalsView: View {
                     SkeletonBookRows(count: 3)
                 }
                 .transition(.opacity)
+            } else if goalManager.goals.isEmpty, let error = goalManager.errorMessage {
+                ContentUnavailableView {
+                    Label("Could Not Load Your Goals", systemImage: "wifi.exclamationmark")
+                } description: {
+                    Text(error)
+                } actions: {
+                    AsyncButton("Try Again", workingTitle: "Loading…", isWorking: goalManager.isLoading) {
+                        await goalManager.fetchGoals(force: true)
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+                .transition(.opacity)
             } else if goalManager.goals.isEmpty {
                 VStack(spacing: 20) {
                     ContentUnavailableView(

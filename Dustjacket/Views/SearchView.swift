@@ -188,13 +188,18 @@ struct SearchView: View {
     @ViewBuilder
     private var resultsContent: some View {
         if hasSearched && results.isEmpty && !isSearching && !hasISBNLookupState {
-            VStack(spacing: 8) {
-                ContentUnavailableView.search(text: query)
+            Group {
                 if let searchError {
-                    Text(searchError)
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                        .padding(.horizontal)
+                    ContentUnavailableView {
+                        Label("Search Didn't Work", systemImage: "wifi.exclamationmark")
+                    } description: {
+                        Text(searchError)
+                    } actions: {
+                        Button("Try Again") { startSearch(query, debounced: false) }
+                            .buttonStyle(.borderedProminent)
+                    }
+                } else {
+                    ContentUnavailableView.search(text: query)
                 }
             }
             .listRowSeparator(.hidden)

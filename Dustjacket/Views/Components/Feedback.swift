@@ -319,6 +319,18 @@ final class ToastCenter {
         ))
     }
 
+    /// After a refresh the user asked for. The books on screen stay, so without this a failure looks like success.
+    func refreshFailed(_ error: String?) {
+        guard error != nil else { return }
+        let offline = !NetworkMonitor.shared.isConnected
+        show(Toast(
+            message: offline ? "You're offline" : "Couldn't refresh",
+            systemImage: "wifi.exclamationmark",
+            detail: "Showing what's saved on this iPhone",
+            style: .error
+        ))
+    }
+
     func dismiss(id: UUID? = nil) {
         guard id == nil || current?.id == id else { return }
         Motion.withMotion(Motion.quick) { current = nil }
