@@ -52,7 +52,11 @@ struct ShelfTilingTests {
         let plan = ShelfTiling.plan(pixelSize: size, bands: [0...0.33, 0.33...0.66, 0.66...1])
         #expect(plan.bandsAreShelves)
         #expect(Set(plan.tiles.map(\.band)) == [0, 1, 2])
-        for tile in plan.tiles { #expect(tile.rect.height > 0.32) }
+        for tile in plan.tiles {
+            #expect(tile.rect.height > 0.32)
+            // Wider too, so it isn't a narrow strip once shrunk.
+            #expect(tile.rect.width * size.width >= tile.rect.height * size.height * 0.95)
+        }
         let second = try #require(plan.tiles.first { $0.band == 1 })
         let merged = ShelfTiling.merge([.init(tile: second, guesses: [SpineGuess(title: "Emma", shelfRow: 1, position: 1)])], bandsAreShelves: true)
         #expect(merged.first?.shelfRow == 2)
