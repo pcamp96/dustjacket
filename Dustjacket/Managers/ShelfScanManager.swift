@@ -1251,7 +1251,8 @@ struct ShelfScanReader: Sendable {
             return IntelligenceStatus.shared.cloudUsable
         },
         read: { image, hint, lookFor, scope in
-            guard #available(iOS 27, *) else { throw AIError.unavailable("Apple Intelligence isn't available.") }
+            // Said twice, so that no way into a scan can send the photo while this is off.
+            guard readsWithModels, #available(iOS 27, *) else { throw AIError.unavailable("Apple Intelligence isn't available.") }
             // Locked or in another app, cloud requests get cut off. That's no reason to settle for the smaller model.
             let isInFront = UIApplication.shared.applicationState != .background
             return try await ShelfReader.read(image, tasteHint: hint, lookFor: lookFor, scope: scope, allowFallback: isInFront)

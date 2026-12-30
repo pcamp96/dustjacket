@@ -37,7 +37,7 @@ struct WatchListView: View {
                     }
                     .onDelete { store.remove(atOffsets: $0) }
                 } footer: {
-                    Text("Matches come from the series or brand printed on the spine, titles in attached Hardcover series, and Apple Intelligence's judgment, which is marked \"Possibly\".")
+                    Text("Matches come from the series or brand printed on the spine, and titles in attached Hardcover series.")
                 }
             }
         }

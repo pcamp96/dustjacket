@@ -301,13 +301,6 @@ struct ShelfScanView: View {
                 Button("Stop and Keep These Books", systemImage: "stop.circle") { manager.stop() }
             }
         }
-        if manager.phase == .finished, !manager.otherShelves.isEmpty {
-            Section("Read Another Shelf") {
-                ForEach(manager.otherShelves, id: \.self) { row in
-                    Button(ShelfPositionText.shelf(row: row, rowCount: manager.shelfCount), systemImage: "books.vertical") { manager.readShelf(row) }
-                }
-            }
-        }
         if manager.phase == .finished, manager.booksMissingEditions > 0 {
             Section {
                 Button("Find Missing Editions", systemImage: "books.vertical") { manager.findEditions() }
@@ -341,7 +334,7 @@ struct ShelfScanView: View {
             }
         case .readingSections(let done, let total):
             Section {
-                CountedProgressView(title: manager.phase.title, completed: done, total: total, detail: "Apple Intelligence, at full resolution")
+                CountedProgressView(title: manager.phase.title, completed: done, total: total)
             }
         case .preparing, .learningTaste, .findingText, .reading, .scoring:
             Section {
@@ -394,6 +387,14 @@ struct ShelfScanView: View {
                 }
             }
             .revealTransition()
+        }
+
+        if manager.phase == .finished, !manager.otherShelves.isEmpty {
+            Section("Read Another Shelf") {
+                ForEach(manager.otherShelves, id: \.self) { row in
+                    Button(ShelfPositionText.shelf(row: row, rowCount: manager.shelfCount), systemImage: "books.vertical") { manager.readShelf(row) }
+                }
+            }
         }
 
         if !manager.otherItems.isEmpty {

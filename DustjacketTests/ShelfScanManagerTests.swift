@@ -680,6 +680,50 @@ final class ShelfScanManagerTests: XCTestCase {
         manager.leave()
     }
 
+    /// No part of a photo may leave the phone: not in a new scan, nor in one an older version left unfinished.
+    func testNoScanSendsThePhotoAnywhere() async throws {
+        XCTAssertFalse(ShelfScanReader.readsWithModels)
+        let live = ShelfScanReader.live
+        XCTAssertFalse(live.canReadImages())
+        do {
+            _ = try await live.read(Self.image, nil, [], .wholePhoto)
+            XCTFail("The app's own reader sent a photo to a model")
+        } catch {}
+
+        for purpose in [ShelfScanManager.Purpose.discover, .addToLibrary] {
+            let shelf = Shelf()
+            var reader = shelf.reader
+            reader.canReadImages = live.canReadImages
+            let titles = ["DUNE HERBERT", "EMMA AUSTEN", "ULYSSES JOYCE", "BELOVED MORRISON", "MIDDLEMARCH ELIOT", "PERSUASION AUSTEN"]
+            let spines = zip(Shelf.boxes, titles).map { RecognizedTextBox(text: $1, box: $0.box, line: $0.line) }
+            reader.findText = { _ in spines }
+            func manager() -> ShelfScanManager {
+                ShelfScanManager(purpose: purpose, dataSource: Catalogue(), loadEditions: { _ in [] }, reader: reader,
+                                 store: ShelfScanStore(root: root), lookups: ShelfLookupCache(file: root.appending(path: "lookups.json")), setKeepAwake: { _ in })
+            }
+            let first = manager()
+            first.start(Self.image)
+            try await wait("a new scan") { first.phase == .finished }
+            XCTAssertEqual(first.unreadSectionCount, 0, "Nothing offers to keep scanning")
+            first.keepScanning()
+            try await wait("keep scanning") { !first.phase.isWorking }
+            try await Task.sleep(for: .milliseconds(200))
+
+            // As a version that used the cloud leaves it: two sections planned, none read.
+            let disk = ShelfScanStore(root: root)
+            let found = await disk.record(purpose: purpose, account: 7)
+            var saved = try XCTUnwrap(found)
+            XCTAssertEqual(saved.unreadTiles.count, 2)
+            saved.status = .working
+            await disk.save(saved, purpose: purpose)
+            let next = manager()
+            await next.loadSavedScan()
+            try await wait("the unfinished scan") { next.phase == .finished }
+            XCTAssertEqual(shelf.sectionsRead, [])
+            next.leave()
+        }
+    }
+
     func testTappingASpineLooksUpOnlyThatOne() async throws {
         let catalogue = Catalogue(), manager = makeStoreManager(Store(), catalogue)
         manager.start(Self.image)
