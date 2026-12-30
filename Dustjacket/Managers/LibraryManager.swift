@@ -853,10 +853,9 @@ final class LibraryManager: ObservableObject {
         if settling || !edits.isEmpty || queue.pendingUserBookIds().contains(local.id) {
             merged = merged.with(statusId: .some(local.statusId ?? merged.statusId))
         }
-        if edits.contains(where: { $0.rating != nil }) {
+        // Also when there is none: a rating cleared moments ago must not come back.
+        if settling || edits.contains(where: { $0.rating != nil }) {
             merged = merged.with(rating: .some(local.rating))
-        } else if settling {
-            merged = merged.with(rating: .some(local.rating ?? merged.rating))
         }
         if edits.contains(where: { $0.editionId != nil }) {
             merged = merged.with(

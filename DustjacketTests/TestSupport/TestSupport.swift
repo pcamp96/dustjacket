@@ -398,12 +398,13 @@ func makeUserBook(
     bookId: Int = 1,
     title: String = "Book",
     reads: [HardcoverUserBookRead]? = nil,
-    status: Int = 2
+    status: Int = 2,
+    rating: Double? = nil
 ) -> HardcoverUserBook {
     HardcoverUserBook(
         id: id,
         status_id: status,
-        rating: nil,
+        rating: rating,
         created_at: nil,
         edition_id: nil,
         edition: nil,

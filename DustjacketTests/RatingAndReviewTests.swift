@@ -73,6 +73,28 @@ final class RatingQueueTests: XCTestCase {
         HardcoverUserBookRead(id: id, progress: nil, progress_pages: 320, progress_seconds: nil, started_at: "2026-10-01", finished_at: "2026-10-11")
     }
 
+    func testAClearedRatingDoesNotComeBackWhileHardcoverCatchesUp() async throws {
+        _ = try configured(TestHardcoverService())
+        let library = LibraryManager.shared
+        let rated = libraryBook(id: 2, status: 3).with(rating: .some(4))
+        library.addBookOptimistically(rated.with(rating: .some(nil)))
+        library.noteUserBookWriteSynced(bookId: 2)
+
+        library.upsertServerBook(rated)
+        XCTAssertNil(try XCTUnwrap(library.book(withID: 2)).rating)
+    }
+
+    /// The book is already on Hardcover, rated there. The app didn't know.
+    func testAddingABookRatedOnHardcoverKeepsThatRating() async throws {
+        _ = try configured(TestHardcoverService())
+        let library = LibraryManager.shared
+        library.addBookOptimistically(libraryBook(id: 2, status: 1))
+        let onHardcover = makeUserBook(id: 5, bookId: 2, status: 1, rating: 4)
+        library.applyUserBookInserted(bookId: 2, userBook: onHardcover)
+        library.noteUserBookWriteSynced(bookId: 2)
+        XCTAssertEqual(library.book(withID: 2)?.rating, 4)
+    }
+
     func testRatingAWantToReadBookMarksItReadLocallyAndInTheQueuedWrite() async throws {
         let service = TestHardcoverService()
         let context = try configured(service)
