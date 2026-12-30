@@ -188,7 +188,7 @@ struct ShelfMatchingTests {
         ("Countdown", nil, "Countdown", ["Deborah Wiles"]),
         ("Flora & Ulysses", "Kate DiCamilo", "Flora and Ulysses", ["Kate DiCamillo"]),
         // Two letters misread in the name: not taken as another author.
-        ("Countdown", "Deborah Wilsen", "Countdown", ["Deborah Wilson"]),
+        ("Countdown", "Deborah Willsen", "Countdown", ["Deborah Wilson"]),
         // A long title is one book, whoever the spine names.
         ("The Adventures of Tom Sawyer", "Retold by Ann Smith", "The Adventures of Tom Sawyer", ["Mark Twain"]),
         // Hardcover often keeps the subtitle apart.
