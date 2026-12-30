@@ -794,7 +794,7 @@ final class ShelfScanManager {
                 phase = .matching(done: done, total: done + min(waiting.count, searchLimit - used))
             }
             if let known = lookups.results(for: guess.searchQuery) {
-                searchedIDs.insert(guess.id)
+                markSearched(guess)
                 await note(known, for: guess)
                 await Task.yield()
                 continue
@@ -806,16 +806,29 @@ final class ShelfScanManager {
                 // before a section does. So lookups count as getting further only once the reading is over.
                 if isReadingDone { record?.reopens = nil }
                 lookups.store(results, for: guess.searchQuery)
-                searchedIDs.insert(guess.id)
+                markSearched(guess)
                 await note(results, for: guess)
                 save()
             } catch {
                 if Task.isCancelled { return }
+                // Locked or in another app, requests end in errors that say nothing about the book.
+                if isInBackground {
+                    pause()
+                    return
+                }
                 // Not counted as looked up, so "Check More Books" can try it again.
                 searchFailures[guess.id, default: 0] += 1
                 Logger.sync.notice("Shelf search failed for one spine: \(String(describing: error), privacy: .public)")
                 try? await Task.sleep(for: .milliseconds(500))
             }
+        }
+    }
+
+    /// A spine read again, better, while it was being looked up keeps its place in line: only the old text was searched.
+    private func markSearched(_ guess: SpineGuess) {
+        guard let item = items.first(where: { $0.id == guess.id }), item.guess.searchQuery != guess.searchQuery else {
+            searchedIDs.insert(guess.id)
+            return
         }
     }
 
@@ -935,6 +948,11 @@ final class ShelfScanManager {
                 }
             } catch {
                 if Task.isCancelled { return }
+                // As for lookups: not this book's fault. It stays waiting for when the user is back.
+                if isInBackground {
+                    pause()
+                    return
+                }
                 if !isPickedByUser(bookId) { editionPicks[bookId] = .failed }
                 Logger.sync.notice("Shelf add could not load editions: \(String(describing: error), privacy: .public)")
             }
