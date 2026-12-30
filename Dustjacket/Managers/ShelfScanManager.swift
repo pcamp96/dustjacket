@@ -137,6 +137,14 @@ final class ShelfScanManager {
     /// Nothing is left to read, so the lookups can finish.
     @ObservationIgnored private var isReadingDone = false
     @ObservationIgnored private var fullPhoto: UIImage?
+    /// Sections to read once more, by tile index, because only the smaller model has read them.
+    @ObservationIgnored private var rereading = Set<Int>()
+    private var tilesToRead: [ShelfTile] {
+        guard let record else { return [] }
+        return record.unreadTiles + (record.plan?.tiles ?? []).filter { tile in
+            rereading.contains(tile.index) && record.readings.contains { $0.tile.index == tile.index }
+        }
+    }
     @ObservationIgnored private let watchList = WatchListStore.shared
     @ObservationIgnored private var preparedWatches: [WatchMatcher.PreparedWatch] = []
     /// What each spine looked like when it was last checked against the watch list.
@@ -286,6 +294,7 @@ final class ShelfScanManager {
     func keepScanning() {
         guard !phase.isWorking, record != nil else { return }
         record?.status = .working
+        rereading = Set(record?.missedTiles(includingPartial: reader.canReadWell()).map(\.index) ?? [])
         record?.failedTiles = []
         record?.searchesUsed = 0
         searchFailures = [:]
@@ -334,6 +343,7 @@ final class ShelfScanManager {
         searchedIDs = []
         searchFailures = [:]
         watchChecked = [:]
+        rereading = []
         tasteBooks = [:]
         photoMegapixels = nil
         tilesRead = nil
@@ -395,6 +405,7 @@ final class ShelfScanManager {
             run()
         } else {
             phase = .finished
+            if unreadSectionCount == 0 { fullPhoto = nil }
             save()
         }
     }
@@ -552,11 +563,11 @@ final class ShelfScanManager {
         }
 
         let readsImages = readingSections && reader.canReadImages()
-        if readsImages, fullPhoto == nil, record?.unreadTiles.isEmpty == false, let record {
+        if readsImages, fullPhoto == nil, !tilesToRead.isEmpty, let record {
             fullPhoto = await store.photo(of: record, purpose: purpose)
             if Task.isCancelled { return }
         }
-        isReadingDone = !readsImages || record?.unreadTiles.isEmpty != false
+        isReadingDone = !readsImages || tilesToRead.isEmpty
         let search = Task { await searchHardcover() }
         await withTaskCancellationHandler {
             if !isReadingDone {
@@ -646,7 +657,8 @@ final class ShelfScanManager {
 
     private func noteReadingProgress() {
         tilesRead = record?.readings.count
-        unreadSectionCount = reader.canReadImages() ? (record?.unreadTiles.count ?? 0) : 0
+        unreadSectionCount = reader.canReadImages()
+            ? (record?.unreadTiles.count ?? 0) + (record?.missedTiles(includingPartial: reader.canReadWell()).count ?? 0) : 0
         usedOCRFallback = record?.readings.isEmpty != false
     }
 
@@ -694,7 +706,7 @@ final class ShelfScanManager {
         let hint = tasteTask == nil ? nil : ShelfReader.tasteHint(from: TasteManager.shared.profile)
         let lookFor = purpose == .discover ? watchList.promptNames : []
         let scope: ShelfReader.Scope = record?.readsSections == false ? .wholePhoto : plan.bandsAreShelves ? .oneShelf : .section
-        var waiting = record?.unreadTiles ?? []
+        var waiting = tilesToRead
         var attempts: [Int: Int] = [:]
         let boxes = record?.boxes ?? []
         ShelfLog.note("Reading \(waiting.count) of \(plan.tiles.count) sections, \(ShelfReader.maxConcurrentTiles) at a time")
@@ -709,7 +721,16 @@ final class ShelfScanManager {
                 switch outcome.result {
                 case .success(let reading):
                     record?.reopens = nil
-                    record?.readings.append(.init(tile: outcome.tile, guesses: reading.guesses, isPartial: reading.engine != .cloud))
+                    let isPartial = reading.engine != .cloud
+                    let earlier = record?.readings.firstIndex { $0.tile.index == outcome.tile.index }
+                    if let earlier, !isPartial {
+                        record?.readings.remove(at: earlier)
+                    }
+                    // A second reading by the smaller model adds nothing to the first.
+                    if earlier == nil || !isPartial {
+                        record?.readings.append(.init(tile: outcome.tile, guesses: reading.guesses, isPartial: isPartial))
+                    }
+                    rereading.remove(outcome.tile.index)
                     for label in reading.sectionLabels where !sectionLabels.contains(where: { $0.caseInsensitiveCompare(label) == .orderedSame }) {
                         sectionLabels.append(label)
                     }
@@ -1111,6 +1132,8 @@ struct ShelfScanReader: Sendable {
     var findText: @Sendable (CGImage) async -> [RecognizedTextBox]
     /// Whether a model on this phone can read images right now.
     var canReadImages: @MainActor @Sendable () -> Bool
+    /// Whether the better, cloud model can take requests, so a section the smaller one read is worth reading again.
+    var canReadWell: @MainActor @Sendable () -> Bool = { true }
     /// The books in one section: the image, the taste hint, names to look for and what the image shows.
     var read: @MainActor @Sendable (UIImage, String?, [String], ShelfReader.Scope) async throws -> ShelfReader.Reading
 
@@ -1123,9 +1146,15 @@ struct ShelfScanReader: Sendable {
             }
             return false
         },
+        canReadWell: {
+            IntelligenceStatus.shared.refresh()
+            return IntelligenceStatus.shared.cloudUsable
+        },
         read: { image, hint, lookFor, scope in
             guard #available(iOS 27, *) else { throw AIError.unavailable("Apple Intelligence isn't available.") }
-            return try await ShelfReader.read(image, tasteHint: hint, lookFor: lookFor, scope: scope)
+            // Locked or in another app, cloud requests get cut off. That's no reason to settle for the smaller model.
+            let isInFront = UIApplication.shared.applicationState != .background
+            return try await ShelfReader.read(image, tasteHint: hint, lookFor: lookFor, scope: scope, allowFallback: isInFront)
         }
     )
 }

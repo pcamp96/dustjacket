@@ -325,8 +325,8 @@ struct ShelfScanView: View {
                 Button("Keep Scanning", systemImage: "play.circle") { manager.keepScanning() }
             } footer: {
                 Text(manager.unreadSectionCount == 1
-                     ? "One section of the photo hasn't been read yet."
-                     : "\(manager.unreadSectionCount) sections of the photo haven't been read yet.")
+                     ? "One section of the photo hasn't been fully read yet."
+                     : "\(manager.unreadSectionCount) sections of the photo haven't been fully read yet.")
             }
         }
     }

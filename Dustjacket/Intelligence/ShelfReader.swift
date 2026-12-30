@@ -193,9 +193,10 @@ enum ShelfReader {
     /// - Parameter tasteHint: a few lines on the reader's taste, so the model can mark each book's likely
     ///   interest. Only orders the Hardcover searches; nil marks every book unknown.
     /// - Parameter scope: what the image shows. A section is one tile of a larger photo.
+    /// - Parameter allowFallback: whether the on-device model may stand in when the cloud request fails.
     @available(iOS 27, *)
     @MainActor
-    static func read(_ image: UIImage, tasteHint: String?, lookFor: [String] = [], scope: Scope = .wholePhoto) async throws -> Reading {
+    static func read(_ image: UIImage, tasteHint: String?, lookFor: [String] = [], scope: Scope = .wholePhoto, allowFallback: Bool = true) async throws -> Reading {
         var parts: [String] = []
         if scope != .wholePhoto {
             parts.append(
@@ -214,7 +215,7 @@ enum ShelfReader {
             ? "List the books on these shelves. Mark every book's interest as medium."
             : "List the books on these shelves.")
         let request = parts.joined(separator: "\n\n")
-        let (output, engine) = try await LanguageModelRouter.run(prefer: .cloud, instructions: instructions) { session, engine in
+        let (output, engine) = try await LanguageModelRouter.run(prefer: .cloud, allowFallback: allowFallback, instructions: instructions) { session, engine in
             // The on-device model's context is small; send it a smaller image.
             let sized = engine == .cloud ? image : ShelfImagePreparation.upright(image, maxDimension: 1_024)
             if scope == .oneShelf {

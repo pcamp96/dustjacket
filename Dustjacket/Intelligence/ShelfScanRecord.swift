@@ -61,6 +61,13 @@ struct ShelfScanRecord: Codable, Sendable {
         return (plan?.tiles ?? []).filter { !done.contains($0.index) }
     }
 
+    /// Sections that were given up, and with `includingPartial` also those only the smaller model read. Worth another
+    /// try when the user asks to keep scanning.
+    func missedTiles(includingPartial: Bool) -> [ShelfTile] {
+        let missed = failedTiles.union(includingPartial ? readings.filter(\.isPartial).map(\.tile.index) : [])
+        return (plan?.tiles ?? []).filter { missed.contains($0.index) }
+    }
+
     /// Whether to open the scan again by itself. Only once without getting further: if the scan is what closes the
     /// app, it would otherwise do so at every launch.
     func reopensByItself(now: Date = .now) -> Bool {
