@@ -223,7 +223,7 @@ struct ShelfScanView: View {
         }
 
         Section {
-            Label("Fit two to four shelves in the photo. Each shelf is read at full resolution.", systemImage: "arrow.up.left.and.arrow.down.right")
+            Label("Fit two to four shelves in the photo. Each shelf is read separately.", systemImage: "arrow.up.left.and.arrow.down.right")
             Label("Hold the phone level and avoid glare on shiny spines.", systemImage: "sun.max")
             Label("Spines read best in good light.", systemImage: "lightbulb")
         } header: {
@@ -290,7 +290,7 @@ struct ShelfScanView: View {
                 AIEngineFootnote(engine: manager.engine, subject: "Spines read")
                 if let megapixels = manager.photoMegapixels, let tiles = manager.tilesRead {
                     Text(tiles > 1
-                         ? "\(megapixels.formatted(.number.precision(.fractionLength(0)))) MP photo, read in \(tiles) full-resolution sections in \(timeWorked)."
+                         ? "\(megapixels.formatted(.number.precision(.fractionLength(0)))) MP photo, read in \(tiles) sections in \(timeWorked)."
                          : "\(megapixels.formatted(.number.precision(.fractionLength(0)))) MP photo, read in one pass in \(timeWorked).")
                         .font(.caption)
                         .foregroundStyle(.secondary)
