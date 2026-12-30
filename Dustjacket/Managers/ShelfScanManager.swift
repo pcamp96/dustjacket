@@ -1100,7 +1100,10 @@ final class ShelfScanManager {
         }
         if Task.isCancelled { return }
         let unscored = Set(items.filter { $0.verdict == nil }.compactMap(\.match?.bookId))
-        let verdicts = taste.verdicts(for: unscored.compactMap { tasteBooks[$0] })
+        let started = ContinuousClock.now
+        let verdicts = await taste.verdicts(for: unscored.compactMap { tasteBooks[$0] })
+        if Task.isCancelled { return }
+        ShelfLog.note("Scored \(verdicts.count) books against \(taste.profile?.signalBooks.count ?? 0): \(ShelfLog.seconds(since: started))")
         for index in items.indices where items[index].verdict == nil {
             guard let bookId = items[index].match?.bookId, let verdict = verdicts[bookId] else { continue }
             items[index].verdict = verdict

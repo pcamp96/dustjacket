@@ -5,7 +5,29 @@ import Foundation
 struct TasteScorer: Sendable {
     let profile: TasteProfile
     /// Description vectors by book id, for library books and the candidate. Empty disables that part.
-    var embeddings: [Int: [Float]] = [:]
+    let embeddings: [Int: [Float]]
+    /// The library books worth comparing with, prepared once, because every scored book is compared with all of them.
+    private let compared: [Compared]
+
+    private struct Compared: Sendable {
+        let entry: SignalBook
+        let tags: VectorMath.TagWeights
+        let authors: Set<String>
+        let vector: [Float]?
+    }
+
+    init(profile: TasteProfile, embeddings: [Int: [Float]] = [:]) {
+        self.profile = profile
+        self.embeddings = embeddings
+        compared = profile.signalBooks.filter { abs($0.signal) >= 0.2 }.map { entry in
+            Compared(
+                entry: entry,
+                tags: VectorMath.TagWeights(entry.book.tags),
+                authors: Set(entry.book.authors.map(TasteProfileBuilder.foldedAuthor)),
+                vector: embeddings[entry.book.id]
+            )
+        }
+    }
 
     // Component weights. Missing components drop out and the rest are renormalized. Series is a bonus on top.
     static let tagWeight = 0.35
@@ -102,19 +124,21 @@ struct TasteScorer: Sendable {
     func nearestNeighbors(to candidate: TasteBook, limit: Int) -> [Neighbor] {
         let candidateVector = embeddings[candidate.id]
         let candidateAuthors = Set(candidate.authors.map(TasteProfileBuilder.foldedAuthor))
-        let scored: [Neighbor] = profile.signalBooks.compactMap { entry in
-            guard entry.book.id != candidate.id, abs(entry.signal) >= 0.2 else { return nil }
-            let tagSimilarity = VectorMath.tagCosine(candidate.tags, entry.book.tags)
+        let candidateTags = VectorMath.TagWeights(candidate.tags)
+        let scored: [Neighbor] = compared.compactMap { known in
+            let entry = known.entry
+            guard entry.book.id != candidate.id else { return nil }
+            let tagSimilarity = candidateTags.cosine(with: known.tags)
             var parts: [(Double, Double)] = []
             if !candidate.tags.isEmpty && !entry.book.tags.isEmpty { parts.append((tagSimilarity, 0.6)) }
-            if let candidateVector, let vector = embeddings[entry.book.id] {
+            if let candidateVector, let vector = known.vector {
                 // Sentence-embedding cosines cluster high; rescale so 0.5 reads as unrelated.
                 let cosine = VectorMath.cosine(candidateVector, vector)
                 parts.append((TasteProfileBuilder.clamp((cosine - 0.5) * 2, 0, 1), 0.4))
             }
             var similarity = parts.isEmpty ? 0 : parts.reduce(0) { $0 + $1.0 * $1.1 } / parts.reduce(0) { $0 + $1.1 }
             // Same author or same series is a strong link even with sparse tags.
-            if !candidateAuthors.isDisjoint(with: entry.book.authors.map(TasteProfileBuilder.foldedAuthor)) {
+            if !candidateAuthors.isDisjoint(with: known.authors) {
                 similarity = max(similarity, 0.6)
             }
             if let seriesId = candidate.seriesId, seriesId == entry.book.seriesId {

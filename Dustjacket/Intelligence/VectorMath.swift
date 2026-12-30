@@ -16,16 +16,26 @@ enum VectorMath {
 
     /// Cosine similarity of two weighted tag sets.
     static func tagCosine(_ lhs: [BookTag], _ rhs: [BookTag]) -> Double {
-        guard !lhs.isEmpty, !rhs.isEmpty else { return 0 }
-        let left = Dictionary(lhs.map { ($0.key, $0.weight) }, uniquingKeysWith: max)
-        let right = Dictionary(rhs.map { ($0.key, $0.weight) }, uniquingKeysWith: max)
-        var dot = 0.0
-        for (key, weight) in left {
-            if let other = right[key] { dot += weight * other }
+        TagWeights(lhs).cosine(with: TagWeights(rhs))
+    }
+
+    /// A book's tags, ready for comparing with many others.
+    struct TagWeights: Sendable {
+        private let weights: [String: Double]
+        private let norm: Double
+
+        init(_ tags: [BookTag]) {
+            weights = Dictionary(tags.map { ($0.key, $0.weight) }, uniquingKeysWith: max)
+            norm = weights.values.reduce(0) { $0 + $1 * $1 }.squareRoot()
         }
-        let leftNorm = left.values.reduce(0) { $0 + $1 * $1 }.squareRoot()
-        let rightNorm = right.values.reduce(0) { $0 + $1 * $1 }.squareRoot()
-        guard leftNorm > 0, rightNorm > 0 else { return 0 }
-        return dot / (leftNorm * rightNorm)
+
+        func cosine(with other: TagWeights) -> Double {
+            guard norm > 0, other.norm > 0 else { return 0 }
+            var dot = 0.0
+            for (key, weight) in weights {
+                if let match = other.weights[key] { dot += weight * match }
+            }
+            return dot / (norm * other.norm)
+        }
     }
 }

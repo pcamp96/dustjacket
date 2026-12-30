@@ -212,25 +212,37 @@ final class TasteManager {
             throw AIError.failed(lastError ?? "Couldn't build your taste profile.")
         }
         let book = try await tasteBook(for: bookId)
-        return (score(book, profile: profile), book, profile)
+        guard let verdict = await verdicts(for: [book])[bookId] else {
+            throw AIError.failed("Couldn't build your taste profile.")
+        }
+        return (verdict, book, profile)
     }
 
-    /// Scores books already fetched (a shelf scan). Needs a prepared profile.
-    func verdicts(for books: [TasteBook]) -> [Int: TasteVerdict] {
-        guard let profile else { return [:] }
-        var result: [Int: TasteVerdict] = [:]
-        for book in books {
-            result[book.id] = score(book, profile: profile)
+    /// Scores books already fetched (a shelf scan). Needs a prepared profile. The work is done away from the main
+    /// thread, because each book is compared with every book the user has an opinion on.
+    func verdicts(for books: [TasteBook]) async -> [Int: TasteVerdict] {
+        guard let profile, !books.isEmpty else { return [:] }
+        let known = embeddings, embedder = embedder, account = userId
+        let relations = Dictionary(books.map { ($0.id, Self.relation(for: $0.id)) }, uniquingKeysWith: { first, _ in first })
+        let work = Task.detached(priority: .userInitiated) {
+            var vectors: [Int: [Float]] = [:]
+            for book in books where known[book.id] == nil {
+                if Task.isCancelled { break }
+                if let description = book.description, let vector = embedder.vector(for: description) { vectors[book.id] = vector }
+            }
+            let scorer = TasteScorer(profile: profile, embeddings: known.merging(vectors) { old, _ in old })
+            var result: [Int: TasteVerdict] = [:]
+            for book in books {
+                if Task.isCancelled { break }
+                result[book.id] = scorer.verdict(for: book, relation: relations[book.id] ?? nil)
+            }
+            return (result, vectors)
         }
+        let (result, vectors) = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+        // Signed out meanwhile: nothing about the previous account's books is kept.
+        guard userId == account else { return [:] }
+        embeddings.merge(vectors) { old, _ in old }
         return result
-    }
-
-    private func score(_ book: TasteBook, profile: TasteProfile) -> TasteVerdict {
-        if embeddings[book.id] == nil, let description = book.description, let vector = embedder.vector(for: description) {
-            embeddings[book.id] = vector
-        }
-        let scorer = TasteScorer(profile: profile, embeddings: embeddings)
-        return scorer.verdict(for: book, relation: Self.relation(for: book.id))
     }
 
     /// The prose for a verdict: the model when available, otherwise sentences built in code.
