@@ -117,6 +117,8 @@ final class TasteManager {
             built.generatedSummary = await summary(for: built, previous: previous)
 
             guard !Task.isCancelled else { return nil }
+            // The user may have reworded their taste while this ran.
+            if let profile { built.userSummary = profile.userSummary }
             buildStep = .finishing
             profile = built
             save(built)
@@ -146,11 +148,14 @@ final class TasteManager {
 
     /// Rewrites the summary now (uses the model, so it costs quota on Private Cloud Compute).
     func regenerateSummary() async {
-        guard var current = profile else { return }
+        guard let asked = profile else { return }
         buildStep = .summarizing
         defer { buildStep = nil }
         do {
-            current.generatedSummary = try await TasteSummaryWriter.write(for: current)
+            let written = try await TasteSummaryWriter.write(for: asked)
+            // Nil after a sign-out. Otherwise it may hold newer wording from the user.
+            guard var current = profile else { return }
+            current.generatedSummary = written
             profile = current
             save(current)
         } catch {

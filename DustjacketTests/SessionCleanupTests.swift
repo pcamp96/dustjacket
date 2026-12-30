@@ -76,6 +76,23 @@ final class SessionCleanupTests: XCTestCase {
         XCTAssertFalse(files.contains { $0.hasPrefix("profile-") })
     }
 
+    func testWordingChangedDuringATasteBuildIsKept() async throws {
+        let taste = TasteManager.shared
+        taste.resetState()
+        defer { taste.resetState() }
+        let source = SlowTasteSource()
+        taste.configure(dataSource: source)
+        for wording in ["First", "Second"] {
+            let build = Task { await taste.prepareProfile(forceRebuild: true) }
+            await waitUntil { source.started }
+            taste.setUserSummary(wording)
+            source.finish()
+            _ = await build.value
+        }
+        // There was no profile yet to hold "First". "Second" was written during a rebuild.
+        XCTAssertEqual(taste.profile?.userSummary, "Second")
+    }
+
     /// Holds the library read open until `finish()`, and ignores cancellation as a reply already on its way would.
     private final class SlowTasteSource: TasteDataSource, @unchecked Sendable {
         private let lock = NSLock()
@@ -83,7 +100,10 @@ final class SessionCleanupTests: XCTestCase {
         var started: Bool { lock.withLock { continuation != nil } }
 
         func finish() {
-            lock.withLock { continuation }?.resume()
+            lock.withLock {
+                defer { continuation = nil }
+                return continuation
+            }?.resume()
         }
 
         func fetchTasteLibrary() async throws -> [TasteBook] {
