@@ -98,7 +98,7 @@ struct ContentView: View {
             // Last, as the system places it: the separate search button at the trailing edge of the tab bar.
             Tab("Search", systemImage: "magnifyingglass", value: AppTab.search, role: .search) {
                 NavigationStack {
-                    SearchView(hardcoverService: hardcoverService, currentUserId: currentUser?.id)
+                    SearchView(hardcoverService: hardcoverService)
                         .syncStatusToolbar()
                 }
             }

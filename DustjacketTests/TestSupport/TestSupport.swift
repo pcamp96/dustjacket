@@ -45,6 +45,7 @@ final class TestHardcoverService: HardcoverServiceProtocol, @unchecked Sendable 
     var userBookDetailResult: HardcoverUserBook?
     var createdLists: [HardcoverList] = []
     var trendingResult: [HardcoverTrendingBook] = []
+    var trendingError: Error?
     var insertUserBookResult = makeUserBook()
     var updateUserBookResult = makeUserBook()
     var goalsResult: [HardcoverGoal] = []
@@ -58,8 +59,6 @@ final class TestHardcoverService: HardcoverServiceProtocol, @unchecked Sendable 
     var markEditionOwnedResult = 500
     var wishlistListIdResult = 900
     var addEditionToListResult = 700
-    var publicListsResult: [HardcoverPublicList] = []
-    var publicListDetailResult: HardcoverPublicList?
 
     var addBookToListError: Error?
     var removeBookFromListError: Error?
@@ -208,22 +207,15 @@ final class TestHardcoverService: HardcoverServiceProtocol, @unchecked Sendable 
         if let deleteListError { throw deleteListError }
     }
 
-    func getPublicLists(featuredOnly: Bool, limit: Int, offset: Int) async throws -> [HardcoverPublicList] {
-        publicListsResult
-    }
-
     var seriesVolumesResult: [HardcoverSeriesVolume] = []
 
     func getSeriesVolumes(seriesId: Int, limit: Int) async throws -> [HardcoverSeriesVolume] {
         seriesVolumesResult
     }
 
-    func getPublicListDetail(listId: Int, limit: Int, offset: Int) async throws -> HardcoverPublicList? {
-        publicListDetailResult
-    }
-
     func getTrendingBooks(from: String, to: String, limit: Int, offset: Int) async throws -> [HardcoverTrendingBook] {
-        trendingResult
+        if let trendingError { throw trendingError }
+        return trendingResult
     }
 
     var finishedReadsResult: [HardcoverFinishedUserBook] = []

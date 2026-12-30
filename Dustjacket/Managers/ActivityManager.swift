@@ -57,7 +57,6 @@ final class ActivityManager: ObservableObject {
                     event: statusLabel,
                     bookTitle: ub.book.title,
                     bookCoverURL: ub.book.image?.url,
-                    username: nil,
                     createdAt: ub.created_at ?? ""
                 )
             }
@@ -72,6 +71,5 @@ struct ActivityItem: Identifiable, Sendable {
     let event: String
     let bookTitle: String?
     let bookCoverURL: String?
-    let username: String?
     let createdAt: String
 }

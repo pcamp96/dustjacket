@@ -178,17 +178,6 @@ final class LiveReadTests: LiveTestCase {
 
     // MARK: - Discover
 
-    /// Featured and popular public lists decode, and a list's detail page decodes its books.
-    func testFeaturedAndPopularListsDecode() async throws {
-        let featured = try await service.getPublicLists(featuredOnly: true, limit: 5, offset: 0)
-        let popular = try await service.getPublicLists(featuredOnly: false, limit: 5, offset: 0)
-        XCTAssertFalse(popular.isEmpty)
-        let sample = try XCTUnwrap(featured.first ?? popular.first)
-        let detail = try await service.getPublicListDetail(listId: sample.id, limit: 10, offset: 0)
-        XCTAssertNotNil(detail)
-        record("Public lists", "featured \(featured.count), popular \(popular.count), list \(sample.id) detail rows \(detail?.list_books?.count ?? 0)")
-    }
-
     /// `books_trending` returns ids, and the books are fetched by id in trending order.
     func testTrendingBooksDecode() async throws {
         let to = HardcoverDateFormat.string(from: .now)

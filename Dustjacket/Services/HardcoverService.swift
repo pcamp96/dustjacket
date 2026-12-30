@@ -55,8 +55,6 @@ protocol HardcoverServiceProtocol: Sendable {
     func getUserLists() async throws -> [HardcoverList]
     func createList(name: String) async throws -> HardcoverList
     func deleteList(id: Int) async throws
-    func getPublicLists(featuredOnly: Bool, limit: Int, offset: Int) async throws -> [HardcoverPublicList]
-    func getPublicListDetail(listId: Int, limit: Int, offset: Int) async throws -> HardcoverPublicList?
 
     // Series
     func getSeriesVolumes(seriesId: Int, limit: Int) async throws -> [HardcoverSeriesVolume]

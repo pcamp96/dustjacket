@@ -250,25 +250,6 @@ struct HardcoverMeLists: Codable, Sendable {
     let lists: [HardcoverList]
 }
 
-struct HardcoverListOwner: Codable, Sendable {
-    let id: Int
-    let username: String?
-}
-
-/// A public (or featured) list, as returned by the public `lists` query.
-struct HardcoverPublicList: Codable, Sendable, Identifiable {
-    let id: Int
-    let name: String
-    let slug: String?
-    let description: String?
-    let books_count: Int?
-    let followers_count: Int?
-    let likes_count: Int?
-    let featured: Bool?
-    let user: HardcoverListOwner?
-    let list_books: [HardcoverListBook]?
-}
-
 struct HardcoverInsertListResponse: Codable, Sendable {
     let id: Int?
     let errors: [String]?

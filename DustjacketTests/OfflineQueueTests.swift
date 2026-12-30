@@ -850,8 +850,6 @@ private final class FailingDetailService: HardcoverServiceProtocol, @unchecked S
     func getUserLists() async throws -> [HardcoverList] { [] }
     func createList(name: String) async throws -> HardcoverList { makeList(id: 1, name: name) }
     func deleteList(id: Int) async throws {}
-    func getPublicLists(featuredOnly: Bool, limit: Int, offset: Int) async throws -> [HardcoverPublicList] { [] }
-    func getPublicListDetail(listId: Int, limit: Int, offset: Int) async throws -> HardcoverPublicList? { nil }
     func getSeriesVolumes(seriesId: Int, limit: Int) async throws -> [HardcoverSeriesVolume] { [] }
     func getUserGoals() async throws -> [HardcoverGoal] { [] }
     func insertGoal(metric: String, goal: Int, startDate: String, endDate: String, description: String) async throws -> Int { 0 }

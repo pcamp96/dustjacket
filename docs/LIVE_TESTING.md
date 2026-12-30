@@ -85,7 +85,6 @@ An agent may run these only when you ask it to in the conversation. It needs no 
 | `testEditionsByBookDecodeIncludingAudioAndFormat` | Editions by book decode, including `audio_seconds`, `edition_format`, `physical_format` and `reading_format`, ordered by `users_count`. Records the format mix the app detects. |
 | `testBookSynopsisAndCommunityRatingDecode` | The detail header's `description`, `rating` and `ratings_count` decode. |
 | `testSeriesVolumesDecode` | `book_series` by `series_id` (missing volumes in the Library series view) decodes. |
-| `testFeaturedAndPopularListsDecode` | Featured and popular public lists, and a list detail page, decode. |
 | `testTrendingBooksDecode` | `books_trending` ids, then the books by id. |
 
 ### Writes (`LiveWriteTests`, test account only)
