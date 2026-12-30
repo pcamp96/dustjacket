@@ -171,8 +171,10 @@ private struct TasteSummaryEditor: View {
     let onSave: (String) -> Void
     @State private var text: String
     @Environment(\.dismiss) private var dismiss
+    private let savedText: String
 
     init(initialText: String, onSave: @escaping (String) -> Void) {
+        savedText = initialText
         self.onSave = onSave
         _text = State(initialValue: initialText)
     }
@@ -188,10 +190,8 @@ private struct TasteSummaryEditor: View {
         }
         .navigationTitle("Your Taste")
         .navigationBarTitleDisplayMode(.inline)
+        .cancelKeepingTypedText(hasChanges: text != savedText)
         .toolbar {
-            ToolbarItem(placement: .cancellationAction) {
-                Button("Cancel") { dismiss() }
-            }
             ToolbarItem(placement: .confirmationAction) {
                 Button("Save") {
                     onSave(text)

@@ -95,10 +95,8 @@ private struct AddWatchSheet: View {
         }
         .navigationTitle("Spot on Shelves")
         .navigationBarTitleDisplayMode(.inline)
+        .cancelKeepingTypedText(hasChanges: !(name + aliases).trimmingCharacters(in: .whitespaces).isEmpty)
         .toolbar {
-            ToolbarItem(placement: .cancellationAction) {
-                Button("Cancel") { dismiss() }
-            }
             ToolbarItem(placement: .confirmationAction) {
                 Button("Add") {
                     store.add(

@@ -48,11 +48,7 @@ struct JournalEditorSheet: View {
             .padding()
             .navigationTitle("Journal Entry")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                }
-            }
+            .cancelKeepingTypedText(hasChanges: !entryText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
         .presentationDetents([.medium])
     }

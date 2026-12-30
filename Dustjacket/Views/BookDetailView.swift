@@ -1044,9 +1044,11 @@ private struct PrivateNotesSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var text: String
+    private let savedText: String
 
     init(bookTitle: String, initialText: String, onSave: @escaping (String) -> Void) {
         self.bookTitle = bookTitle
+        savedText = initialText
         self.onSave = onSave
         _text = State(initialValue: initialText)
     }
@@ -1059,10 +1061,8 @@ private struct PrivateNotesSheet: View {
             }
             .navigationTitle("Private Notes")
             .navigationBarTitleDisplayMode(.inline)
+            .cancelKeepingTypedText(hasChanges: text != savedText)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
                         onSave(text)
