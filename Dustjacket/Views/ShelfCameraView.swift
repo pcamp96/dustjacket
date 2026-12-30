@@ -2,11 +2,19 @@ import AVFoundation
 import SwiftUI
 import UIKit
 
-/// The shelf-scan camera. Shoots stills at the sensor's largest size (48 MP on iPhones that have it), because
-/// spine text is small and every pixel helps; the system picker stops at 12 MP. Falls back to the system
-/// camera when the capture session can't be set up.
+/// A photo of a shelf, and how it was taken.
+struct ShelfPhoto {
+    let image: UIImage
+    /// Taken with the guide, so only the part inside it counts.
+    let isOneShelf: Bool
+    let takenAt: ContinuousClock.Instant
+}
+
+/// The shelf-scan camera, with a guide to fit one shelf in. Shoots 24 MP stills where the iPhone can: spine text is
+/// small, the system picker stops at 12 MP, and 48 MP takes longer without being read any larger. Falls back to the
+/// system camera when the capture session can't be set up.
 struct ShelfCameraView: View {
-    let onFinish: (UIImage?) -> Void
+    let onFinish: (ShelfPhoto?) -> Void
 
     @State private var camera = ShelfCamera()
     @State private var state: CameraState = .starting
@@ -25,7 +33,7 @@ struct ShelfCameraView: View {
         Group {
             switch state {
             case .fallback:
-                CameraPicker(onFinish: onFinish)
+                CameraPicker { image in onFinish(image.map { ShelfPhoto(image: $0, isOneShelf: false, takenAt: .now) }) }
                     .ignoresSafeArea()
             case .denied:
                 deniedView
@@ -50,6 +58,7 @@ struct ShelfCameraView: View {
         ZStack {
             Color.black.ignoresSafeArea()
             CameraPreview(camera: camera)
+                .overlay { if state == .ready { ShelfGuideOverlay(isSideways: camera.isSideways) } }
                 .ignoresSafeArea()
             VStack {
                 HStack {
@@ -97,13 +106,14 @@ struct ShelfCameraView: View {
     private func capture() {
         isCapturing = true
         shutterTick += 1
+        let takenAt = ContinuousClock.now
         captureTask = Task {
             let image = await camera.capture()
             isCapturing = false
             // Cancelled while the photo was being processed.
             if Task.isCancelled { return }
             // A failed capture leaves the camera open to try again.
-            if let image { onFinish(image) }
+            if let image { onFinish(ShelfPhoto(image: image, isOneShelf: true, takenAt: takenAt)) }
         }
     }
 }
@@ -117,7 +127,10 @@ struct ShelfCameraView: View {
 final class ShelfCamera {
     /// "48 MP", once the session knows its largest photo size.
     private(set) var resolutionLabel: String?
+    /// The phone is held sideways, so the shelf runs up the screen.
+    private(set) var isSideways = false
 
+    @ObservationIgnored private var angleObservation: NSKeyValueObservation?
     @ObservationIgnored private let worker = CaptureWorker()
     /// For the preview layer. Owned and configured by the worker on its queue.
     var session: AVCaptureSession { worker.session }
@@ -148,6 +161,11 @@ final class ShelfCamera {
         let coordinator = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: previewLayer)
         rotationCoordinator = coordinator
         previewLayer.connection?.videoRotationAngle = coordinator.videoRotationAngleForHorizonLevelPreview
+        // The capture angle is a quarter turn off upright when the phone is on its side.
+        angleObservation = coordinator.observe(\.videoRotationAngleForHorizonLevelCapture, options: [.initial, .new]) { [weak self] coordinator, _ in
+            let isSideways = coordinator.videoRotationAngleForHorizonLevelCapture.truncatingRemainder(dividingBy: 180) == 0
+            Task { @MainActor in self?.isSideways = isSideways }
+        }
     }
 
     func start() { worker.start() }
@@ -194,15 +212,16 @@ private final class CaptureWorker: NSObject, AVCapturePhotoCaptureDelegate, @unc
         session.addOutput(output)
         // Commit first: the preset and input settle the device's active format, which sets the sizes on offer.
         session.commitConfiguration()
-        // The largest still the sensor's format offers: 8064×6048 (48 MP) on iPhones with a 48 MP camera.
+        // The smallest still at least 4,000 pixels each way, which is what the text is read at: 24 MP on recent
+        // iPhones. Otherwise the largest.
         let sizes = device.activeFormat.supportedMaxPhotoDimensions
-        guard let largest = sizes.max(by: { Int($0.width) * Int($0.height) < Int($1.width) * Int($1.height) }) else {
-            return nil
-        }
-        output.maxPhotoDimensions = largest
-        output.maxPhotoQualityPrioritization = .quality
-        maxDimensions = largest
-        return Configuration(device: device, dimensions: largest)
+        func pixels(_ size: CMVideoDimensions) -> Int { Int(size.width) * Int(size.height) }
+        let enough = sizes.filter { min($0.width, $0.height) >= 4_000 }.min { pixels($0) < pixels($1) }
+        guard let size = enough ?? sizes.max(by: { pixels($0) < pixels($1) }) else { return nil }
+        output.maxPhotoDimensions = size
+        output.maxPhotoQualityPrioritization = .balanced
+        maxDimensions = size
+        return Configuration(device: device, dimensions: size)
     }
 
     func start() {
@@ -228,7 +247,8 @@ private final class CaptureWorker: NSObject, AVCapturePhotoCaptureDelegate, @unc
                 }
                 let settings = AVCapturePhotoSettings()
                 if let maxDimensions = self.maxDimensions { settings.maxPhotoDimensions = maxDimensions }
-                settings.photoQualityPrioritization = .quality
+                // `.quality` can keep the user waiting for seconds.
+                settings.photoQualityPrioritization = .balanced
                 self.output.capturePhoto(with: settings, delegate: self)
             }
         }
@@ -248,6 +268,40 @@ private final class CaptureWorker: NSObject, AVCapturePhotoCaptureDelegate, @unc
             self.pending?.resume(returning: nil)
             self.pending = nil
         }
+    }
+}
+
+// MARK: - Guide
+
+/// Dims everything but the strip the shelf should fill.
+private struct ShelfGuideOverlay: View {
+    let isSideways: Bool
+
+    var body: some View {
+        GeometryReader { geometry in
+            // The preview shows the whole 3:4 photo, as wide as the screen allows.
+            let width = min(geometry.size.width, geometry.size.height * 3 / 4)
+            let frame = CGSize(width: width, height: width * 4 / 3)
+            let strip = ShelfGuide.strip(onScreen: frame, isSideways: isSideways)
+                .offsetBy(dx: (geometry.size.width - frame.width) / 2, dy: (geometry.size.height - frame.height) / 2)
+            Path { path in
+                path.addRect(CGRect(origin: .zero, size: geometry.size))
+                path.addRect(strip)
+            }
+            .fill(.black.opacity(0.5), style: FillStyle(eoFill: true))
+            Rectangle()
+                .strokeBorder(.white.opacity(0.9), lineWidth: 2)
+                .frame(width: strip.width, height: strip.height)
+                .position(x: strip.midX, y: strip.midY)
+            if !isSideways {
+                Text("Fit one shelf in the frame")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .position(x: strip.midX, y: strip.minY - 22)
+            }
+        }
+        .motionAnimation(value: isSideways)
+        .allowsHitTesting(false)
     }
 }
 

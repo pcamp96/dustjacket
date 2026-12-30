@@ -57,7 +57,7 @@ enum ShelfTiling {
         // Spine text runs vertically; horizontal boxes are shelf labels, stickers and cover-out books.
         let spines = boxes.map(\.box).filter { $0.height > $0.width * 1.5 }
         guard spines.count >= minimumBoxesPerShelf else { return nil }
-        let rows = OCRShelfGrouper.rowIndexes(for: spines)
+        let rows = shelfRows(for: spines)
         var extents: [Int: (minY: CGFloat, maxY: CGFloat, count: Int)] = [:]
         for (rect, row) in zip(spines, rows) {
             let current = extents[row] ?? (rect.minY, rect.maxY, 0)
@@ -82,6 +82,56 @@ enum ShelfTiling {
             top = min(1, bottom)
         }
         return bands.isEmpty ? nil : bands
+    }
+
+    /// The shelf each spine's text is on, from the top, 1-based. Between two shelves almost no spine text runs across,
+    /// even where books lean, so the photo is split at the emptiest heights.
+    static func shelfRows(for spines: [CGRect]) -> [Int] {
+        let steps = 200
+        var covered = Array(repeating: 0, count: steps)
+        for spine in spines {
+            let first = min(max(Int(spine.minY * CGFloat(steps)), 0), steps - 1), last = min(max(Int(spine.maxY * CGFloat(steps)), first), steps - 1)
+            for step in first...last { covered[step] += 1 }
+        }
+
+        var cuts: [Int] = []
+        /// Splits a stretch at its emptiest height, when that has under a third of the text on either side of it.
+        func split(_ range: Range<Int>) {
+            guard range.count > 2 else { return }
+            var above = covered[range.lowerBound]
+            var below = Array(covered[range])
+            for index in below.indices.dropLast().reversed() { below[index] = max(below[index], below[index + 1]) }
+            var emptiest = 0.34, run: [Int] = [], best: [Int] = []
+            for step in range.dropFirst().dropLast() {
+                let least = min(above, below[step - range.lowerBound + 1])
+                let share = least >= 3 ? Double(covered[step]) / Double(least) : 1
+                if share < emptiest {
+                    emptiest = share
+                    run = [step]
+                    best = run
+                } else if share == emptiest, !run.isEmpty {
+                    run = run.last == step - 1 ? run + [step] : [step]
+                    if run.count > best.count { best = run }
+                }
+                above = max(above, covered[step])
+            }
+            guard !best.isEmpty else { return }
+            let cut = best[best.count / 2]
+            cuts.append(cut)
+            split(range.lowerBound..<cut)
+            split((cut + 1)..<range.upperBound)
+        }
+        split(0..<steps)
+        return spines.map { spine in 1 + cuts.filter { CGFloat($0) / CGFloat(steps) < spine.midY }.count }
+    }
+
+    /// The shelf to read first when the photo shows several: the one nearest the middle, leaving out shelves that
+    /// show few books because the photo cuts them off. 1-based.
+    static func centralShelf(of bands: [ClosedRange<CGFloat>], boxes: [RecognizedTextBox]) -> Int {
+        let counts = bands.map { band in boxes.filter { $0.box.height > $0.box.width * 1.5 && band.contains($0.box.midY) }.count }
+        let full = bands.indices.filter { counts[$0] * 2 >= counts.max() ?? 0 }
+        func distance(_ index: Int) -> CGFloat { abs((bands[index].lowerBound + bands[index].upperBound) / 2 - 0.5) }
+        return (full.min { distance($0) < distance($1) } ?? 0) + 1
     }
 
     /// The part of each band that holds books, from the spine text found there. A band with no text is whole.

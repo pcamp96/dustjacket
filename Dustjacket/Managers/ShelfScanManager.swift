@@ -3,8 +3,9 @@ import Observation
 import os
 import UIKit
 
-/// Runs a shelf scan: read the photo, place each book, match it to Hardcover, flag wishlist books and score
-/// the rest against the user's taste. See docs/AI_RECOMMENDATIONS.md, "Feature 2" and "Feature 3".
+/// Runs a shelf scan. A store shelf is read on the phone and matched against the user's own books, wishlist and
+/// watch list, which takes seconds and no network. Every other spine is listed as it was read, and looked up on
+/// Hardcover only when the user taps it. See docs/AI_RECOMMENDATIONS.md, "Feature 2" and "Feature 3".
 ///
 /// With `.addToLibrary` it catalogues the user's own shelf instead: every spine is looked up, the likeliest
 /// edition of each book is picked from the spine, and the user adds the ones they choose to their copies.
@@ -107,6 +108,11 @@ final class ShelfScanManager {
     private(set) var secondsWorked: Double = 0
     /// Sections of the photo not read yet, after stopping early or running out of requests.
     private(set) var unreadSectionCount = 0
+    /// From taking the photo to the first books on screen, for the results footer.
+    var firstResultSeconds: Double? { record?.firstResultSeconds }
+    /// Shelves in the photo that haven't been read, 1-based from the top, and how many shelves it shows.
+    private(set) var otherShelves: [Int] = []
+    private(set) var shelfCount = 1
     /// The last scan of this kind, when it isn't the one on screen.
     private(set) var savedScan: SavedScan?
 
@@ -121,6 +127,9 @@ final class ShelfScanManager {
     var remainingSearchCount: Int { items.filter(isWaitingForSearch).count }
 
     let purpose: Purpose
+    /// Every spine is looked up on Hardcover, about one a second. On for adding a shelf, where each one is a book to
+    /// add. In a store nobody waits for that.
+    let looksUpBooks: Bool
     /// Adding a shelf: the edition for each book, keyed by book id.
     private(set) var editionPicks: [Int: EditionPick] = [:]
     /// Adding a shelf: books ticked to add.
@@ -170,9 +179,11 @@ final class ShelfScanManager {
         reader: ShelfScanReader = .live,
         store: ShelfScanStore = .shared,
         lookups: ShelfLookupCache = .shared,
+        looksUpBooks: Bool? = nil,
         setKeepAwake: @escaping @MainActor (Bool) -> Void = { UIApplication.shared.isIdleTimerDisabled = $0 }
     ) {
         self.purpose = purpose
+        self.looksUpBooks = looksUpBooks ?? (purpose == .addToLibrary)
         self.dataSource = dataSource
         self.loadEditions = loadEditions ?? { bookId in
             try await AppEnvironment.shared.hardcoverService.getEditionsByBookId(bookId).map { Edition(from: $0) }
@@ -203,14 +214,14 @@ final class ShelfScanManager {
             .sorted { ($0.verdict?.score ?? 0) > ($1.verdict?.score ?? 0) }
     }
 
-    /// Matched books with no verdict yet (still scoring, or no taste profile).
-    var unscoredItems: [ShelfItem] {
-        ShelfPipeline.oncePerBook(items.filter { $0.lookingFor == nil && $0.match != nil && $0.verdict == nil })
+    /// Everything else on the shelf, in shelf order: spines as they were read, and books the user looked up.
+    var otherItems: [ShelfItem] {
+        ShelfPipeline.oncePerBook(items.filter { $0.lookingFor == nil && $0.verdict == nil && $0.relation == nil })
     }
 
     /// Books the user has already read, owns or is reading.
     var alreadyYours: [ShelfItem] {
-        ShelfPipeline.oncePerBook(items.filter { $0.lookingFor == nil && $0.verdict?.relation != nil })
+        ShelfPipeline.oncePerBook(items.filter { $0.lookingFor == nil && ($0.relation ?? $0.verdict?.relation) != nil })
     }
 
     /// Spines that were looked up and not found.
@@ -260,14 +271,27 @@ final class ShelfScanManager {
 
     // MARK: - Scan
 
-    func start(_ image: UIImage) {
+    /// - Parameter isOneShelf: taken with the camera's guide, so the photo is cut to the guide and read as one shelf.
+    /// - Parameter takenAt: when the user took the photo. Times are counted from here.
+    func start(_ image: UIImage, isOneShelf: Bool = false, takenAt: ContinuousClock.Instant = .now) {
         cancel()
         clear()
         savedScan = nil
-        let record = ShelfScanRecord(accountId: SessionCleanup.signedInUserId, readsSections: Detail.current == .maximum)
+        var record = ShelfScanRecord(accountId: SessionCleanup.signedInUserId, readsSections: Detail.current == .maximum)
+        record.isOneShelf = isOneShelf ? true : nil
         self.record = record
         phase = .preparing
-        scanTask = Task { await prepare(image) }
+        scanTask = Task { await prepare(image, takenAt: takenAt) }
+    }
+
+    /// Reads another shelf in the same photo, and adds its books to the list.
+    func readShelf(_ row: Int) {
+        guard !phase.isWorking, otherShelves.contains(row) else { return }
+        record?.shelfToRead = row
+        record?.status = .working
+        record?.firstResultSeconds = nil
+        secondsWorked = 0
+        run()
     }
 
     /// Stops reading and looking up, keeps every book found so far, and scores them or picks their editions.
@@ -349,6 +373,8 @@ final class ShelfScanManager {
         tilesRead = nil
         secondsWorked = 0
         unreadSectionCount = 0
+        otherShelves = []
+        shelfCount = 1
         editionPicks = [:]
         selectedBookIds = []
         addedBookIds = []
@@ -506,10 +532,13 @@ final class ShelfScanManager {
 
     // MARK: - Steps
 
-    private func prepare(_ image: UIImage) async {
+    private func prepare(_ image: UIImage, takenAt: ContinuousClock.Instant) async {
         let started = ContinuousClock.now
-        // The original pixels, upright. Tiles are cut from this, so nothing is shrunk before the model sees it.
-        let full = await Self.resized(image, to: ShelfImagePreparation.fullResolutionLimit)
+        // The original pixels, upright. Tiles are cut from this, so nothing is shrunk before it's read.
+        var full = await Self.resized(image, to: ShelfImagePreparation.fullResolutionLimit)
+        if record?.isOneShelf == true, let shelf = await Task.detached(priority: .userInitiated, operation: { [full] in ShelfGuide.cut(full) }).value {
+            full = shelf
+        }
         let shown = await Self.resized(full, to: ShelfImagePreparation.displayMaxDimension)
         guard !Task.isCancelled else { return }
         guard let pixels = full.cgImage, var record else {
@@ -521,6 +550,7 @@ final class ShelfScanManager {
         photoMegapixels = record.megapixels
         fullPhoto = full
         photo = shown
+        secondsWorked = (ContinuousClock.now - takenAt) / .seconds(1)
         Task { [store, purpose, record] in await store.begin(record, purpose: purpose, photo: full) }
         ShelfLog.note("Prepared \(pixels.width)×\(pixels.height), \(record.readsSections ? "sections" : "one image"): \(ShelfLog.seconds(since: started))")
         run()
@@ -544,22 +574,25 @@ final class ShelfScanManager {
 
         // Taste builds while the photo is read. Adding a shelf needs none.
         let taste = TasteManager.shared
-        let tasteTask: Task<Void, Never>? = purpose == .discover ? Task { await taste.prepareProfileForScan() } : nil
+        let tasteTask: Task<Void, Never>? = purpose == .discover && looksUpBooks ? Task { await taste.prepareProfileForScan() } : nil
         if purpose == .discover { watchList.loadIfNeeded() }
 
-        if record?.boxes == nil {
+        if record?.boxes == nil || record?.shelfToRead != nil {
             phase = .findingText
+            // Let go of when the last shelf was done.
+            if fullPhoto == nil, let record { fullPhoto = await store.photo(of: record, purpose: purpose) }
+            if Task.isCancelled { return }
             guard let pixels = fullPhoto?.cgImage else {
                 fail("This photo couldn't be read. Try another one.")
                 return
             }
-            let boxes = await reader.findText(pixels)
+            await readText(pixels)
             if Task.isCancelled { return }
-            notePlan(boxes, pixels: CGSize(width: pixels.width, height: pixels.height))
             await showNewSpines()
             if Task.isCancelled { return }
+            note("Found text, \(record?.boxes?.count ?? 0) lines on \(record?.bands?.count ?? 0) shelves")
+            if record?.firstResultSeconds == nil, !items.isEmpty { record?.firstResultSeconds = secondsWorked }
             save()
-            note("Found text, \(boxes.count) lines on \(record?.bands?.count ?? 0) shelves")
         }
 
         let readsImages = readingSections && reader.canReadImages()
@@ -568,7 +601,7 @@ final class ShelfScanManager {
             if Task.isCancelled { return }
         }
         isReadingDone = !readsImages || tilesToRead.isEmpty
-        let search = Task { await searchHardcover() }
+        let search = looksUpBooks ? Task { await searchHardcover() } : nil
         await withTaskCancellationHandler {
             if !isReadingDone {
                 await readTiles(waitingFor: tasteTask, note: note)
@@ -577,9 +610,9 @@ final class ShelfScanManager {
             }
             note("Read the photo")
             usedOCRFallback = record?.readings.isEmpty != false
-            await search.value
+            await search?.value
         } onCancel: {
-            search.cancel()
+            search?.cancel()
         }
         if Task.isCancelled { return }
         guard !items.isEmpty else {
@@ -590,9 +623,9 @@ final class ShelfScanManager {
 
         if purpose == .addToLibrary {
             await pickEditions()
-        } else {
+        } else if let tasteTask {
             phase = .learningTaste
-            await tasteTask?.value
+            await tasteTask.value
         }
         if Task.isCancelled { return }
         await finish()
@@ -600,7 +633,7 @@ final class ShelfScanManager {
         note("Scan finished")
         save()
         // For the next scan. Not waited for.
-        if purpose == .discover { Task { await taste.prepareProfile() } }
+        if purpose == .discover, looksUpBooks { Task { await taste.prepareProfile() } }
     }
 
     /// Ends a scan that found nothing. It's forgotten, or it would run again at every launch, unless sections are
@@ -623,7 +656,7 @@ final class ShelfScanManager {
 
     /// Scores what isn't scored yet and shows the results.
     private func finish() async {
-        if purpose == .discover {
+        if purpose == .discover, looksUpBooks {
             phase = .scoring
             await score()
             if Task.isCancelled { return }
@@ -637,6 +670,37 @@ final class ShelfScanManager {
         save()
         // A 48 MP photo takes about 200 MB. Nothing is left to read from it, and it's on disk.
         if unreadSectionCount == 0 { fullPhoto = nil }
+    }
+
+    /// Reads the text on the photo. When it shows several shelves, only the one asked for, or first the one nearest
+    /// the middle: a shelf takes a fraction of the time, and its text is read at a larger size.
+    private func readText(_ pixels: CGImage) async {
+        let size = CGSize(width: pixels.width, height: pixels.height)
+        if let findShelves = reader.findShelves, record?.bands == nil, record?.isOneShelf != true {
+            let rough = await findShelves(pixels)
+            if Task.isCancelled { return }
+            if let bands = ShelfTiling.shelfBands(from: rough), bands.count > 1 {
+                record?.bands = bands
+                record?.shelfAreas = ShelfTiling.content(of: bands, boxes: rough)
+                record?.shelfToRead = ShelfTiling.centralShelf(of: bands, boxes: rough)
+                record?.shelvesRead = []
+            }
+        }
+        guard let row = record?.shelfToRead, let areas = record?.shelfAreas, areas.indices.contains(row - 1),
+              let shelf = pixels.cropping(to: areas[row - 1].applying(CGAffineTransform(scaleX: size.width, y: size.height)).integral) else {
+            record?.shelfToRead = nil
+            let boxes = await reader.findText(pixels)
+            if !Task.isCancelled { notePlan(boxes, pixels: size) }
+            return
+        }
+        let boxes = await reader.findText(shelf).map { $0.placed(in: areas[row - 1], heightPerWidth: size.height / size.width) }
+        guard !Task.isCancelled, var record else { return }
+        record.boxes = (record.boxes ?? []) + boxes
+        record.textSpines += SpineText.spines(from: boxes, bands: record.bands).filter { $0.shelfRow == row }
+        record.shelvesRead = (record.shelvesRead ?? []) + [row]
+        record.shelfToRead = nil
+        self.record = record
+        noteReadingProgress()
     }
 
     /// Shelves, sections to read and the spines visible in the text alone.
@@ -656,6 +720,8 @@ final class ShelfScanManager {
     }
 
     private func noteReadingProgress() {
+        otherShelves = record?.otherShelves ?? []
+        shelfCount = record?.bands?.count ?? 1
         tilesRead = record?.readings.count
         unreadSectionCount = reader.canReadImages()
             ? (record?.unreadTiles.count ?? 0) + (record?.missedTiles(includingPartial: reader.canReadWell()).count ?? 0) : 0
@@ -876,6 +942,29 @@ final class ShelfScanManager {
         }
     }
 
+    /// Looks one spine up, because the user tapped it. Nil when nothing on Hardcover is clearly this book.
+    func lookUp(_ item: ShelfItem) async throws -> Book? {
+        if let known = items.first(where: { $0.id == item.id }), let book = book(for: known) { return book }
+        guard let dataSource else { return nil }
+        let query = item.guess.searchQuery
+        let results: [HardcoverSearchResult]
+        if let known = lookups.results(for: query) {
+            results = known
+        } else {
+            results = try await dataSource.searchBooks(query: query, page: 1, perPage: 5)
+            lookups.store(results, for: query)
+        }
+        guard let match = ShelfPipeline.bestSearchMatch(for: item.guess, in: results) else { return nil }
+        var found = item
+        found.match = match
+        if let index = items.firstIndex(where: { $0.id == item.id }), items[index].match == nil {
+            items[index].match = match
+            await markLookingFor(targets: Self.libraryTargets())
+            save()
+        }
+        return book(for: found)
+    }
+
     /// A spine read again, better, while it was being looked up keeps its place in line: only the old text was searched.
     private func markSearched(_ guess: SpineGuess) {
         guard let item = items.first(where: { $0.id == guess.id }), item.guess.searchQuery != guess.searchQuery else {
@@ -924,6 +1013,7 @@ final class ShelfScanManager {
         let byId = Dictionary(targets.map { ($0.bookId, $0) }, uniquingKeysWith: { first, _ in first })
         for index in items.indices {
             guard let match = items[index].match, let target = byId[match.bookId] else { continue }
+            items[index].relation = TasteManager.relation(for: match.bookId)
             if let lookingFor = ShelfPipeline.lookingFor(guess: items[index].guess, target: target) {
                 items[index].lookingFor = lookingFor
             }
@@ -1131,8 +1221,14 @@ final class ShelfScanManager {
 
 /// The parts of a scan that need the photo's pixels, apart so tests can stand in for them.
 struct ShelfScanReader: Sendable {
-    /// Lines of text on the photo.
+    /// Reading with Apple's models is off, because a scan has to finish in seconds and no part of the photo should have
+    /// to leave the phone for it. The code stays, so the two can be compared.
+    static let readsWithModels = false
+
+    /// Lines of text on the photo, or on the shelf cut out of it.
     var findText: @Sendable (CGImage) async -> [RecognizedTextBox]
+    /// A quick, rough look that tells the shelves in a photo apart. Without one, the photo is read whole.
+    var findShelves: (@Sendable (CGImage) async -> [RecognizedTextBox])?
     /// Whether a model on this phone can read images right now.
     var canReadImages: @MainActor @Sendable () -> Bool
     /// Whether the better, cloud model can take requests, so a section the smaller one read is worth reading again.
@@ -1142,8 +1238,9 @@ struct ShelfScanReader: Sendable {
 
     static let live = ShelfScanReader(
         findText: { await SpineTextRecognizer.recognize($0) },
+        findShelves: { await SpineTextRecognizer.skim($0) },
         canReadImages: {
-            if #available(iOS 27, *) {
+            if readsWithModels, #available(iOS 27, *) {
                 IntelligenceStatus.shared.refresh()
                 return IntelligenceStatus.shared.imageInputAvailable
             }

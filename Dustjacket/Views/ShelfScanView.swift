@@ -2,7 +2,7 @@ import PhotosUI
 import SwiftUI
 
 /// Scan a bookstore shelf: Dustjacket reads the spines, flags books on the user's wishlist and Want to Read
-/// with where they are, and ranks the rest by fit. Presented full screen from Search and from App Intents.
+/// with where they are, and lists the rest to tap. Presented full screen from Search and from App Intents.
 ///
 /// With `.addToLibrary`, the user photographs their own shelf instead and adds the books to their copies,
 /// each in the edition that matches its spine.
@@ -16,13 +16,12 @@ struct ShelfScanView: View {
     @State private var addedTick = 0
     @State private var editionItem: ShelfItem?
     @State private var rematchItem: ShelfItem?
-    @AppStorage(ShelfScanManager.Detail.storageKey) private var detail: ShelfScanManager.Detail = .maximum
+    @State private var lookup: SpineLookup?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
 
     private enum PhotoLoad { case none, loading, failed }
 
-    private let status = IntelligenceStatus.shared
     private let watchList = WatchListStore.shared
 
     init(purpose: ShelfScanManager.Purpose = .discover) {
@@ -93,6 +92,7 @@ struct ShelfScanView: View {
             }
         }
         .navigationDestination(for: Book.self) { BookDetailView(book: $0) }
+        .navigationDestination(item: $lookup) { SpineLookupView(item: $0.item, manager: manager) }
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
                 Button("Close") {
@@ -110,9 +110,9 @@ struct ShelfScanView: View {
             }
         }
         .fullScreenCover(isPresented: $showCamera) {
-            ShelfCameraView { image in
+            ShelfCameraView { photo in
                 showCamera = false
-                if let image { manager.start(image) }
+                if let photo { manager.start(photo.image, isOneShelf: photo.isOneShelf, takenAt: photo.takenAt) }
             }
         }
         // Ends when the screen closes, so a photo still downloading from iCloud can't start a scan nobody sees.
@@ -133,7 +133,6 @@ struct ShelfScanView: View {
             if phase == .finished, !manager.lookingForItems.isEmpty { foundTick += 1 }
         }
         .task {
-            status.refresh()
             watchList.loadIfNeeded()
             await manager.loadSavedScan()
         }
@@ -192,7 +191,7 @@ struct ShelfScanView: View {
                     .font(.headline)
                 Text(isAdding
                      ? "Dustjacket reads every spine, finds each book on Hardcover and picks the edition that matches it. You choose which ones to add to your copies."
-                     : "Dustjacket finds books from your wishlist and Want to Read, shows where they are, and ranks the rest by how well they fit your reading.")
+                     : "Dustjacket finds books from your wishlist and Want to Read, and shows where they are. The other books are listed too. Tap one to look it up.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
@@ -223,15 +222,11 @@ struct ShelfScanView: View {
         }
 
         Section {
-            Label("Fit two to four shelves in the photo. Each shelf is read separately.", systemImage: "arrow.up.left.and.arrow.down.right")
+            Label("Scan one shelf at a time, and fill the frame with it.", systemImage: "arrow.up.left.and.arrow.down.right")
             Label("Hold the phone level and avoid glare on shiny spines.", systemImage: "sun.max")
             Label("Spines read best in good light.", systemImage: "lightbulb")
         } header: {
             Text("For Best Results")
-        } footer: {
-            if !status.imageInputAvailable {
-                Text("Without Apple Intelligence, Dustjacket reads spines with text recognition only, which finds fewer books.")
-            }
         }
         .font(.subheadline)
 
@@ -249,20 +244,6 @@ struct ShelfScanView: View {
             } footer: {
                 Text("Every scan also flags books from these, like American Girl or Star Trek.")
             }
-        }
-
-        Section {
-            Picker("Detail", selection: $detail) {
-                ForEach(ShelfScanManager.Detail.allCases) { Text($0.title).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            AIQuotaNotice()
-        } header: {
-            Text("Detail")
-        } footer: {
-            Text(detail == .maximum
-                 ? "Reads the photo shelf by shelf in sections at full resolution, so small spines and logos are legible. Uses up to \(ShelfTiling.defaultMaxTiles) Apple Intelligence requests per scan."
-                 : "Reads the whole photo at once in a single Apple Intelligence request. Faster and lighter on your daily limit, but small spine text is harder to read.")
         }
     }
 
@@ -284,7 +265,12 @@ struct ShelfScanView: View {
     @ViewBuilder
     private var footerText: some View {
         if manager.usedOCRFallback {
-            Text("Read with on-device text recognition. Tap a highlighted book to jump to it.")
+            VStack(alignment: .leading, spacing: 4) {
+                if let first = manager.firstResultSeconds {
+                    Text("First books after \(seconds(first)), finished after \(seconds(manager.secondsWorked)).")
+                }
+                Text("Read on your iPhone. Tap a highlighted book to jump to it.")
+            }
         } else {
             VStack(alignment: .leading, spacing: 4) {
                 AIEngineFootnote(engine: manager.engine, subject: "Spines read")
@@ -299,6 +285,10 @@ struct ShelfScanView: View {
         }
     }
 
+    private func seconds(_ value: Double) -> String {
+        Duration.seconds(value).formatted(.units(allowed: [.minutes, .seconds], width: .abbreviated, fractionalPart: .show(length: 1)))
+    }
+
     private var timeWorked: String {
         Duration.seconds(manager.secondsWorked).formatted(.units(allowed: [.minutes, .seconds], width: .wide))
     }
@@ -309,6 +299,13 @@ struct ShelfScanView: View {
         if manager.phase.isWorking, !manager.items.isEmpty {
             Section {
                 Button("Stop and Keep These Books", systemImage: "stop.circle") { manager.stop() }
+            }
+        }
+        if manager.phase == .finished, !manager.otherShelves.isEmpty {
+            Section("Read Another Shelf") {
+                ForEach(manager.otherShelves, id: \.self) { row in
+                    Button(ShelfPositionText.shelf(row: row, rowCount: manager.shelfCount), systemImage: "books.vertical") { manager.readShelf(row) }
+                }
             }
         }
         if manager.phase == .finished, manager.booksMissingEditions > 0 {
@@ -385,7 +382,7 @@ struct ShelfScanView: View {
             } header: {
                 Text("Looking For")
             } footer: {
-                Text("Wishlist books show whether the copy looks like the edition you saved. Series and author finds marked \"Possibly\" are Apple Intelligence's judgment, so check the spine.")
+                Text("Wishlist books show whether the copy looks like the edition you saved.")
             }
             .revealTransition()
         }
@@ -399,11 +396,19 @@ struct ShelfScanView: View {
             .revealTransition()
         }
 
-        if !manager.unscoredItems.isEmpty {
-            Section(manager.phase.isWorking ? "Found So Far" : "Also on the Shelf") {
-                ForEach(manager.unscoredItems) { item in
-                    row(item)
+        if !manager.otherItems.isEmpty {
+            Section {
+                ForEach(manager.otherItems) { item in
+                    if item.match != nil {
+                        row(item)
+                    } else {
+                        readRow(item)
+                    }
                 }
+            } header: {
+                Text("On This Shelf (\(manager.otherItems.count))")
+            } footer: {
+                Text("As read from the spines, so some letters may be wrong. Tap one to look it up on Hardcover.")
             }
         }
 
@@ -417,40 +422,6 @@ struct ShelfScanView: View {
             }
         }
 
-        if manager.phase == .finished, manager.remainingSearchCount > 0 {
-            Section {
-                Button {
-                    manager.searchMore()
-                } label: {
-                    Label("Check \(min(manager.remainingSearchCount, ShelfScanManager.maxSearches)) More Books", systemImage: "magnifyingglass")
-                }
-            } footer: {
-                Text("\(manager.remainingSearchCount) spines haven't been looked up yet. Dustjacket checks the likeliest picks first, about one book a second.")
-            }
-        }
-
-        if manager.phase == .finished, !manager.unidentified.isEmpty {
-            Section {
-                DisclosureGroup("Couldn't Identify (\(manager.unidentified.count))") {
-                    ForEach(manager.unidentified) { item in
-                        NavigationLink {
-                            SpineSearchView(initialQuery: item.guess.searchQuery)
-                        } label: {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(item.guess.title)
-                                    .font(.subheadline)
-                                Text(item.positionText)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .id(item.id)
-                    }
-                }
-            } footer: {
-                Text("Tap one to search for it.")
-            }
-        }
     }
 
     // MARK: - Adding a shelf
@@ -585,6 +556,37 @@ struct ShelfScanView: View {
         .transition(.move(edge: .bottom).combined(with: .opacity))
     }
 
+    /// A spine that hasn't been looked up.
+    private func readRow(_ item: ShelfItem) -> some View {
+        Button {
+            lookup = SpineLookup(item: item)
+        } label: {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(item.guess.title)
+                        .font(.system(.subheadline, design: .serif, weight: .semibold))
+                        .lineLimit(2)
+                    if let rest = item.guess.spineText?.components(separatedBy: "\n").dropFirst(), !rest.isEmpty {
+                        Text(rest.joined(separator: " · "))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "magnifyingglass")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
+            .contentShape(Rectangle())
+        }
+        .tint(.primary)
+        .accessibilityHint("Looks it up on Hardcover")
+        .id(item.id)
+        .listRowBackground(selectedItemID == item.id ? Color.accentColor.opacity(0.12) : nil)
+    }
+
     @ViewBuilder
     private func row(_ item: ShelfItem) -> some View {
         Group {
@@ -645,7 +647,7 @@ struct ShelfItemRow: View {
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
-            } else if let relation = item.verdict?.relation {
+            } else if let relation = item.relation ?? item.verdict?.relation {
                 Text(relation.shortLabel)
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.secondary)
@@ -749,6 +751,42 @@ struct CameraPicker: UIViewControllerRepresentable {
 
         func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
             onFinish(nil)
+        }
+    }
+}
+
+// MARK: - Looking up one spine
+
+/// The spine being looked up. Told apart by its id, so the page stays open while the list behind it changes.
+private struct SpineLookup: Hashable {
+    let item: ShelfItem
+
+    static func == (lhs: SpineLookup, rhs: SpineLookup) -> Bool { lhs.item.id == rhs.item.id }
+    func hash(into hasher: inout Hasher) { hasher.combine(item.id) }
+}
+
+/// Looks up a spine the user tapped, then shows the book, or a search to put right when nothing clearly matches.
+struct SpineLookupView: View {
+    let item: ShelfItem
+    let manager: ShelfScanManager
+
+    @State private var book: Book?
+    @State private var isDone = false
+
+    var body: some View {
+        if let book {
+            BookDetailView(book: book)
+        } else if isDone {
+            SpineSearchView(initialQuery: item.guess.searchQuery)
+        } else {
+            List { WorkingRow(title: "Looking it up…") }
+                .navigationTitle(item.guess.title)
+                .navigationBarTitleDisplayMode(.inline)
+                .task {
+                    // A failed request goes to the search, which says what went wrong.
+                    book = try? await manager.lookUp(item)
+                    isDone = true
+                }
         }
     }
 }

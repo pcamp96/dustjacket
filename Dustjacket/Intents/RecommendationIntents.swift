@@ -40,7 +40,7 @@ struct WouldILikeBookIntent: AppIntent {
 /// Opens the shelf scan in the app.
 struct ScanShelfIntent: AppIntent {
     static let title: LocalizedStringResource = "Scan a Bookshelf"
-    static let description = IntentDescription("Opens Dustjacket's shelf scan to find wishlist books and good fits on a shelf.")
+    static let description = IntentDescription("Opens Dustjacket's shelf scan to find wishlist books on a shelf.")
     static let openAppWhenRun = true
 
     @MainActor

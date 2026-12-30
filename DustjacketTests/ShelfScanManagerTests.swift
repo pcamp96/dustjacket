@@ -79,8 +79,9 @@ final class ShelfScanManagerTests: XCTestCase {
     private final class Catalogue: TasteDataSource, @unchecked Sendable {
         var searches: [String] = []
         var failing = false
-        func fetchTasteLibrary() async throws -> [TasteBook] { [] }
-        func fetchTasteBooks(ids: [Int]) async throws -> [TasteBook] { [] }
+        var tasteRequests = 0
+        func fetchTasteLibrary() async throws -> [TasteBook] { tasteRequests += 1; return [] }
+        func fetchTasteBooks(ids: [Int]) async throws -> [TasteBook] { tasteRequests += 1; return [] }
         func searchBooks(query: String, page: Int, perPage: Int) async throws -> [HardcoverSearchResult] {
             if failing { throw URLError(.notConnectedToInternet) }
             searches.append(query)
@@ -115,6 +116,7 @@ final class ShelfScanManagerTests: XCTestCase {
         _ shelf: Shelf,
         _ catalogue: Catalogue,
         purpose: ShelfScanManager.Purpose = .addToLibrary,
+        looksUpBooks: Bool? = nil,
         loadEditions: @escaping @MainActor (Int) async throws -> [Edition] = { _ in [] }
     ) -> ShelfScanManager {
         ShelfScanManager(
@@ -124,6 +126,7 @@ final class ShelfScanManagerTests: XCTestCase {
             reader: shelf.reader,
             store: ShelfScanStore(root: root),
             lookups: ShelfLookupCache(file: root.appending(path: "lookups.json")),
+            looksUpBooks: looksUpBooks,
             setKeepAwake: { [weak self] in self?.awake.append($0) }
         )
     }
@@ -617,8 +620,113 @@ final class ShelfScanManagerTests: XCTestCase {
         for photo in photos { try Data("not a photo".utf8).write(to: photo) }
     }
 
+    // MARK: - A store shelf, read on the phone
+
+    /// Three shelves of three spines, and a reader that knows which shelf it was given by its place in the photo.
+    @MainActor
+    private final class Store {
+        var reads = 0, skims = 0, spinesPerShelf = 3
+        private nonisolated static func spines(_ count: Int, y: CGFloat, height: CGFloat, name: (Int) -> String) -> [RecognizedTextBox] {
+            (0..<count).map { index in
+                let x = 0.2 + CGFloat(index) * 0.2
+                return RecognizedTextBox(text: name(index), box: CGRect(x: x, y: y, width: 0.02, height: height),
+                                         line: TextLine(start: CGPoint(x: x, y: y), end: CGPoint(x: x, y: y + height), thickness: 0.02))
+            }
+        }
+        var reader: ShelfScanReader {
+            ShelfScanReader(
+                findText: { _ in await self.read() },
+                findShelves: { _ in await self.skim() },
+                canReadImages: { false },
+                read: { _, _, _, _ in throw AIError.unavailable("No model may read a store shelf") }
+            )
+        }
+        private func skim() -> [RecognizedTextBox] {
+            skims += 1
+            return [0.05, 0.4, 0.75].flatMap { Self.spines(spinesPerShelf, y: $0, height: 0.2) { "rough \($0)" } }
+        }
+        private func read() -> [RecognizedTextBox] {
+            reads += 1
+            let names = [["MIDDLEMARCH ELIOT", "PERSUASION AUSTEN", "BELOVED MORRISON"], ["ULYSSES JOYCE", "DUNE HERBERT", "EMMA AUSTEN"], ["WALDEN THOREAU", "SULA MORRISON", "KIM KIPLING"]][reads - 1]
+            return Self.spines(3, y: 0.2, height: 0.5) { names[$0] }
+        }
+    }
+
+    private func makeStoreManager(_ store: Store, _ catalogue: Catalogue) -> ShelfScanManager {
+        ShelfScanManager(purpose: .discover, dataSource: catalogue, loadEditions: { _ in [] }, reader: store.reader,
+                         store: ShelfScanStore(root: root), lookups: ShelfLookupCache(file: root.appending(path: "lookups.json")), setKeepAwake: { _ in })
+    }
+
+    func testAStoreScanReadsTheMiddleShelfAndAsksNobody() async throws {
+        let store = Store(), catalogue = Catalogue()
+        catalogue.failing = true  // No connection: it must not matter.
+        let manager = makeStoreManager(store, catalogue)
+        manager.start(Self.image)
+        try await wait("the end") { manager.phase == .finished }
+        XCTAssertEqual(manager.otherItems.map(\.guess.title), ["MIDDLEMARCH ELIOT", "PERSUASION AUSTEN", "BELOVED MORRISON"])
+        XCTAssertEqual(catalogue.tasteRequests, 0)
+        XCTAssertEqual([store.skims, store.reads], [1, 1])
+        XCTAssertEqual(manager.items.first?.guess.shelfRow, 2, "The one nearest the middle")
+        XCTAssertEqual(manager.otherShelves, [1, 3])
+        XCTAssertNotNil(manager.firstResultSeconds)
+        let place = try XCTUnwrap(manager.items.first?.guess.box)
+        XCTAssertTrue((0.38...0.62).contains(place.midY), "Placed on the whole photo, not on the piece that was read")
+
+        manager.readShelf(3)
+        try await wait("the bottom shelf") { manager.phase == .finished && manager.items.count == 6 }
+        XCTAssertEqual(manager.items.map(\.guess.shelfRow), [2, 2, 2, 3, 3, 3])
+        XCTAssertEqual(manager.otherShelves, [1])
+        XCTAssertEqual(store.skims, 1)
+        manager.leave()
+    }
+
+    func testTappingASpineLooksUpOnlyThatOne() async throws {
+        let catalogue = Catalogue(), manager = makeStoreManager(Store(), catalogue)
+        manager.start(Self.image)
+        try await wait("the end") { manager.phase == .finished }
+        let item = try XCTUnwrap(manager.otherItems.first)
+        let book = try await manager.lookUp(item)
+        XCTAssertEqual(book?.title, "MIDDLEMARCH ELIOT")
+        XCTAssertEqual(catalogue.searches.count, 1)
+        XCTAssertEqual(manager.items.first?.match?.bookId, book?.id, "The list shows it too")
+        _ = try await manager.lookUp(item)
+        XCTAssertEqual(catalogue.searches.count, 1, "Known now")
+        XCTAssertEqual(manager.otherItems.count, 3, "It keeps its place")
+        manager.leave()
+    }
+
+    func testAScanCutOffWhileReadingAnotherShelfCarriesOnThere() async throws {
+        let store = Store(), manager = makeStoreManager(store, Catalogue())
+        manager.start(Self.image)
+        try await wait("the end") { manager.phase == .finished }
+        try await Task.sleep(for: .milliseconds(200))
+        let disk = ShelfScanStore(root: root)
+        let found = await disk.record(purpose: .discover, account: 7)
+        var saved = try XCTUnwrap(found)
+        saved.shelfToRead = 1
+        saved.status = .working
+        await disk.save(saved, purpose: .discover)
+
+        let next = makeStoreManager(store, Catalogue())
+        await next.loadSavedScan()
+        try await wait("the top shelf") { next.phase == .finished && next.items.count == 6 }
+        XCTAssertEqual(next.otherShelves, [3])
+        next.leave()
+    }
+
+    func testAPhotoTakenWithTheGuideIsCutToIt() async throws {
+        let store = Store(), manager = makeStoreManager(store, Catalogue())
+        manager.start(Self.image, isOneShelf: true)
+        try await wait("the end") { manager.phase == .finished }
+        XCTAssertEqual(store.skims, 0, "There's one shelf, so no need to look for more")
+        XCTAssertTrue(manager.otherShelves.isEmpty)
+        let photo = try XCTUnwrap(manager.photo)
+        XCTAssertEqual(photo.size.height / photo.size.width, ShelfGuide.heightPerWidth, accuracy: 0.03)
+        manager.leave()
+    }
+
     func testAStoreScanNeedsNoEditions() async throws {
-        let manager = makeManager(Shelf(), Catalogue(), purpose: .discover)
+        let manager = makeManager(Shelf(), Catalogue(), purpose: .discover, looksUpBooks: true)
         manager.start(Self.image)
         try await wait("the end") { manager.phase == .finished }
         XCTAssertEqual(titles(manager).count, 6)

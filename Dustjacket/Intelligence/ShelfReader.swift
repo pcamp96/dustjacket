@@ -89,13 +89,22 @@ enum SpineTextRecognizer {
     /// Squares read at once. Each holds a few megabytes of pixels.
     static let concurrentSquares = 4
 
-    private enum Turn: Sendable { case none, clockwise, counterclockwise }
+    private enum Turn: Sendable { case clockwise, counterclockwise }
 
     static func recognize(_ image: CGImage) async -> [RecognizedTextBox] {
-        guard let scaled = ShelfImagePreparation.scaled(image, longEdge: readingEdge) else { return [] }
+        await recognize(image, longEdge: readingEdge, turns: [.clockwise, .counterclockwise])
+    }
+
+    /// A quick look at a photo of several shelves, to tell them apart. Misses most small titles.
+    static func skim(_ image: CGImage) async -> [RecognizedTextBox] {
+        await recognize(image, longEdge: readingEdge / 2, turns: [.clockwise])
+    }
+
+    private static func recognize(_ image: CGImage, longEdge: CGFloat, turns: [Turn]) async -> [RecognizedTextBox] {
+        guard let scaled = ShelfImagePreparation.scaled(image, longEdge: longEdge) else { return [] }
         let size = CGSize(width: scaled.width, height: scaled.height)
         var squares: [(CGRect, Turn)] = []
-        for turn in [Turn.clockwise, .counterclockwise] {
+        for turn in turns {
             for y in ShelfTiling.spans(length: size.height, tile: squareEdge, overlap: squareEdge * 0.3) {
                 for x in ShelfTiling.spans(length: size.width, tile: squareEdge, overlap: squareEdge * 0.12) {
                     let rect = CGRect(x: x.lowerBound, y: y.lowerBound, width: x.upperBound - x.lowerBound, height: y.upperBound - y.lowerBound)
@@ -103,8 +112,6 @@ enum SpineTextRecognizer {
                 }
             }
         }
-        // Shelf labels and covers facing out read upright, and are large enough to find in one go.
-        squares.append((CGRect(origin: .zero, size: size), .none))
 
         let work = squares
         let lines = await withTaskGroup(of: [RecognizedTextBox].self) { group in
@@ -129,7 +136,7 @@ enum SpineTextRecognizer {
 
     private static func read(_ rect: CGRect, turned turn: Turn, of image: CGImage) async -> [RecognizedTextBox] {
         guard let square = image.cropping(to: rect),
-              let turned = turn == .none ? square : ShelfImagePreparation.rotated(square, clockwise: turn == .clockwise) else { return [] }
+              let turned = ShelfImagePreparation.rotated(square, clockwise: turn == .clockwise) else { return [] }
         var request = RecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = true
@@ -141,7 +148,6 @@ enum SpineTextRecognizer {
             let x = point.x, y = 1 - point.y
             let inSquare: CGPoint
             switch turn {
-            case .none: inSquare = CGPoint(x: x, y: y)
             case .clockwise: inSquare = CGPoint(x: y, y: 1 - x)
             case .counterclockwise: inSquare = CGPoint(x: 1 - y, y: x)
             }

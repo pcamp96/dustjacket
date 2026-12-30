@@ -63,6 +63,51 @@ struct ShelfTilingTests {
         #expect(ShelfPositionText.shelf(row: 2, rowCount: 3) == "2nd shelf from the top")
     }
 
+    /// Books lean, so the middles of their titles drift up and down the shelf. The gap between shelves stays empty.
+    @Test func leaningBooksDontJoinTwoShelves() {
+        func shelf(top: CGFloat) -> [RecognizedTextBox] {
+            (0..<12).map { index in
+                let shift = CGFloat(index % 4) * 0.03
+                return RecognizedTextBox(text: "SPINE", box: CGRect(x: 0.05 + CGFloat(index) * 0.07, y: top + shift, width: 0.02, height: 0.11))
+            }
+        }
+        let boxes = shelf(top: 0.08) + shelf(top: 0.33) + shelf(top: 0.62)
+        let bands = ShelfTiling.shelfBands(from: boxes)
+        #expect(bands?.count == 3)
+        #expect(ShelfTiling.centralShelf(of: bands ?? [], boxes: boxes) == 2)
+        // One shelf, with titles in the middle and authors at the top, isn't two.
+        let one = shelf(top: 0.3)
+        #expect(ShelfTiling.shelfBands(from: one)?.count == 1)
+    }
+
+    @Test func aShelfCutOffByThePhotoIsNotReadFirst() {
+        func row(_ y: CGFloat, _ count: Int) -> [RecognizedTextBox] {
+            (0..<count).map { RecognizedTextBox(text: "SPINE", box: CGRect(x: CGFloat($0) * 0.03, y: y, width: 0.01, height: 0.1)) }
+        }
+        let boxes = row(0.45, 4) + row(0.7, 20)
+        #expect(ShelfTiling.centralShelf(of: [0...0.6, 0.6...1], boxes: boxes) == 2)
+    }
+
+    @Test func textFoundOnAPieceIsPutBackOnThePhoto() throws {
+        // The bottom right quarter of a photo twice as wide as it's tall.
+        let piece = CGRect(x: 0.5, y: 0.5, width: 0.5, height: 0.5)
+        let found = RecognizedTextBox(text: "EMMA", box: CGRect(x: 0.5, y: 0, width: 0.1, height: 1),
+                                      line: TextLine(start: CGPoint(x: 0.5, y: 0), end: CGPoint(x: 0.5, y: 0.5), thickness: 0.1))
+        let placed = found.placed(in: piece, heightPerWidth: 0.5)
+        #expect(placed.box == CGRect(x: 0.75, y: 0.5, width: 0.05, height: 0.5))
+        let line = try #require(placed.line)
+        #expect(line.start == CGPoint(x: 0.75, y: 0.25))
+        #expect(line.end == CGPoint(x: 0.75, y: 0.5))
+        #expect(line.thickness == 0.05)
+    }
+
+    @Test func theGuideIsAStripAcrossTheShelfHoweverThePhoneIsHeld() {
+        #expect(ShelfGuide.strip(in: CGSize(width: 300, height: 400)) == CGRect(x: 0, y: 140, width: 300, height: 120))
+        #expect(ShelfGuide.strip(onScreen: CGSize(width: 300, height: 400), isSideways: false) == CGRect(x: 0, y: 140, width: 300, height: 120))
+        // Sideways, the photo is 400 wide and 300 tall, and its strip runs up the screen.
+        #expect(ShelfGuide.strip(onScreen: CGSize(width: 300, height: 400), isSideways: true) == CGRect(x: 70, y: 0, width: 160, height: 400))
+    }
+
     @Test func withoutShelvesItIsAGrid() {
         let plan = ShelfTiling.plan(pixelSize: CGSize(width: 4032, height: 3024), bands: nil)
         #expect(!plan.bandsAreShelves)

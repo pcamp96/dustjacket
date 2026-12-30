@@ -143,7 +143,7 @@ struct SearchView: View {
             .listRowBackground(Color.clear)
             .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 8, trailing: 16))
         } footer: {
-            Text("Photograph a bookstore shelf to find books from your wishlist and see which ones fit your taste, or photograph your own shelf to add its books to your copies.")
+            Text("Photograph a bookstore shelf to find books from your wishlist, or photograph your own shelf to add its books to your copies.")
         }
 
         if !recents.queries.isEmpty {

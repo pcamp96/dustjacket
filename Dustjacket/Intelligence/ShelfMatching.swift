@@ -550,6 +550,21 @@ struct RecognizedTextBox: Codable, Equatable, Sendable {
     var line: TextLine?
     /// Vision's confidence, 0–1.
     var confidence: Double = 1
+
+    /// Text found on a piece of a photo, at its place on the whole photo.
+    /// - Parameter area: the piece, normalized to the photo.
+    /// - Parameter heightPerWidth: the photo's shape. Lines are in units of the width on both axes.
+    func placed(in area: CGRect, heightPerWidth: CGFloat) -> RecognizedTextBox {
+        func place(_ point: CGPoint) -> CGPoint {
+            CGPoint(x: area.minX + point.x * area.width, y: area.minY * heightPerWidth + point.y * area.width)
+        }
+        return RecognizedTextBox(
+            text: text,
+            box: CGRect(x: area.minX + box.minX * area.width, y: area.minY + box.minY * area.height, width: box.width * area.width, height: box.height * area.height),
+            line: line.map { TextLine(start: place($0.start), end: place($0.end), thickness: $0.thickness * area.width) },
+            confidence: confidence
+        )
+    }
 }
 
 enum SpineLocator {

@@ -33,6 +33,16 @@ struct ShelfScanRecord: Codable, Sendable {
     /// Lines found by text recognition. Nil until it has run.
     var boxes: [RecognizedTextBox]?
     var bands: [ClosedRange<CGFloat>]?
+    /// Where the books are on each shelf in `bands`, when the photo is read one shelf at a time.
+    var shelfAreas: [CGRect]?
+    /// The shelf to read next, and those read already, 1-based from the top. Both nil when the photo is read whole,
+    /// as in scans from builds up to 94.
+    var shelfToRead: Int?
+    var shelvesRead: [Int]?
+    /// The camera's guide cut the photo to one shelf, so there are no others to look for.
+    var isOneShelf: Bool?
+    /// From taking the photo to the first books on screen.
+    var firstResultSeconds: Double?
     var plan: ShelfTilePlan?
     /// Spines worked out from the text alone. Shown until a model has read that part of the photo.
     var textSpines: [SpineGuess] = []
@@ -54,6 +64,12 @@ struct ShelfScanRecord: Codable, Sendable {
     var booksWithoutEditions: Set<Int> = []
     var selectedBookIds: Set<Int> = []
     var addedBookIds: Set<Int> = []
+
+    /// Shelves in the photo that haven't been read, 1-based from the top.
+    var otherShelves: [Int] {
+        guard let bands, let shelvesRead else { return [] }
+        return bands.indices.map { $0 + 1 }.filter { !shelvesRead.contains($0) }
+    }
 
     /// Sections still to read.
     var unreadTiles: [ShelfTile] {
@@ -123,6 +139,7 @@ enum ShelfAssembler {
                 item.match = match
                 item.verdict = old.verdict
                 item.lookingFor = old.lookingFor
+                item.relation = old.relation
             } else if old.match == nil {
                 item.lookingFor = old.lookingFor
             }

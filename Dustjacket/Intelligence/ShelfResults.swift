@@ -6,6 +6,8 @@ struct ShelfItem: Identifiable, Codable, Sendable {
     var match: ShelfMatch?
     var verdict: TasteVerdict?
     var lookingFor: LookingFor?
+    /// Already read, owned and so on. Known without asking Hardcover.
+    var relation: LibraryRelation?
     /// "Top shelf, 3rd from the left".
     var positionText: String
 
