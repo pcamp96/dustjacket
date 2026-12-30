@@ -765,8 +765,8 @@ final class MutationQueue: ObservableObject {
         if let authError = error as? AuthSession.AuthError {
             switch authError {
             case .sessionExpired: return .unauthorized
-            // The token could not be renewed yet, so the write was never sent.
-            case .refreshUnavailable: return .notSent
+            // The token could not be renewed or read yet, so the write was never sent.
+            case .refreshUnavailable, .credentialUnreadable: return .notSent
             }
         }
         if let clientError = error as? GraphQLClientError {

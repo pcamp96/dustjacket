@@ -218,7 +218,7 @@ final class OAuthTests: XCTestCase {
             XCTAssertEqual(error as? AuthSession.AuthError, .sessionExpired)
         }
         await fulfillment(of: [expired], timeout: 2)
-        XCTAssertNil(store.load())
+        XCTAssertNil(try store.load())
         let has = await session.hasCredential
         XCTAssertFalse(has)
     }
@@ -234,7 +234,7 @@ final class OAuthTests: XCTestCase {
         let second = try await session.validAccessToken()
         XCTAssertEqual(second, "hc_at_old")
         XCTAssertEqual(transport.tokenRequestCount, 1, "An unknown outcome is not retried right away")
-        guard case .oauth(let kept)? = store.load() else { return XCTFail("Credential lost") }
+        guard case .oauth(let kept)? = try store.load() else { return XCTFail("Credential lost") }
         XCTAssertEqual(kept.refreshToken, "hc_rt_old", "Old pair kept")
         XCTAssertTrue(store.saves.isEmpty)
     }
@@ -303,7 +303,7 @@ final class OAuthTests: XCTestCase {
         let form = RoutingTransport.form(revoke)
         XCTAssertEqual(form["token"], "hc_rt_live")
         XCTAssertEqual(form["client_id"], HardcoverOAuth.clientId)
-        XCTAssertNil(store.load())
+        XCTAssertNil(try store.load())
     }
 
     // MARK: - Migration
@@ -314,9 +314,9 @@ final class OAuthTests: XCTestCase {
         defer { store.delete() }
         try KeychainManager.save(token: "legacy-pat")
 
-        XCTAssertEqual(store.load(), .personalToken("legacy-pat"))
-        XCTAssertNil(KeychainManager.loadToken(), "The old item is moved, not copied")
-        XCTAssertEqual(store.load(), .personalToken("legacy-pat"), "Still there on the next read")
+        XCTAssertEqual(try store.load(), .personalToken("legacy-pat"))
+        XCTAssertNil(try KeychainManager.loadToken(), "The old item is moved, not copied")
+        XCTAssertEqual(try store.load(), .personalToken("legacy-pat"), "Still there on the next read")
     }
 
     func testCredentialRoundTripsThroughKeychain() throws {
@@ -325,7 +325,81 @@ final class OAuthTests: XCTestCase {
         defer { store.delete() }
         let credential = Credential.oauth(OAuthCredential(accessToken: "a", refreshToken: "r", expiresAt: Date(timeIntervalSince1970: 100), scopes: ["read:me"]))
         try store.save(credential)
-        XCTAssertEqual(store.load(), credential)
+        XCTAssertEqual(try store.load(), credential)
+        try store.save(.personalToken("newer"))
+        XCTAssertEqual(try store.load(), .personalToken("newer"), "Saving again replaces it")
+    }
+
+    // MARK: - Locked iPhone
+
+    func testAnUnreadableKeychainItemIsNotAMissingOne() throws {
+        XCTAssertNil(try KeychainManager.value(status: errSecItemNotFound, result: nil))
+        XCTAssertThrowsError(try KeychainManager.value(status: errSecInteractionNotAllowed, result: nil))
+    }
+
+    @MainActor
+    func testALockedIPhoneDoesNotEndTheSession() async throws {
+        let store = InMemoryCredentialStore(expiringCredential(access: "hc_at_ok", expiresIn: 3600))
+        let transport = RoutingTransport.oauth(graphQL: { _ in .json(200, #"{"data":{"me":[{"id":7}]}}"#) }) { _ in .json(500, "") }
+        let session = AuthSession(store: store, oauth: HardcoverOAuth(transport: transport))
+        let expired = expectation(description: "session expired handler")
+        expired.isInverted = true
+        await session.setSessionExpiredHandler { expired.fulfill() }
+        let client = GraphQLClient(session: transport, rateLimiter: FakeClock().limiter(), auth: session)
+
+        store.isLocked = true
+        do {
+            let _: [IDRow] = try await client.execute(query: "{ me { id } }", variables: nil, responseKeyPath: "me", responseType: [IDRow].self)
+            XCTFail("Expected credentialUnreadable")
+        } catch {
+            XCTAssertEqual(error as? AuthSession.AuthError, .credentialUnreadable)
+            XCTAssertEqual(MutationQueue.classify(error, mutationType: "insert_user_book"), .notSent)
+        }
+        XCTAssertEqual(transport.graphQLRequestCount, 0)
+        await fulfillment(of: [expired], timeout: 0.2)
+
+        store.isLocked = false
+        let me: [IDRow] = try await client.execute(query: "{ me { id } }", variables: nil, responseKeyPath: "me", responseType: [IDRow].self)
+        XCTAssertEqual(me.first?.id, 7, "The same session works once unlocked")
+    }
+
+    func testALockedIPhoneDoesNotSpendTheRefreshToken() async throws {
+        let store = InMemoryCredentialStore(expiringCredential(expiresIn: 3600))
+        let transport = RoutingTransport.oauth { _ in
+            .json(200, #"{"access_token":"hc_at_new","refresh_token":"hc_rt_new","expires_in":604800}"#)
+        }
+        let session = AuthSession(store: store, oauth: HardcoverOAuth(transport: transport))
+        let read = try await session.validAccessToken()
+        XCTAssertNotNil(read, "Read before locking")
+
+        store.isLocked = true
+        do {
+            _ = try await session.refresh()
+            XCTFail("Expected credentialUnreadable")
+        } catch {
+            XCTAssertEqual(error as? AuthSession.AuthError, .credentialUnreadable)
+        }
+        XCTAssertEqual(transport.tokenRequestCount, 0)
+
+        store.isLocked = false
+        let renewed = try await session.refresh()
+        XCTAssertEqual(renewed.refreshToken, "hc_rt_new")
+    }
+
+    func testGoingOfflineAfterA401IsNotAnExpiredSession() async throws {
+        let store = InMemoryCredentialStore(expiringCredential(expiresIn: 3600))
+        let transport = RoutingTransport.oauth(graphQL: { _ in .json(401, "{}") }) { _ in .failure(URLError(.notConnectedToInternet)) }
+        let session = AuthSession(store: store, oauth: HardcoverOAuth(transport: transport))
+        let client = GraphQLClient(session: transport, rateLimiter: FakeClock().limiter(), auth: session)
+        do {
+            let _: [IDRow] = try await client.execute(query: "{ me { id } }", variables: nil, responseKeyPath: "me", responseType: [IDRow].self)
+            XCTFail("Expected an offline error")
+        } catch {
+            XCTAssertEqual((error as? URLError)?.code, .notConnectedToInternet)
+            XCTAssertEqual(MutationQueue.classify(error, mutationType: "insert_user_book"), .notSent)
+        }
+        let kept = await session.hasCredential
+        XCTAssertTrue(kept)
     }
 
     // MARK: - Routing and queue
@@ -359,6 +433,12 @@ final class InMemoryCredentialStore: CredentialStore, @unchecked Sendable {
     private let lock = NSLock()
     private var credential: Credential?
     private(set) var saves: [Credential] = []
+    private var locked = false
+    /// Reads and saves fail, as in the Keychain while the iPhone is locked.
+    var isLocked: Bool {
+        get { lock.withLock { locked } }
+        set { lock.withLock { locked = newValue } }
+    }
 
     init(_ credential: Credential?) {
         self.credential = credential
@@ -370,9 +450,15 @@ final class InMemoryCredentialStore: CredentialStore, @unchecked Sendable {
         }
     }
 
-    func load() -> Credential? { lock.withLock { credential } }
+    func load() throws -> Credential? {
+        try lock.withLock {
+            if locked { throw KeychainError.unreadable(errSecInteractionNotAllowed) }
+            return credential
+        }
+    }
     func save(_ credential: Credential) throws {
-        lock.withLock {
+        try lock.withLock {
+            if locked { throw KeychainError.saveFailed(errSecInteractionNotAllowed) }
             self.credential = credential
             saves.append(credential)
         }

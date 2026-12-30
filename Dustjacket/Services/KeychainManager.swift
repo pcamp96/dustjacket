@@ -10,22 +10,28 @@ enum KeychainManager {
 
     // MARK: - Items by account
 
+    /// Replaces the item in place, so a save that fails leaves the old one as it was.
     static func save(data: Data, account: String) throws {
-        delete(account: account)
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
+            kSecAttrAccount as String: account
+        ]
+        let values: [String: Any] = [
             kSecValueData as String: data,
             kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         ]
-        let status = SecItemAdd(query as CFDictionary, nil)
+        var status = SecItemUpdate(query as CFDictionary, values as CFDictionary)
+        if status == errSecItemNotFound {
+            status = SecItemAdd(query.merging(values) { $1 } as CFDictionary, nil)
+        }
         guard status == errSecSuccess else {
             throw KeychainError.saveFailed(status)
         }
     }
 
-    static func loadData(account: String) -> Data? {
+    /// Nil only when there is no such item. Throws when it can't be read, as while the iPhone is locked.
+    static func loadData(account: String) throws -> Data? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -35,8 +41,15 @@ enum KeychainManager {
         ]
         var result: AnyObject?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess, let data = result as? Data else { return nil }
-        return data
+        return try value(status: status, result: result)
+    }
+
+    static func value(status: OSStatus, result: AnyObject?) throws -> Data? {
+        switch status {
+        case errSecSuccess: return result as? Data
+        case errSecItemNotFound: return nil
+        default: throw KeychainError.unreadable(status)
+        }
     }
 
     static func delete(account: String) {
@@ -57,8 +70,8 @@ enum KeychainManager {
         try save(data: data, account: tokenKey)
     }
 
-    static func loadToken() -> String? {
-        loadData(account: tokenKey).flatMap { String(data: $0, encoding: .utf8) }
+    static func loadToken() throws -> String? {
+        try loadData(account: tokenKey).flatMap { String(data: $0, encoding: .utf8) }
     }
 
     static func deleteToken() {
@@ -69,6 +82,8 @@ enum KeychainManager {
 enum KeychainError: LocalizedError {
     case encodingFailed
     case saveFailed(OSStatus)
+    /// The item may exist, but can't be read now.
+    case unreadable(OSStatus)
 
     var errorDescription: String? {
         switch self {
@@ -76,6 +91,8 @@ enum KeychainError: LocalizedError {
             return "Failed to encode token data"
         case .saveFailed(let status):
             return "Keychain save failed with status: \(status)"
+        case .unreadable(let status):
+            return "Keychain read failed with status: \(status)"
         }
     }
 }

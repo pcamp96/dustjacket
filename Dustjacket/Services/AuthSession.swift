@@ -53,7 +53,8 @@ struct OAuthCredential: Codable, Sendable, Equatable {
 // MARK: - Storage
 
 protocol CredentialStore: Sendable {
-    func load() -> Credential?
+    /// Nil when signed out. Throws when the credential can't be read now, as while the iPhone is locked.
+    func load() throws -> Credential?
     func save(_ credential: Credential) throws
     func delete()
 }
@@ -63,12 +64,12 @@ protocol CredentialStore: Sendable {
 struct KeychainCredentialStore: CredentialStore {
     static let account = "hardcover_credential"
 
-    func load() -> Credential? {
-        if let data = KeychainManager.loadData(account: Self.account),
+    func load() throws -> Credential? {
+        if let data = try KeychainManager.loadData(account: Self.account),
            let credential = try? JSONDecoder().decode(Credential.self, from: data) {
             return credential
         }
-        guard let legacy = KeychainManager.loadToken(), let token = TokenInput.normalized(legacy) else { return nil }
+        guard let legacy = try KeychainManager.loadToken(), let token = TokenInput.normalized(legacy) else { return nil }
         let migrated = Credential.personalToken(token)
         if (try? save(migrated)) != nil {
             KeychainManager.deleteToken()
@@ -131,11 +132,15 @@ actor AuthSession: BearerTokenProvider {
         case sessionExpired
         /// A refresh failed in a way that may have reached Hardcover; it is not retried right away.
         case refreshUnavailable
+        /// The credential can't be read, as while the iPhone is locked (a Siri request). It isn't a sign-out:
+        /// nothing is sent or removed, and the next call reads it again.
+        case credentialUnreadable
 
         var errorDescription: String? {
             switch self {
             case .sessionExpired: return AuthSession.sessionExpiredMessage
             case .refreshUnavailable: return "Couldn't renew your Hardcover sign-in. Dustjacket will try again shortly."
+            case .credentialUnreadable: return "Unlock your iPhone so Dustjacket can use your Hardcover sign-in."
             }
         }
     }
@@ -175,23 +180,32 @@ actor AuthSession: BearerTokenProvider {
     // MARK: Reading
 
     var credential: Credential? {
-        currentCredential()
+        try? currentCredential()
     }
 
-    var hasCredential: Bool { currentCredential() != nil }
+    var hasCredential: Bool { credential != nil }
 
-    private func currentCredential() -> Credential? {
+    private func currentCredential() throws -> Credential? {
         let current = epoch.withLock { $0 }
         if !loaded || cachedEpoch != current {
-            cached = store.load()
+            cached = try readStore()
             loaded = true
             cachedEpoch = current
         }
         return cached
     }
 
+    private func readStore() throws -> Credential? {
+        do {
+            return try store.load()
+        } catch {
+            Logger.auth.notice("The sign-in can't be read now: \(error.localizedDescription, privacy: .public)")
+            throw AuthError.credentialUnreadable
+        }
+    }
+
     func validAccessToken() async throws -> String? {
-        guard let credential = currentCredential() else { return nil }
+        guard let credential = try currentCredential() else { return nil }
         switch credential {
         case .personalToken(let token):
             return token
@@ -209,7 +223,7 @@ actor AuthSession: BearerTokenProvider {
     }
 
     func tokenAfterUnauthorized(rejected: String) async throws -> String? {
-        guard case .oauth(let oauthCredential) = currentCredential() else { return nil }
+        guard case .oauth(let oauthCredential) = try currentCredential() else { return nil }
         // Another caller refreshed while this request was in flight.
         if oauthCredential.accessToken != rejected { return oauthCredential.accessToken }
         return try await refresh().accessToken
@@ -219,7 +233,7 @@ actor AuthSession: BearerTokenProvider {
     /// live authorization is left behind) and asks the app to get a new session. A token that is no longer
     /// the stored one (a refresh or a new sign-in happened meanwhile) is ignored.
     func tokenRejected(_ rejected: String) async {
-        guard let credential = currentCredential(), credential.bearerToken == rejected else { return }
+        guard let credential = try? currentCredential(), credential.bearerToken == rejected else { return }
         let rejectedEpoch = epoch.withLock { $0 }
         await endSession(expectedEpoch: rejectedEpoch)
         if case .oauth(let oauthCredential) = credential {
@@ -233,8 +247,11 @@ actor AuthSession: BearerTokenProvider {
     /// Single-flight refresh. Waiters share one network call and get the new pair only after it is saved.
     func refresh() async throws -> OAuthCredential {
         if let refreshTask { return try await refreshTask.value }
-        guard case .oauth(let current) = currentCredential() else { throw GraphQLClientError.noToken }
+        guard case .oauth(let current) = try currentCredential() else { throw GraphQLClientError.noToken }
         if let noRefreshBefore, now() < noRefreshBefore { throw AuthError.refreshUnavailable }
+
+        // A refresh token works once. Don't spend it while its replacement couldn't be saved.
+        _ = try readStore()
 
         let startEpoch = epoch.withLock { $0 }
         let task = Task { try await self.performRefresh(current: current, startEpoch: startEpoch) }
@@ -331,7 +348,7 @@ actor AuthSession: BearerTokenProvider {
 
     /// Revokes the refresh token (best effort), then clears the Keychain. `SessionCleanup` runs after.
     func signOut() async {
-        let credential = currentCredential()
+        let credential = try? currentCredential()
         clearLocally()
         if case .oauth(let oauthCredential) = credential {
             let endpoints = await resolvedEndpoints()

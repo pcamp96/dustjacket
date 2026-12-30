@@ -452,12 +452,11 @@ final class GraphQLClient: GraphQLClientProtocol, @unchecked Sendable {
                 let replacement: String?
                 do {
                     replacement = try await auth.tokenAfterUnauthorized(rejected: token)
-                } catch AuthSession.AuthError.refreshUnavailable {
-                    // The refresh may be on hold after an unknown outcome. Nothing was sent; try later.
-                    throw AuthSession.AuthError.refreshUnavailable
-                } catch {
+                } catch AuthSession.AuthError.sessionExpired, GraphQLClientError.noToken {
                     throw GraphQLClientError.unauthorized
                 }
+                // Any other failure passes through: the refresh is on hold after an unknown outcome, the device
+                // is offline, or the sign-in can't be read. The session may be fine, so try later.
                 guard let replacement, replacement != token else {
                     // A personal token (nothing to refresh) or no session: Hardcover will keep rejecting it.
                     await auth.tokenRejected(token)

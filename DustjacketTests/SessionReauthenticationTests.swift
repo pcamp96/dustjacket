@@ -233,7 +233,7 @@ final class SessionReauthenticationTests: XCTestCase {
         } catch GraphQLClientError.unauthorized {}
 
         await fulfillment(of: [ended], timeout: 2)
-        XCTAssertNil(store.load(), "The rejected credential is removed")
+        XCTAssertNil(try store.load(), "The rejected credential is removed")
         XCTAssertEqual(transport.tokenRequestCount, 1, "Still exactly one refresh")
         let revoked = transport.requests.filter { $0.url?.path == "/oauth2/revoke" }.map { RoutingTransport.form($0)["token"] }
         XCTAssertEqual(revoked, ["hc_rt_new"], "The unused refresh token is revoked")
@@ -254,7 +254,7 @@ final class SessionReauthenticationTests: XCTestCase {
         } catch GraphQLClientError.unauthorized {}
 
         await fulfillment(of: [ended], timeout: 2)
-        XCTAssertNil(store.load())
+        XCTAssertNil(try store.load())
         XCTAssertEqual(transport.tokenRequestCount, 0)
     }
 
@@ -263,7 +263,7 @@ final class SessionReauthenticationTests: XCTestCase {
         let transport = RoutingTransport.oauth { _ in .json(500, "") }
         let session = AuthSession(store: store, oauth: HardcoverOAuth(transport: transport))
         await session.tokenRejected("hc_at_older")
-        XCTAssertNotNil(store.load(), "A rejection of a token that is no longer stored changes nothing")
+        XCTAssertNotNil(try store.load(), "A rejection of a token that is no longer stored changes nothing")
     }
 
     func testSigningInAgainDoesNotStoreUntilAccepted() async throws {
@@ -274,9 +274,9 @@ final class SessionReauthenticationTests: XCTestCase {
         let session = AuthSession(store: store, oauth: HardcoverOAuth(transport: transport))
         let credential = try await session.exchange(code: "c", codeVerifier: "v")
         XCTAssertEqual(credential.refreshToken, "hc_rt_x")
-        XCTAssertNil(store.load(), "The exchange alone stores nothing")
+        XCTAssertNil(try store.load(), "The exchange alone stores nothing")
         try await session.signIn(.oauth(credential))
-        XCTAssertNotNil(store.load())
+        XCTAssertNotNil(try store.load())
     }
 }
 
