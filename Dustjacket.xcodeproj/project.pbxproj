@@ -59,6 +59,7 @@
 		4349B8D54FDF827F2E14BBE5 /* CopyActionsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2AD4F105F43D5F64CB49034 /* CopyActionsTests.swift */; };
 		4688928A73B5E29C1E3A72EC /* LiveWriteTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2D142E6EE3046BCB476E89C /* LiveWriteTests.swift */; };
 		468D918638D1CF2BFABBB458 /* TasteModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7602B8F3C441D5CA615D72D9 /* TasteModels.swift */; };
+		47E9285F50FC84E9BABF44AE /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 2DE1303EBBB09B14C2182DD9 /* PrivacyInfo.xcprivacy */; };
 		4AD24E91A102A3D6E644FA32 /* ShelfScanManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 49D7DD6377930D2696D49B21 /* ShelfScanManager.swift */; };
 		4D764AFBF79A6A4F1C4295C4 /* MutationQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7FBFA22A6E0B9DAB9FD4AAD9 /* MutationQueue.swift */; };
 		4DBF337515953C4173C48D44 /* Edition.swift in Sources */ = {isa = PBXBuildFile; fileRef = D36CB9262E43057CE2E0FFBD /* Edition.swift */; };
@@ -253,6 +254,7 @@
 		279D2AD03B4C63653A2D0E7E /* HardcoverResponseModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HardcoverResponseModels.swift; sourceTree = "<group>"; };
 		2D52F70F1B0826574318BCBA /* VectorMath.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VectorMath.swift; sourceTree = "<group>"; };
 		2DC05472A71A959BCDCBF789 /* RatingAndReviewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RatingAndReviewTests.swift; sourceTree = "<group>"; };
+		2DE1303EBBB09B14C2182DD9 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		2E73E75B3F422916910AB1D8 /* LegacyListMigrationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LegacyListMigrationView.swift; sourceTree = "<group>"; };
 		31C6FCF9692043815CBADD57 /* AIGenerables.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIGenerables.swift; sourceTree = "<group>"; };
 		35BCA8579733D073BD60FF1E /* WidgetSnapshotPublisher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetSnapshotPublisher.swift; sourceTree = "<group>"; };
@@ -637,6 +639,7 @@
 			children = (
 				B0404C25E3DF2D878D20ADB7 /* Assets.xcassets */,
 				E54AE63B7907DD801E087623 /* Info.plist */,
+				2DE1303EBBB09B14C2182DD9 /* PrivacyInfo.xcprivacy */,
 				08D9AA82B5D3CB821D7504CA /* App */,
 				CBD71039112CA0764CAEDE5D /* Intelligence */,
 				AC583FDF9766E89B16AD79C6 /* Intents */,
@@ -850,6 +853,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				6F59BC6084CDA0A622BF94EB /* Assets.xcassets in Resources */,
+				47E9285F50FC84E9BABF44AE /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -1096,7 +1100,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.1.0;
+				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.campanale.dustjacket;
 				SDKROOT = iphoneos;
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -1118,7 +1122,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 0.1.0;
+				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.campanale.dustjacket.widgets;
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;
@@ -1263,7 +1267,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.1.0;
+				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.campanale.dustjacket;
 				SDKROOT = iphoneos;
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -1302,7 +1306,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 0.1.0;
+				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.campanale.dustjacket.widgets;
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;
