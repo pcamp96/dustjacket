@@ -676,6 +676,8 @@ final class ShelfScanManagerTests: XCTestCase {
         try await wait("the bottom shelf") { manager.phase == .finished && manager.items.count == 6 }
         XCTAssertEqual(manager.items.map(\.guess.shelfRow), [2, 2, 2, 3, 3, 3])
         XCTAssertEqual(manager.otherShelves, [1])
+        XCTAssertEqual(manager.otherItemsByShelf.map(\.row), [3, 2], "The one just read comes first")
+        XCTAssertEqual(manager.otherItemsByShelf.map(\.items.count), [3, 3])
         XCTAssertEqual(store.skims, 1)
         manager.leave()
     }

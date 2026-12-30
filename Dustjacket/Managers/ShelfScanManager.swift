@@ -219,6 +219,12 @@ final class ShelfScanManager {
         ShelfPipeline.oncePerBook(items.filter { $0.lookingFor == nil && $0.verdict == nil && $0.relation == nil })
     }
 
+    /// `otherItems` for each shelf, the one read last first. One group when the photo was read whole.
+    var otherItemsByShelf: [(row: Int?, items: [ShelfItem])] {
+        guard let read = record?.shelvesRead, read.count > 1 else { return [(nil, otherItems)] }
+        return read.reversed().map { row in (row, otherItems.filter { $0.guess.shelfRow == row }) }
+    }
+
     /// Books the user has already read, owns or is reading.
     var alreadyYours: [ShelfItem] {
         ShelfPipeline.oncePerBook(items.filter { $0.lookingFor == nil && ($0.relation ?? $0.verdict?.relation) != nil })

@@ -397,9 +397,9 @@ struct ShelfScanView: View {
             }
         }
 
-        if !manager.otherItems.isEmpty {
+        ForEach(manager.otherItemsByShelf.filter { !$0.items.isEmpty }, id: \.row) { shelf in
             Section {
-                ForEach(manager.otherItems) { item in
+                ForEach(shelf.items) { item in
                     if item.match != nil {
                         row(item)
                     } else {
@@ -407,7 +407,7 @@ struct ShelfScanView: View {
                     }
                 }
             } header: {
-                Text("On This Shelf (\(manager.otherItems.count))")
+                Text("\(shelf.row.map { ShelfPositionText.shelf(row: $0, rowCount: manager.shelfCount) } ?? "On This Shelf") (\(shelf.items.count))")
             } footer: {
                 Text("As read from the spines, so some letters may be wrong. Tap one to look it up on Hardcover.")
             }
