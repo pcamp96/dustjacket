@@ -132,7 +132,8 @@ final class MutationQueue: ObservableObject {
             return
         }
 
-        if coalesce(mutationType: mutationType, payload: payload, context: context) {
+        if supersedeFailed(mutationType: mutationType, payload: payload, context: context)
+            || coalesce(mutationType: mutationType, payload: payload, context: context) {
             try? context.save()
             Task { await processQueue() }
             return
@@ -143,6 +144,102 @@ final class MutationQueue: ObservableObject {
         try? context.save()
 
         Task { await processQueue() }
+    }
+
+    /// A newer change replaces an older failed one to the same thing, so a later Retry can't bring the old value
+    /// back. Returns true when the failed row itself was put back in the queue with the new values.
+    private func supersedeFailed(mutationType: String, payload: MutationPayload, context: ModelContext) -> Bool {
+        let failed = failedRows().compactMap { row in decode(row).map { (row: row, payload: $0) } }
+        guard !failed.isEmpty else { return false }
+        func sameBook(_ other: MutationPayload) -> Bool { payload.bookId != nil && other.bookId == payload.bookId }
+        func sameEdition(_ other: MutationPayload) -> Bool { sameBook(other) && other.editionId == payload.editionId }
+        func discard(_ matches: (String, MutationPayload) -> Bool) {
+            for item in failed where matches(item.row.mutationType, item.payload) { context.delete(item.row) }
+        }
+        /// Back in its old place in line, because a later write may be waiting for this one.
+        func revive(_ row: PendingMutation, with payload: MutationPayload) -> Bool {
+            row.payload = (try? JSONEncoder().encode(payload)) ?? row.payload
+            row.status = "pending"
+            row.retryCount = 0
+            row.lastError = nil
+            return true
+        }
+
+        switch mutationType {
+        case "insert_user_book":
+            discard { $0 == "delete_user_book" && sameBook($1) }
+            if let old = failed.first(where: { $0.row.mutationType == mutationType && sameBook($0.payload) }) {
+                return revive(old.row, with: payload)
+            }
+        case "delete_user_book":
+            let types = Self.userBookChainTypes.union(["insert_user_book"])
+            discard { types.contains($0) && sameBook($1) }
+        case "mark_edition_owned", "insert_wish_edition":
+            let kind = mutationType == "mark_edition_owned" ? EditionListKind.owned.rawValue : EditionListKind.wish.rawValue
+            discard { $0 == "delete_list_book" && $1.listKind == kind && sameEdition($1) }
+            if let old = failed.first(where: { $0.row.mutationType == mutationType && sameEdition($0.payload) }) {
+                return revive(old.row, with: payload)
+            }
+        case "delete_list_book":
+            let addType = payload.listKind == EditionListKind.wish.rawValue ? "insert_wish_edition" : "mark_edition_owned"
+            discard { type, old in
+                sameEdition(old) && (type == addType || (type == mutationType && old.listKind == payload.listKind))
+            }
+        case "update_user_book", "update_user_book_review", "update_user_book_privacy", "update_user_book_read",
+             "update_user_book_read_by_id":
+            // Only the values that were changed again. The rest of the older change still waits for the user.
+            let newer = Self.changedFields(payload)
+            for item in failed where item.row.mutationType == mutationType && sameBook(item.payload) && item.payload.readId == payload.readId {
+                let left = Self.removing(newer, from: item.payload)
+                if Self.changedFields(left).isEmpty {
+                    context.delete(item.row)
+                } else {
+                    item.row.payload = (try? JSONEncoder().encode(left)) ?? item.row.payload
+                }
+            }
+        default:
+            break
+        }
+        return false
+    }
+
+    private enum ChangedField: Hashable {
+        case status, rating, edition, review, notes, privacy, pages, seconds, started, finished
+    }
+
+    /// The values an update sets or clears.
+    private nonisolated static func changedFields(_ payload: MutationPayload) -> Set<ChangedField> {
+        let cleared = Set(payload.clearFields ?? [])
+        func has<T>(_ value: T?, _ field: HardcoverReadInput.Field) -> Bool { value != nil || cleared.contains(field.rawValue) }
+        var fields = Set<ChangedField>()
+        if payload.statusId != nil { fields.insert(.status) }
+        if payload.rating != nil { fields.insert(.rating) }
+        if payload.editionId != nil { fields.insert(.edition) }
+        if payload.reviewText != nil { fields.insert(.review) }
+        if payload.privateNotes != nil { fields.insert(.notes) }
+        if payload.privacySettingId != nil { fields.insert(.privacy) }
+        if has(payload.progressPages, .progressPages) { fields.insert(.pages) }
+        if has(payload.progressSeconds, .progressSeconds) { fields.insert(.seconds) }
+        if has(payload.startedAt, .startedAt) { fields.insert(.started) }
+        if has(payload.finishedAt, .finishedAt) { fields.insert(.finished) }
+        return fields
+    }
+
+    private nonisolated static func removing(_ fields: Set<ChangedField>, from payload: MutationPayload) -> MutationPayload {
+        var left = payload
+        var cleared = Set(payload.clearFields ?? [])
+        if fields.contains(.status) { left.statusId = nil }
+        if fields.contains(.rating) { left.rating = nil }
+        if fields.contains(.edition) { left.editionId = nil }
+        if fields.contains(.review) { left.reviewText = nil; left.hasSpoilers = nil }
+        if fields.contains(.notes) { left.privateNotes = nil }
+        if fields.contains(.privacy) { left.privacySettingId = nil }
+        if fields.contains(.pages) { left.progressPages = nil; cleared.remove(HardcoverReadInput.Field.progressPages.rawValue) }
+        if fields.contains(.seconds) { left.progressSeconds = nil; cleared.remove(HardcoverReadInput.Field.progressSeconds.rawValue) }
+        if fields.contains(.started) { left.startedAt = nil; cleared.remove(HardcoverReadInput.Field.startedAt.rawValue) }
+        if fields.contains(.finished) { left.finishedAt = nil; cleared.remove(HardcoverReadInput.Field.finishedAt.rawValue) }
+        left.clearFields = cleared.isEmpty ? nil : cleared.sorted()
+        return left
     }
 
     /// Merges a write into a queued one that has not started. Returns true when merged.
@@ -740,11 +837,15 @@ final class MutationQueue: ObservableObject {
             failed.contains { $0.mutationType == type && (decode($0).map(predicate) ?? false) }
         }
 
+        // A failed add or start no longer matters once the entry or its open read is known to exist.
+        let library = LibraryManager.shared
         if Self.userBookChainTypes.contains(row.mutationType), payload.userBookId == nil, let bookId = payload.bookId,
+           library.knownUserBookId(for: bookId) == nil,
            failedParent("insert_user_book", { $0.bookId == bookId }) {
             return true
         }
-        if row.mutationType == "update_user_book_read", let bookId = payload.bookId {
+        if row.mutationType == "update_user_book_read", let bookId = payload.bookId,
+           library.openReadId(for: bookId).map({ library.isUsableOpenRead($0) }) != true {
             // Progress needs the read Hardcover opens when the book becomes Currently Reading.
             let startFailed = failedParent("update_user_book", {
                 $0.bookId == bookId && $0.statusId == ReadLifecyclePlanner.currentlyReadingStatusId

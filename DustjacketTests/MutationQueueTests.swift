@@ -137,6 +137,77 @@ final class MutationQueueTests: XCTestCase {
         XCTAssertEqual(wait(86_400, 1), MutationQueue.maxRateLimitWait)
     }
 
+    // MARK: - A newer change replaces a failed one
+
+    private func fail(_ type: String, _ payload: MutationPayload, into context: ModelContext) throws {
+        let row = PendingMutation(mutationType: type, payload: try JSONEncoder().encode(payload), status: "failed", lastError: "no")
+        context.insert(row)
+        try context.save()
+    }
+
+    func testRatingAgainReplacesTheFailedRating() async throws {
+        let service = TestHardcoverService()
+        let context = try configured(service)
+        MutationQueue.shared.connectivityCheck = { false }
+        try fail("update_user_book", MutationPayload(bookId: 1, rating: 3), into: context)
+        try fail("update_user_book", MutationPayload(bookId: 2, rating: 1), into: context)
+
+        MutationQueue.shared.enqueue(mutationType: "update_user_book", payload: MutationPayload(bookId: 1, rating: 5))
+
+        XCTAssertEqual(MutationQueue.shared.failedMutations().count, 1, "The other book's failure is not touched")
+        XCTAssertEqual(MutationQueue.shared.pendingPayloads(type: "update_user_book", bookId: 1).map(\.rating), [5])
+    }
+
+    func testOnlyTheChangedPartOfAFailedChangeIsReplaced() async throws {
+        let context = try configured(TestHardcoverService())
+        MutationQueue.shared.connectivityCheck = { false }
+        try fail("update_user_book", MutationPayload(bookId: 1, statusId: 3, rating: 3), into: context)
+        try fail("update_user_book_privacy", MutationPayload(bookId: 1, privacySettingId: 3, privateNotes: "Old"), into: context)
+
+        MutationQueue.shared.enqueue(mutationType: "update_user_book", payload: MutationPayload(bookId: 1, rating: 5))
+        MutationQueue.shared.enqueue(mutationType: "update_user_book_privacy", payload: MutationPayload(bookId: 1, privateNotes: "New"))
+
+        let left = try persisted(context).filter { $0.status == "failed" }.map { try JSONDecoder().decode(MutationPayload.self, from: $0.payload) }
+        XCTAssertEqual(left.compactMap(\.statusId), [3])
+        XCTAssertEqual(left.compactMap(\.privacySettingId), [3], "A failed \"make it private\" is not lost")
+        XCTAssertTrue(left.allSatisfy { $0.rating == nil && $0.privateNotes == nil })
+    }
+
+    func testOwningAgainPutsTheFailedAddBackAheadOfTheRemovalThatWaitsForIt() async throws {
+        let context = try configured(TestHardcoverService())
+        MutationQueue.shared.connectivityCheck = { false }
+        try fail("mark_edition_owned", MutationPayload(bookId: 1, editionId: 10), into: context)
+        try insert("delete_list_book", MutationPayload(
+            bookId: 1, editionId: 10, listBookId: 7, listKind: "wish", afterListKind: "owned", afterEditionId: 10
+        ), into: context)
+
+        MutationQueue.shared.enqueue(mutationType: "mark_edition_owned", payload: MutationPayload(bookId: 1, editionId: 10))
+
+        let rows = try persisted(context)
+        XCTAssertEqual(rows.map(\.mutationType), ["mark_edition_owned", "delete_list_book"])
+        XCTAssertEqual(rows.map(\.status), ["pending", "pending"])
+    }
+
+    func testRemovingABookDropsItsFailedChanges() async throws {
+        let context = try configured(TestHardcoverService())
+        MutationQueue.shared.connectivityCheck = { false }
+        try fail("update_user_book", MutationPayload(bookId: 1, rating: 3), into: context)
+        try fail("update_user_book_review", MutationPayload(bookId: 1, reviewText: "Old", hasSpoilers: false), into: context)
+        MutationQueue.shared.enqueue(mutationType: "delete_user_book", payload: MutationPayload(bookId: 1, userBookId: 11))
+        XCTAssertEqual(MutationQueue.shared.failedCount(), 0)
+    }
+
+    func testAFailedAddDoesNotHoldUpABookThatIsInTheLibrary() async throws {
+        let service = TestHardcoverService()
+        let context = try configured(service)
+        LibraryManager.shared.configure(service: service, context: context)
+        LibraryManager.shared.addBookOptimistically(Book(from: makeBookModel(id: 1)).with(statusId: .some(1), userBookId: .some(11)))
+        try fail("insert_user_book", MutationPayload(bookId: 1, statusId: 1), into: context)
+        try insert("update_user_book_review", MutationPayload(bookId: 1, reviewText: "Good", hasSpoilers: false), into: context)
+        await drain(times: 1)
+        XCTAssertEqual(service.updateReviewCalls.map(\.id), [11])
+    }
+
     func testAFailedChangeSaysWhatItIs() async throws {
         let service = TestHardcoverService()
         service.updateReviewError = GraphQLClientError.graphQLErrors(["no"])
