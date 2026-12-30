@@ -990,12 +990,17 @@ final class MutationQueue: ObservableObject {
             guard let bookId = payload.bookId, let event = payload.journalEvent else {
                 throw MutationError.missingFields
             }
-            _ = try await service.insertReadingJournal(
+            let journalId = try await service.insertReadingJournal(
                 bookId: bookId,
                 event: event,
                 entry: payload.journalEntry,
                 privacySettingId: payload.privacySettingId ?? 1
             )
+            try ensureCurrent()
+            var synced = payload
+            // Hardcover may leave the id out. Entries still need one each, to be told apart on screen.
+            synced.journalId = journalId > 0 ? journalId : -Int(Date.now.timeIntervalSince1970 * 1000)
+            library.noteDetailWriteSynced(type: mutation.mutationType, payload: synced)
 
         case "mark_edition_owned":
             guard let bookId = payload.bookId, let editionId = payload.editionId else {
@@ -1344,6 +1349,8 @@ struct MutationPayload: Codable, Sendable, Equatable {
     var hasSpoilers: Bool?
     var journalEvent: String?
     var journalEntry: String?
+    /// The id Hardcover gave a synced journal entry.
+    var journalId: Int?
     /// Journal entry privacy, or the book's privacy for `update_user_book_privacy`.
     var privacySettingId: Int?
     /// Private notes for `update_user_book_privacy`. An empty string clears them.

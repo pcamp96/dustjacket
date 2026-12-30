@@ -41,6 +41,11 @@ final class BookDetailModel {
         var reviewText: String
         var reviewHasSpoilers: Bool
         var reads: [HardcoverUserBookRead]
+        /// Journal entries that synced after the user's details were read, oldest first.
+        var newJournal: [ReadingJournal] = []
+
+        /// A book with no library entry yet. The first review or note written for it is kept here.
+        static let empty = Base(notes: "", privacy: 1, reviewText: "", reviewHasSpoilers: false, reads: [])
     }
     private var base: Base?
     /// When `base` was read from Hardcover or the cache. Writes that synced less than `settleWindow` before
@@ -83,9 +88,13 @@ final class BookDetailModel {
         return addedReads + known
     }
 
-    /// Journal entries, newest first: pending local entries, then the server's.
+    /// Journal entries, newest first: pending local entries, those synced since the load, then the server's.
     var journal: [ReadingJournal] {
-        let serverEntries = (userBook?.reading_journals ?? []).map { row in
+        let serverRows = userBook?.reading_journals ?? []
+        let newEntries = (base?.newJournal ?? []).reversed().filter { new in
+            !serverRows.contains { $0.id == new.id || ($0.event ?? "note", $0.entry) == (new.event, new.entry) }
+        }
+        let serverEntries = serverRows.map { row in
             ReadingJournal(
                 id: row.id,
                 bookId: userBook?.book.id ?? 0,
@@ -95,7 +104,7 @@ final class BookDetailModel {
                 createdAt: row.created_at
             )
         }
-        return pendingJournal + serverEntries
+        return pendingJournal + newEntries + serverEntries
     }
 
     /// The user's own edition record, when they have one.
@@ -126,11 +135,11 @@ final class BookDetailModel {
                     reviewHasSpoilers: fetched.review_has_spoilers ?? false,
                     reads: fetched.user_book_reads ?? []
                 )
-            }
+            } ?? .empty
             baseReadAt = readAt
             refreshQueuedOverlays(bookId: bookId)
             // Cached after synced writes are applied, so a copy read during the lag never replaces newer text.
-            storeBaseInCache()
+            if fetchedDetail != nil { storeBaseInCache() }
             // The synopsis and rating are secondary. If they fail, the rest of the screen still works.
             if let fetched = try? await extras {
                 synopsis = fetched.text
@@ -258,6 +267,16 @@ final class BookDetailModel {
                 finished_at: payload.finishedAt,
                 edition_id: payload.editionId
             ), at: 0)
+        case "insert_reading_journal":
+            guard let id = payload.journalId, !current.newJournal.contains(where: { $0.id == id }) else { return }
+            current.newJournal.append(ReadingJournal(
+                id: id,
+                bookId: payload.bookId ?? 0,
+                event: payload.journalEvent ?? "note",
+                entry: payload.journalEntry,
+                actionAt: nil,
+                createdAt: nil
+            ))
         default:
             return
         }
@@ -300,7 +319,9 @@ final class BookDetailModel {
     /// Called after the book leaves the library. Reviews, reads and journal are no longer shown.
     func markRemovedFromLibrary() {
         userBook = nil
-        base = nil
+        // Ready for a review written after adding the book again. Writes from before the removal stay out.
+        base = loadSucceeded ? .empty : nil
+        baseReadAt = .now.addingTimeInterval(LibraryManager.settleWindow)
         pendingJournal = []
         localNotes = nil
         localPrivacy = nil

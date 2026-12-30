@@ -483,6 +483,64 @@ final class OfflineQueueTests: XCTestCase {
         XCTAssertEqual(model.privacySettingId, 3)
     }
 
+    func testAReviewOnANewlyAddedBookStaysAfterItSyncs() async throws {
+        let service = TestHardcoverService()
+        service.insertUserBookResult = makeUserBook(id: 555, bookId: 3, status: 1)
+        _ = try configured(service)
+        let model = BookDetailModel()
+        await model.load(bookId: 3, service: service)
+        XCTAssertNil(model.userBookId, "Not in the library yet")
+
+        SyncManager.shared.enqueueSetStatus(bookId: 3, statusId: 1)
+        SyncManager.shared.enqueueUpdateUserBookReview(bookId: 3, reviewText: "Loved it", hasSpoilers: false)
+        model.applyReview(text: "Loved it", hasSpoilers: false)
+        await MutationQueue.shared.processQueue()
+        XCTAssertEqual(service.updateReviewCalls.count, 1)
+
+        // Any later save rebuilds the overlays, with nothing left in the queue.
+        model.refreshQueuedOverlays(bookId: 3)
+        XCTAssertEqual(model.reviewText, "Loved it", "The editor must not open empty over a real review")
+    }
+
+    func testAReviewStaysAfterRemovingAndAddingTheBookAgain() async throws {
+        let service = TestHardcoverService()
+        var detail = makeUserBook(id: 5, bookId: 3)
+        detail.review_raw = "Old review"
+        service.userBookDetailResult = detail
+        _ = try configured(service)
+        let model = BookDetailModel()
+        await model.load(bookId: 3, service: service)
+
+        model.markRemovedFromLibrary()
+        XCTAssertEqual(model.reviewText, "")
+        model.applyReview(text: "New review", hasSpoilers: false)
+        model.refreshQueuedOverlays(bookId: 3)
+        XCTAssertEqual(model.reviewText, "New review")
+    }
+
+    func testSyncedJournalEntriesStayOnTheScreenAndAreNotShownTwice() async throws {
+        let service = TestHardcoverService()
+        service.userBookDetailResult = makeUserBook(id: 5, bookId: 3)
+        _ = try configured(service)
+        let model = BookDetailModel()
+        await model.load(bookId: 3, service: service)
+
+        SyncManager.shared.enqueueInsertReadingJournal(bookId: 3, event: "note", entry: "First")
+        await MutationQueue.shared.processQueue()
+        MutationQueue.shared.connectivityCheck = { false }
+        SyncManager.shared.enqueueInsertReadingJournal(bookId: 3, event: "note", entry: "Second")
+        model.refreshQueuedOverlays(bookId: 3)
+        XCTAssertEqual(model.journal.map(\.entry), ["Second", "First"])
+
+        var reloaded = makeUserBook(id: 5, bookId: 3)
+        reloaded.reading_journals = [HardcoverReadingJournal(
+            id: 1, event: "note", entry: "First", created_at: nil, privacy_setting_id: nil, edition_id: nil
+        )]
+        service.userBookDetailResult = reloaded
+        await model.load(bookId: 3, service: service)
+        XCTAssertEqual(model.journal.map(\.entry), ["Second", "First"])
+    }
+
     func testAFailedDetailLoadKeepsWholeFieldEditorsOffWithoutACache() async throws {
         let service = FailingDetailService()
         _ = try configured(TestHardcoverService())
