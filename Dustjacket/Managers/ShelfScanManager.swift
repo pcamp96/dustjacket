@@ -895,10 +895,12 @@ final class ShelfScanManager {
             if Task.isCancelled { return }
             guard let bookId = item.match?.bookId else { continue }
             do {
-                let editions = try await loadEditions(bookId)
+                let editions = isPickedByUser(bookId) ? [] : try await loadEditions(bookId)
                 // Stopped or left meanwhile: the results are on screen, so don't touch them.
                 if Task.isCancelled { return }
-                if let choice = ShelfEditionChooser.choose(from: editions, for: item.guess) {
+                if isPickedByUser(bookId) {
+                    // The user chose one while this was loading. Theirs stays.
+                } else if let choice = ShelfEditionChooser.choose(from: editions, for: item.guess) {
                     editionPicks[bookId] = .chosen(choice)
                     if item.guess.confidence != .low { selectedBookIds.insert(bookId) }
                 } else {
@@ -906,13 +908,18 @@ final class ShelfScanManager {
                 }
             } catch {
                 if Task.isCancelled { return }
-                editionPicks[bookId] = .failed
+                if !isPickedByUser(bookId) { editionPicks[bookId] = .failed }
                 Logger.sync.notice("Shelf add could not load editions: \(String(describing: error), privacy: .public)")
             }
             done += 1
             phase = .pickingEditions(done: done, total: pending.count)
             save()
         }
+    }
+
+    private func isPickedByUser(_ bookId: Int) -> Bool {
+        if case .chosen(let choice) = editionPicks[bookId] { return choice.confidence == .chosenByYou }
+        return false
     }
 
     /// Uses the edition the user picked from the list, and ticks the book.

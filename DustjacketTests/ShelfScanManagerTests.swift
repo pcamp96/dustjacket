@@ -425,6 +425,29 @@ final class ShelfScanManagerTests: XCTestCase {
         try await wait("the editions") { next.phase == .finished && next.booksMissingEditions == 0 }
     }
 
+    func testAnEditionThePersonPicksIsNotReplacedByTheGuess() async throws {
+        for loadFails in [false, true] {
+            let mine = Edition(from: makeEdition(id: 77, bookId: 1, title: "Mine"))
+            var held: [CheckedContinuation<Void, Never>] = []
+            let manager = makeManager(Shelf(), Catalogue()) { bookId in
+                await withCheckedContinuation { held.append($0) }
+                if loadFails { throw URLError(.timedOut) }
+                return [Edition(from: makeEdition(id: 1000 + bookId, bookId: bookId))]
+            }
+            manager.start(Self.image)
+            try await wait("an edition request") { !held.isEmpty }
+            let bookId = try XCTUnwrap(manager.addCandidates.first?.match?.bookId)
+            manager.setEdition(mine, forBookId: bookId)
+            while manager.phase != .finished {
+                held.forEach { $0.resume() }
+                held = []
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertEqual(manager.chosenEdition(for: bookId)?.id, 77, loadFails ? "after a failed load" : "after a load")
+            manager.leave()
+        }
+    }
+
     func testAStoreScanNeedsNoEditions() async throws {
         let manager = makeManager(Shelf(), Catalogue(), purpose: .discover)
         manager.start(Self.image)
