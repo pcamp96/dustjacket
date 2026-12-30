@@ -318,16 +318,18 @@ final class MutationQueue: ObservableObject {
     }
 
     /// Removes pending (not yet started) mutations of `type` whose payload matches. Returns how many were removed.
+    /// With `onlyUnsent`, a write that may already have reached Hardcover stays, because dropping it would not undo it.
     @discardableResult
-    func cancelPending(type: String, matching predicate: (MutationPayload) -> Bool = { _ in true }) -> Int {
-        cancelPending(types: [type], matching: predicate)
+    func cancelPending(type: String, onlyUnsent: Bool = false, matching predicate: (MutationPayload) -> Bool = { _ in true }) -> Int {
+        cancelPending(types: [type], onlyUnsent: onlyUnsent, matching: predicate)
     }
 
     @discardableResult
-    func cancelPending(types: Set<String>, matching predicate: (MutationPayload) -> Bool = { _ in true }) -> Int {
+    func cancelPending(types: Set<String>, onlyUnsent: Bool = false, matching predicate: (MutationPayload) -> Bool = { _ in true }) -> Int {
         guard let context = modelContext else { return 0 }
         var cancelled = 0
-        for row in pendingRows() where row.status == "pending" && types.contains(row.mutationType) && matches(row, predicate) {
+        for row in pendingRows() where row.status == "pending" && types.contains(row.mutationType)
+            && !(onlyUnsent && row.mayHaveBeenSent) && matches(row, predicate) {
             context.delete(row)
             cancelled += 1
         }
@@ -346,12 +348,14 @@ final class MutationQueue: ObservableObject {
     ]
 
     /// Cancels an add that has not synced yet, together with every queued user_book write for the book.
-    /// Returns false, and changes nothing, when the insert is already running or has already synced.
+    /// Returns false, and changes nothing, when the insert is running, has synced, or may have reached Hardcover.
     @discardableResult
     func cancelUnsyncedUserBook(bookId: Int) -> Bool {
         guard let context = modelContext else { return false }
         let rows = pendingRows()
-        guard rows.contains(where: { $0.status == "pending" && $0.mutationType == "insert_user_book" && decode($0)?.bookId == bookId }) else {
+        guard rows.contains(where: {
+            $0.status == "pending" && !$0.mayHaveBeenSent && $0.mutationType == "insert_user_book" && decode($0)?.bookId == bookId
+        }) else {
             return false
         }
         let types = Self.userBookChainTypes.union(["insert_user_book"])
@@ -630,7 +634,9 @@ final class MutationQueue: ObservableObject {
                 continue
             }
 
+            let hadBeenSent = mutation.mayHaveBeenSent
             mutation.status = "processing"
+            mutation.mayHaveBeenSent = true
             try? context.save()
             // Read before the row can be deleted below.
             let mutationType = mutation.mutationType
@@ -664,6 +670,9 @@ final class MutationQueue: ObservableObject {
                 guard currentGeneration == generation else { return .stopped }
                 let kind = Self.classify(error, mutationType: mutation.mutationType, payload: payload)
                 mutation.lastError = error.localizedDescription
+                if kind == .notSent || kind == .unauthorized || !Self.mayHaveApplied(error) {
+                    mutation.mayHaveBeenSent = hadBeenSent
+                }
                 switch kind {
                 case .notSent:
                     // The request never reached Hardcover (offline, or cancelled before sending). Not an attempt.
@@ -1214,7 +1223,16 @@ final class MutationQueue: ObservableObject {
             if let kindRaw = payload.listKind, let kind = EditionListKind(rawValue: kindRaw),
                let bookId = payload.bookId, let editionId = payload.editionId {
                 // Resolved here, not at enqueue time, so a removal queued behind an add still finds the row.
-                guard let listBookId = payload.listBookId ?? library.listBookId(kind: kind, bookId: bookId, editionId: editionId) else {
+                var known = payload.listBookId ?? library.listBookId(kind: kind, bookId: bookId, editionId: editionId)
+                if known == nil {
+                    // Its add may have reached Hardcover without the app hearing back.
+                    known = kind == .owned
+                        ? try await service.serverOwnedListBookId(editionId: editionId)
+                        : try await service.serverWishlistRowId(bookId: bookId, editionId: editionId)
+                    try ensureCurrent()
+                    if let found = known, library.wasRecentlyRemoved(listBookId: found) { known = nil }
+                }
+                guard let listBookId = known else {
                     library.applyListRowRemoved(kind: kind, bookId: bookId, editionId: editionId)
                     return
                 }

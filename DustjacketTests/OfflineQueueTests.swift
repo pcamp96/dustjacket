@@ -105,6 +105,116 @@ final class OfflineQueueTests: XCTestCase {
         XCTAssertEqual(service.insertJournalCalls.count, 2)
     }
 
+    // MARK: - Removing something whose add may have been sent
+
+    /// The queue holds a write that may have been sent for two seconds, then tries by itself.
+    private func waitForTheRetry(in context: ModelContext) async {
+        for _ in 0..<100 where (try? persisted(context).isEmpty) != true {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+    }
+
+    func testRemovingABookAfterItsAddTimedOutRemovesItFromHardcover() async throws {
+        let service = TestHardcoverService()
+        service.insertUserBookError = URLError(.timedOut)
+        let context = try configured(service)
+        MutationQueue.shared.readLagRetryDelay = 0
+        defer { MutationQueue.shared.readLagRetryDelay = 15 }
+        SyncManager.shared.enqueueSetStatus(bookId: 3, statusId: 1)
+        await MutationQueue.shared.processQueue()
+        XCTAssertEqual(service.insertUserBookCalls.count, 1)
+
+        // It did reach Hardcover.
+        service.insertUserBookError = nil
+        service.userBookDetailResult = makeUserBook(id: 77, bookId: 3, status: 1)
+        SyncManager.shared.enqueueDeleteUserBook(bookId: 3)
+        await waitForTheRetry(in: context)
+
+        XCTAssertEqual(service.deleteUserBookCalls, [77])
+        XCTAssertTrue(try persisted(context).isEmpty)
+    }
+
+    func testUndoingAnOwnedCopyAfterItsAddTimedOutRemovesItFromHardcover() async throws {
+        let service = TestHardcoverService()
+        service.markEditionOwnedError = URLError(.timedOut)
+        let context = try configured(service)
+        MutationQueue.shared.readLagRetryDelay = 0
+        defer { MutationQueue.shared.readLagRetryDelay = 15 }
+        let entry = EditionListEntry(bookId: 3, editionId: 30)
+        LibraryManager.shared.setEditionOwned(entry, owned: true)
+        await MutationQueue.shared.processQueue()
+
+        service.markEditionOwnedError = nil
+        service.ownedListEntriesResult = [makeListRow(id: 4000, bookId: 3, editionId: 30)]
+        LibraryManager.shared.setEditionOwned(entry, owned: false)
+        XCTAssertFalse(LibraryManager.shared.isEditionOwned(bookId: 3, editionId: 30))
+        await waitForTheRetry(in: context)
+
+        XCTAssertEqual(service.removeBookFromListCalls, [4000])
+        XCTAssertEqual(service.markEditionOwnedCalls.count, 1, "Marking it again would toggle it")
+    }
+
+    func testAnAddThatNeverLeftThePhoneIsStillJustCancelled() async throws {
+        let service = TestHardcoverService()
+        service.insertUserBookError = URLError(.notConnectedToInternet)
+        let context = try configured(service)
+        SyncManager.shared.enqueueSetStatus(bookId: 3, statusId: 1)
+        await MutationQueue.shared.processQueue()
+        SyncManager.shared.enqueueDeleteUserBook(bookId: 3)
+        XCTAssertTrue(try persisted(context).isEmpty)
+    }
+
+    func testARemovalWithNoRowIdAsksHardcover() async throws {
+        let service = TestHardcoverService()
+        service.wishlistEntriesResult = [makeListRow(id: 4100, bookId: 3, editionId: 30)]
+        _ = try configured(service)
+        SyncManager.shared.enqueueDeleteListRow(kind: .wish, bookId: 3, editionId: 30, listBookId: nil)
+        await MutationQueue.shared.processQueue()
+        XCTAssertEqual(service.removeBookFromListCalls, [4100])
+    }
+
+    /// The queue's table as versions before 1.0 saved it.
+    enum OldStore {
+        @Model
+        final class PendingMutation {
+            var id: UUID
+            var mutationType: String
+            var payload: Data
+            var createdAt: Date
+            var status: String
+            var retryCount: Int
+            var lastError: String?
+
+            init(mutationType: String, payload: Data) {
+                id = UUID()
+                self.mutationType = mutationType
+                self.payload = payload
+                createdAt = .now
+                status = "pending"
+                retryCount = 2
+            }
+        }
+    }
+
+    func testAStoreFromAnOlderVersionOpensWithItsQueuedChanges() throws {
+        let file = FileManager.default.temporaryDirectory.appending(path: "old-\(UUID().uuidString).store")
+        defer {
+            for suffix in ["", "-shm", "-wal"] { try? FileManager.default.removeItem(atPath: file.path + suffix) }
+        }
+        do {
+            let schema = Schema([OldStore.PendingMutation.self])
+            let old = try ModelContainer(for: schema, configurations: ModelConfiguration(schema: schema, url: file))
+            old.mainContext.insert(OldStore.PendingMutation(mutationType: "update_user_book", payload: Data("{}".utf8)))
+            try old.mainContext.save()
+        }
+        let schema = Schema(AppEnvironment.schemaModels)
+        let opened = try ModelContainer(for: schema, configurations: ModelConfiguration(schema: schema, url: file))
+        let rows = try opened.mainContext.fetch(FetchDescriptor<PendingMutation>())
+        XCTAssertEqual(rows.map(\.mutationType), ["update_user_book"])
+        XCTAssertEqual(rows.first?.retryCount, 2)
+        XCTAssertEqual(rows.first?.mayHaveBeenSent, false)
+    }
+
     // MARK: - Removing a book
 
     func testRemovingASyncedBookSendsTheDeleteAfterTheOptimisticRemoval() async throws {

@@ -10,6 +10,9 @@ final class PendingMutation {
     var status: String
     var retryCount: Int
     var lastError: String?
+    /// True once this write may have reached Hardcover (it timed out, or the app closed while sending). Removing
+    /// what it added then needs a real removal. The default lets stores from older versions open.
+    var mayHaveBeenSent: Bool = false
 
     init(
         id: UUID = UUID(),

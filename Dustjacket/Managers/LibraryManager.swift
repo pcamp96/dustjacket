@@ -563,7 +563,7 @@ final class LibraryManager: ObservableObject {
             }
             if let existing, existing.pendingRemoval {
                 // A removal is queued. If it has not started, cancel it. Otherwise queue the add behind it.
-                let cancelled = MutationQueue.shared.cancelPending(type: "delete_list_book") { payload in
+                let cancelled = MutationQueue.shared.cancelPending(type: "delete_list_book", onlyUnsent: true) { payload in
                     payload.listKind == kind.rawValue && payload.bookId == bookId && payload.editionId == editionId
                 }
                 if cancelled > 0 {
@@ -594,8 +594,8 @@ final class LibraryManager: ObservableObject {
         } else {
             guard let existing else { return }
             if existing.listBookId == nil {
-                // The add has not synced. Cancel it, or queue the removal behind it if it is already running.
-                let cancelled = MutationQueue.shared.cancelPending(type: addType) { payload in
+                // The add has not synced. Cancel it, or queue the removal behind it if it may have been sent.
+                let cancelled = MutationQueue.shared.cancelPending(type: addType, onlyUnsent: true) { payload in
                     payload.bookId == bookId && payload.editionId == editionId
                 }
                 if cancelled > 0 {
