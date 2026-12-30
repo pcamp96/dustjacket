@@ -48,12 +48,12 @@ final class TasteManager {
         self.dataSource = dataSource
     }
 
-    /// Called at sign-out. Deletes the cached profile so another account never sees it.
+    /// Called at sign-out. Deletes every cached profile, including one that wasn't read in this session, so
+    /// nothing about the account's books and reviews stays on the device.
     func resetState() {
         buildTask?.cancel()
         buildTask = nil
-        if let url = Self.profileURL(userId: userId) { try? FileManager.default.removeItem(at: url) }
-        if let url = Self.embeddingsURL(userId: userId) { try? FileManager.default.removeItem(at: url) }
+        Self.removeStoredProfiles()
         profile = nil
         embeddings = [:]
         buildStep = nil
@@ -99,6 +99,8 @@ final class TasteManager {
         defer { buildStep = nil }
         do {
             let library = try await dataSource.fetchTasteLibrary()
+            // Signed out meanwhile: this is the previous account's library.
+            guard !Task.isCancelled else { return nil }
             let previous = profile ?? loadFromDisk()
             var built = TasteProfileBuilder.build(library: library, previousTraits: previous?.reviewTraits ?? [:], userId: userId)
             built.userSummary = previous?.userSummary
@@ -114,12 +116,14 @@ final class TasteManager {
             buildStep = .summarizing
             built.generatedSummary = await summary(for: built, previous: previous)
 
+            guard !Task.isCancelled else { return nil }
             buildStep = .finishing
             profile = built
             save(built)
             await refreshEmbeddings(for: built)
             return built
         } catch {
+            guard !Task.isCancelled else { return nil }
             Logger.sync.error("Taste profile build failed: \(String(describing: error), privacy: .public)")
             lastError = "Couldn't read your library from Hardcover. \(error.localizedDescription)"
             return profile
@@ -255,6 +259,7 @@ final class TasteManager {
             }
             return vectors
         }.value
+        guard !Task.isCancelled else { return }
         known.merge(computed) { _, new in new }
         embeddings = known
         saveEmbeddings(known)
@@ -267,6 +272,15 @@ final class TasteManager {
         let directory = base.appendingPathComponent("Taste", isDirectory: true)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         return directory
+    }
+
+    /// The folder also holds the watch list, which stays for the account that made it.
+    private static func removeStoredProfiles() {
+        guard let directory = directory(),
+              let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) else { return }
+        for file in files where file.lastPathComponent.hasPrefix("profile-") || file.lastPathComponent.hasPrefix("embeddings-") {
+            try? FileManager.default.removeItem(at: file)
+        }
     }
 
     private static func profileURL(userId: Int?) -> URL? {
