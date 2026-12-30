@@ -536,6 +536,8 @@ struct WatchTarget: Codable, Equatable, Identifiable, Sendable {
     struct AttachedSeries: Codable, Equatable, Hashable, Sendable {
         let id: Int
         let name: String
+        /// The titles this series added. Nil in lists saved by older versions, until they are loaded again.
+        var titles: [String]?
     }
 
     var names: [String] { [name] + aliases }

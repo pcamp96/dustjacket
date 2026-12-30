@@ -16,6 +16,10 @@ final class WatchListStore {
 
     @ObservationIgnored private var loadedUserId: Int?
     @ObservationIgnored private var loaded = false
+    /// The titles in a Hardcover series. Replaced in tests.
+    @ObservationIgnored var loadTitles: (Int) async throws -> [String] = { seriesId in
+        try await AppEnvironment.shared.hardcoverService.getSeriesVolumes(seriesId: seriesId, limit: 500).compactMap { $0.book?.title }
+    }
 
     private init() {}
 
@@ -72,10 +76,9 @@ final class WatchListStore {
         lastError = nil
         defer { attachingSeriesId = nil }
         do {
-            let volumes = try await AppEnvironment.shared.hardcoverService.getSeriesVolumes(seriesId: series.id, limit: 500)
-            let titles = volumes.compactMap { $0.book?.title }
+            let titles = try await loadTitles(series.id)
             guard let current = watches.firstIndex(where: { $0.id == watchId }) else { return }
-            watches[current].hardcoverSeries.append(.init(id: series.id, name: series.name))
+            watches[current].hardcoverSeries.append(.init(id: series.id, name: series.name, titles: titles))
             var known = watches[current].knownTitles
             for title in titles where !known.contains(title) { known.append(title) }
             watches[current].knownTitles = known
@@ -86,16 +89,31 @@ final class WatchListStore {
         }
     }
 
-    /// Removes an attached series and the titles that came only from it. Titles are reloaded for the rest.
+    /// Removes an attached series and the titles that came only from it. Works offline: the other series stay.
     func detach(seriesId: Int, from watchId: UUID) async {
         guard let index = watches.firstIndex(where: { $0.id == watchId }) else { return }
-        let remaining = watches[index].hardcoverSeries.filter { $0.id != seriesId }
-        watches[index].hardcoverSeries = []
-        watches[index].knownTitles = []
+        watches[index].hardcoverSeries.removeAll { $0.id == seriesId }
+        updateTitles(at: index)
         save()
-        for series in remaining {
-            await attach(HardcoverSeriesSearchResult(id: series.id, name: series.name, booksCount: nil, authorName: nil), to: watchId)
+
+        // Lists saved by older versions don't say which title came from which series. Load that when possible;
+        // until then a few titles of the removed series may stay.
+        for series in watches[index].hardcoverSeries where series.titles == nil {
+            guard let titles = try? await loadTitles(series.id) else { return }
+            guard let watch = watches.firstIndex(where: { $0.id == watchId }),
+                  let place = watches[watch].hardcoverSeries.firstIndex(where: { $0.id == series.id }) else { continue }
+            watches[watch].hardcoverSeries[place].titles = titles
+            updateTitles(at: watch)
+            save()
         }
+    }
+
+    /// Rebuilds the titles from the attached series, once every one of them has its own.
+    private func updateTitles(at index: Int) {
+        let series = watches[index].hardcoverSeries
+        guard series.allSatisfy({ $0.titles != nil }) else { return }
+        var seen = Set<String>()
+        watches[index].knownTitles = series.flatMap { $0.titles ?? [] }.filter { seen.insert($0).inserted }
     }
 
     /// Called at sign-out. The list belongs to the account that made it, so it stays on disk for that account.
