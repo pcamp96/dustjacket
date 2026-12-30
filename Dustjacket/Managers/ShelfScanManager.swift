@@ -136,6 +136,9 @@ final class ShelfScanManager {
     @ObservationIgnored private var isReadingDone = false
     @ObservationIgnored private var fullPhoto: UIImage?
     @ObservationIgnored private let watchList = WatchListStore.shared
+    @ObservationIgnored private var preparedWatches: [WatchMatcher.PreparedWatch] = []
+    /// What each spine looked like when it was last checked against the watch list.
+    @ObservationIgnored private var watchChecked: [UUID: WatchCheck] = [:]
     @ObservationIgnored private var scanTask: Task<Void, Never>?
     @ObservationIgnored private let dataSource: TasteDataSource?
     @ObservationIgnored private let loadEditions: @MainActor (Int) async throws -> [Edition]
@@ -328,6 +331,7 @@ final class ShelfScanManager {
         sectionLabels = []
         searchedIDs = []
         searchFailures = [:]
+        watchChecked = [:]
         tasteBooks = [:]
         photoMegapixels = nil
         tilesRead = nil
@@ -625,7 +629,8 @@ final class ShelfScanManager {
         for item in items where item.match == nil && item.guess.spineText == nil && before[item.id]?.guess.spineText != nil {
             searchedIDs.remove(item.id)
         }
-        if purpose == .discover { markWatchHits() }
+        await markWatchHits()
+        if Task.isCancelled { return }
 
         // Library and wishlist books cost no requests, so they show at once.
         let new = items.filter { $0.match == nil && (before[$0.id] == nil || before[$0.id]?.guess != $0.guess) }.map(\.guess)
@@ -644,7 +649,7 @@ final class ShelfScanManager {
                 fromLibrary: true
             )
         }
-        markLookingFor(targets: targets)
+        await markLookingFor(targets: targets)
     }
 
     // MARK: - Reading
@@ -790,7 +795,7 @@ final class ShelfScanManager {
             }
             if let known = lookups.results(for: guess.searchQuery) {
                 searchedIDs.insert(guess.id)
-                note(known, for: guess)
+                await note(known, for: guess)
                 await Task.yield()
                 continue
             }
@@ -802,7 +807,7 @@ final class ShelfScanManager {
                 if isReadingDone { record?.reopens = nil }
                 lookups.store(results, for: guess.searchQuery)
                 searchedIDs.insert(guess.id)
-                note(results, for: guess)
+                await note(results, for: guess)
                 save()
             } catch {
                 if Task.isCancelled { return }
@@ -821,12 +826,12 @@ final class ShelfScanManager {
         return Int(Double(searchLimit) * share)
     }
 
-    private func note(_ results: [HardcoverSearchResult], for guess: SpineGuess) {
+    private func note(_ results: [HardcoverSearchResult], for guess: SpineGuess) async {
         // The spine may have been read again, better, while the answer was on its way.
         guard let index = items.firstIndex(where: { $0.id == guess.id }), items[index].match == nil,
               let best = ShelfPipeline.bestSearchMatch(for: items[index].guess, in: results) else { return }
         items[index].match = best
-        markLookingFor(targets: Self.libraryTargets())
+        await markLookingFor(targets: Self.libraryTargets())
     }
 
     /// Library, list-only and wishlist books, for on-device matching.
@@ -850,7 +855,7 @@ final class ShelfScanManager {
         }
     }
 
-    private func markLookingFor(targets: [ShelfTarget]) {
+    private func markLookingFor(targets: [ShelfTarget]) async {
         let byId = Dictionary(targets.map { ($0.bookId, $0) }, uniquingKeysWith: { first, _ in first })
         for index in items.indices {
             guard let match = items[index].match, let target = byId[match.bookId] else { continue }
@@ -859,25 +864,42 @@ final class ShelfScanManager {
             }
         }
         // A matched title can turn out to be in a watched series; specific wishlist hits keep priority.
-        if purpose == .discover { markWatchHits() }
+        await markWatchHits()
     }
 
-    /// Flags spines from watched series, brands and authors. Fills only items with nothing better.
-    private func markWatchHits() {
-        let watches = watchList.watches
-        guard !watches.isEmpty else { return }
-        for index in items.indices where items[index].lookingFor == nil {
-            var guess = items[index].guess
-            // After a match, check the catalogue title and authors too.
-            if let match = items[index].match {
+    /// Flags spines from watched series, brands and authors. Fills only items with nothing better, and looks at each
+    /// spine again only when its reading or its match has changed.
+    private func markWatchHits() async {
+        guard purpose == .discover, !watchList.watches.isEmpty else { return }
+        if watchList.watches != preparedWatches.map(\.watch) {
+            preparedWatches = watchList.watches.map(WatchMatcher.PreparedWatch.init)
+            watchChecked = [:]
+        }
+        var waiting: [UUID: [SpineGuess]] = [:]
+        for item in items where item.lookingFor == nil {
+            let state = WatchCheck(guess: item.guess, bookId: item.match?.bookId)
+            guard watchChecked.updateValue(state, forKey: item.id) != state else { continue }
+            var readings = [item.guess]
+            // After a match, check the catalogue title and authors first.
+            if let match = item.match {
+                var guess = item.guess
                 guess.title = match.title
                 if guess.author == nil { guess.author = match.authors.first }
+                readings.insert(guess, at: 0)
             }
-            let hit = WatchMatcher.match(guess, in: watches) ?? WatchMatcher.match(items[index].guess, in: watches)
-            if let hit {
-                items[index].lookingFor = .watch(hit.name, hit.evidence)
-            }
+            waiting[item.id] = readings
         }
+        guard !waiting.isEmpty else { return }
+        let hits = await WatchMatcher.hits(for: waiting, in: preparedWatches)
+        for index in items.indices where items[index].lookingFor == nil {
+            guard let hit = hits[items[index].id] else { continue }
+            items[index].lookingFor = .watch(hit.name, hit.evidence)
+        }
+    }
+
+    private struct WatchCheck: Equatable {
+        let guess: SpineGuess
+        let bookId: Int?
     }
 
     // MARK: - Adding a shelf

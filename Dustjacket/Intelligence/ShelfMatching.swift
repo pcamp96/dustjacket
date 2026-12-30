@@ -758,11 +758,40 @@ enum WatchMatcher {
     /// Known titles must match closely: series titles are short and many are alike ("Meet Molly", "Meet Kit").
     static let knownTitleScore = 0.9
 
+    /// A watch with its titles split into words once: a series can have hundreds, and every spine is compared with
+    /// all of them.
+    struct PreparedWatch: Sendable {
+        let watch: WatchTarget
+        let titles: [CatalogTitle]
+
+        init(_ watch: WatchTarget) {
+            self.watch = watch
+            titles = watch.knownTitles.map { CatalogTitle($0, authors: []) }
+        }
+    }
+
+    /// The first hit among several readings of one spine, for each spine. Away from the main thread.
+    @concurrent
+    static func hits(for spines: [UUID: [SpineGuess]], in watches: [PreparedWatch]) async -> [UUID: WatchHit] {
+        spines.compactMapValues { readings in
+            for reading in readings {
+                if let hit = match(reading, in: watches) { return hit }
+            }
+            return nil
+        }
+    }
+
     /// The strongest watch-list hit for a spine, or nil.
     static func match(_ guess: SpineGuess, in watches: [WatchTarget]) -> WatchHit? {
+        match(guess, in: watches.map(PreparedWatch.init))
+    }
+
+    static func match(_ guess: SpineGuess, in watches: [PreparedWatch]) -> WatchHit? {
+        let title = TitleWords(guess.title)
         var best: WatchHit?
-        for watch in watches {
-            guard let evidence = evidence(for: guess, watch: watch) else { continue }
+        for prepared in watches {
+            let watch = prepared.watch
+            guard let evidence = evidence(for: guess, title: title, watch: prepared) else { continue }
             if best == nil || evidence < best!.evidence {
                 best = WatchHit(watchId: watch.id, name: watch.name, evidence: evidence)
             }
@@ -771,13 +800,18 @@ enum WatchMatcher {
     }
 
     static func evidence(for guess: SpineGuess, watch: WatchTarget) -> WatchEvidence? {
+        evidence(for: guess, title: TitleWords(guess.title), watch: PreparedWatch(watch))
+    }
+
+    private static func evidence(for guess: SpineGuess, title: TitleWords, watch prepared: PreparedWatch) -> WatchEvidence? {
+        let watch = prepared.watch
         switch watch.kind {
         case .series:
             let printed = [guess.seriesText, guess.publisher, guess.title].compactMap { $0 }
             if printed.contains(where: { text in watch.names.contains { containsPhrase(text, $0) } }) {
                 return .printedSeries
             }
-            if watch.knownTitles.contains(where: { TitleMatching.titleSimilarity(guess.title, $0) >= knownTitleScore }) {
+            if prepared.titles.contains(where: { $0.similarity(to: title, floor: knownTitleScore) >= knownTitleScore }) {
                 return .knownTitle
             }
         case .author:
