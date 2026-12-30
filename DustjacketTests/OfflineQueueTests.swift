@@ -322,6 +322,30 @@ final class OfflineQueueTests: XCTestCase {
 
     // MARK: - Ordering and sign-out
 
+    func testAConnectionThatComesBackWhileTheQueueWindsUpSendsTheRest() async throws {
+        let service = TestHardcoverService()
+        service.insertJournalDelay = .milliseconds(100)
+        service.fetchAllUserBooksDelay = .milliseconds(400)
+        let context = try configured(service)
+        for (bookId, event) in [(1, "a"), (2, "b")] {
+            let payload = MutationPayload(bookId: bookId, journalEvent: event, privacySettingId: 1)
+            context.insert(PendingMutation(mutationType: "insert_reading_journal", payload: try JSONEncoder().encode(payload)))
+        }
+        try context.save()
+
+        let first = Task { await MutationQueue.shared.processQueue() }
+        await waitUntil { service.insertJournalCalls.count == 1 }
+        MutationQueue.shared.connectivityCheck = { false }
+        // "a" goes through, the queue stops, and it reloads the library.
+        try await Task.sleep(for: .milliseconds(300))
+        MutationQueue.shared.connectivityCheck = { true }
+        await MutationQueue.shared.processQueue(userInitiated: true)
+        await first.value
+
+        XCTAssertEqual(service.insertJournalCalls.map(\.event), ["a", "b"])
+        XCTAssertTrue(try persisted(context).isEmpty)
+    }
+
     func testAWriteQueuedDuringADrainIsNotStranded() async throws {
         let service = TestHardcoverService()
         service.insertJournalDelay = .milliseconds(150)
