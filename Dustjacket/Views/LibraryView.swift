@@ -90,7 +90,20 @@ struct LibraryView: View {
     }
 
     private var visibleBooks: [Book] {
-        LibraryQueryEngine.apply(baseBooks, query: query)
+        LibraryQueryEngine.apply(baseBooks, query: query, copyDates: sort == .dateAdded ? copyDates : [:])
+    }
+
+    /// When the newest copy of each book was added, from the lists the chosen segment shows.
+    private var copyDates: [Int: Date] {
+        var rows: [EditionListEntry] = []
+        if scope != .wishlist { rows += libraryManager.ownedEditionsByBook.values.joined() }
+        if scope != .owned { rows += libraryManager.wishedEditionsByBook.values.joined() }
+        var dates: [Int: Date] = [:]
+        for row in rows where !row.pendingRemoval {
+            guard let date = HomeShelves.parseDate(row.dateAdded) else { continue }
+            dates[row.bookId] = max(date, dates[row.bookId] ?? .distantPast)
+        }
+        return dates
     }
 
     private var groups: [LibraryGroup] {

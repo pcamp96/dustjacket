@@ -79,8 +79,9 @@ struct SeriesGroup: Identifiable, Equatable {
 
 /// Pure filtering, sorting and grouping for the library. Keeps the views free of logic that can be tested.
 enum LibraryQueryEngine {
-    static func apply(_ books: [Book], query: LibraryQuery) -> [Book] {
-        sorted(books.filter { matches($0, query: query) }, by: query.sort)
+    /// - Parameter copyDates: when each book's newest copy was added, by book id, for sorting by date.
+    static func apply(_ books: [Book], query: LibraryQuery, copyDates: [Int: Date] = [:]) -> [Book] {
+        sorted(books.filter { matches($0, query: query) }, by: query.sort, copyDates: copyDates)
     }
 
     static func matches(_ book: Book, query: LibraryQuery) -> Bool {
@@ -103,7 +104,7 @@ enum LibraryQueryEngine {
         return true
     }
 
-    static func sorted(_ books: [Book], by sort: LibrarySort) -> [Book] {
+    static func sorted(_ books: [Book], by sort: LibrarySort, copyDates: [Int: Date] = [:]) -> [Book] {
         switch sort {
         case .title:
             return books.sorted(by: titleOrder)
@@ -117,8 +118,20 @@ enum LibraryQueryEngine {
             }
 
         case .dateAdded:
-            // Hardcover creates user_books ids in order, so a higher id means a later addition.
+            // The newest of the book and its copies, as on Home. Worked out once, not in every comparison.
+            var dates = copyDates
+            for book in books {
+                if let added = HomeShelves.parseDate(book.addedAt) {
+                    dates[book.id] = max(added, dates[book.id] ?? .distantPast)
+                } else if book.statusId != nil, book.userBookId == nil {
+                    // Added a moment ago and not on Hardcover yet.
+                    dates[book.id] = .distantFuture
+                }
+            }
             return books.sorted { a, b in
+                let first = dates[a.id] ?? .distantPast, second = dates[b.id] ?? .distantPast
+                if first != second { return first > second }
+                // Hardcover creates user_books ids in order, so a higher id means a later addition.
                 let x = a.userBookId ?? 0
                 let y = b.userBookId ?? 0
                 if x != y { return x > y }

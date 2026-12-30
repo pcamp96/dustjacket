@@ -74,6 +74,16 @@ final class LibraryQueryTests: XCTestCase {
         XCTAssertEqual(sorted, [2, 5, 1, 3, 4])
     }
 
+    func testDateAddedSortPutsANewCopyAndAnUnsyncedBookFirst() {
+        var older = book(id: 10, title: "Older", status: .read, userBookId: 90)
+        older.addedAt = "2026-01-01T00:00:00+00:00"
+        let copy = book(id: 11, title: "Scanned Copy")
+        let unsynced = book(id: 12, title: "Just Added", status: .wantToRead)
+        let copyDates = [11: HomeShelves.parseDate("2026-12-01")!, 10: HomeShelves.parseDate("2025-01-01")!]
+        let sorted = LibraryQueryEngine.sorted([older, copy, unsynced], by: .dateAdded, copyDates: copyDates).map(\.id)
+        XCTAssertEqual(sorted, [12, 11, 10])
+    }
+
     func testStatusGroupsFollowStatusOrderAndKeepUnsetLast() {
         let groups = LibraryQueryEngine.statusGroups(sample)
         XCTAssertEqual(groups.map(\.title), ["Want to Read", "Currently Reading", "Read", "No Status"])
