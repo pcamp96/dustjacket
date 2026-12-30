@@ -159,6 +159,12 @@ struct TasteEngineTests {
         #expect(verdict.watchOuts.contains { $0.contains("Kazuo Ishiguro") })
     }
 
+    @Test func theAuthorTheyDislikedIsTheOneNamed() {
+        let candidate = TasteBook(id: 106, title: "Together", authors: ["Someone New", "Kazuo Ishiguro"], tags: Self.tags(["Slow"]))
+        let verdict = TasteScorer(profile: Self.profile).verdict(for: candidate)
+        #expect(verdict.watchOuts.contains("You haven't enjoyed Kazuo Ishiguro before."))
+    }
+
     @Test func nextInALovedSeriesGetsABoost() {
         let withSeries = TasteBook(id: 102, title: "Carl's Doomsday Scenario", authors: ["Matt Dinniman"],
                                    tags: Self.tags(["Science Fiction", "LitRPG"]), seriesId: 900)

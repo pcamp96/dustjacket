@@ -64,8 +64,10 @@ struct TasteScorer: Sendable {
         }
 
         // Authors: the strongest opinion among the candidate's authors.
-        let authorValues = candidate.authors.compactMap { profile.authorAffinity[TasteProfileBuilder.foldedAuthor($0)] }
-        if let strongest = authorValues.max(by: { abs($0) < abs($1) }) {
+        let authorValues = candidate.authors.compactMap { name in
+            profile.authorAffinity[TasteProfileBuilder.foldedAuthor(name)].map { (name: name, value: $0) }
+        }
+        if let strongest = authorValues.map(\.value).max(by: { abs($0) < abs($1) }) {
             components.append((strongest, Self.authorWeight))
         }
 
@@ -171,7 +173,7 @@ struct TasteScorer: Sendable {
 
     // MARK: - Watch-outs
 
-    private func watchOuts(for candidate: TasteBook, authorValues: [Double]) -> [String] {
+    private func watchOuts(for candidate: TasteBook, authorValues: [(name: String, value: Double)]) -> [String] {
         var notes: [String] = []
         if let pages = candidate.pageCount, pages > TasteProfileBuilder.longBookPages {
             if let rate = profile.length.longBookDNFRate, rate >= 0.3 {
@@ -180,8 +182,8 @@ struct TasteScorer: Sendable {
                 notes.append("At \(pages) pages, it's longer than almost anything you've finished.")
             }
         }
-        if let worst = authorValues.min(), worst < -0.3, let author = candidate.authors.first {
-            notes.append("You haven't enjoyed \(author) before.")
+        if let worst = authorValues.min(by: { $0.value < $1.value }), worst.value < -0.3 {
+            notes.append("You haven't enjoyed \(worst.name) before.")
         }
         let avoided = candidate.tags
             .filter { $0.category == .contentWarning && (profile.tagAffinity[$0.key] ?? 0) < -0.25 }
