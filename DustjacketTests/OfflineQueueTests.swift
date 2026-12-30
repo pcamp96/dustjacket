@@ -397,6 +397,52 @@ final class OfflineQueueTests: XCTestCase {
         XCTAssertEqual(LibraryManager.shared.openReadId(for: 3), 808)
     }
 
+    // MARK: - Newer local edits
+
+    func testAStatusChosenAfterAddingABookSurvivesTheSync() async throws {
+        let service = TestHardcoverService()
+        // The add's reply still has the first status and no rating.
+        service.insertUserBookResult = makeUserBook(id: 555, bookId: 3, status: 1)
+        service.updateUserBookResult = makeUserBook(id: 555, bookId: 3, status: 5)
+        service.allUserBooksResult = [makeUserBook(id: 555, bookId: 3, status: 1)]
+        _ = try configured(service)
+        MutationQueue.shared.connectivityCheck = { false }
+        let library = LibraryManager.shared
+
+        library.upsertBook(libraryBook(id: 3, userBookId: nil, status: 1))
+        SyncManager.shared.enqueueSetStatus(bookId: 3, statusId: 1)
+        library.upsertBook(libraryBook(id: 3, userBookId: nil, status: 5).with(rating: .some(4)))
+        SyncManager.shared.enqueueUpdateUserBook(bookId: 3, rating: 4)
+        SyncManager.shared.enqueueSetStatus(bookId: 3, statusId: 5)
+
+        MutationQueue.shared.connectivityCheck = { true }
+        await MutationQueue.shared.processQueue()
+
+        let book = try XCTUnwrap(library.book(withID: 3))
+        XCTAssertEqual(book.userBookId, 555)
+        XCTAssertEqual(book.statusId, 5, "The add's reply and a lagging reload don't undo the newer status")
+        XCTAssertEqual(book.rating, 4)
+    }
+
+    func testServerDetailsDoNotReplaceAQueuedChange() async throws {
+        _ = try configured(TestHardcoverService())
+        MutationQueue.shared.connectivityCheck = { false }
+        let library = LibraryManager.shared
+        library.upsertBook(libraryBook(id: 3, userBookId: 555, status: 5))
+        SyncManager.shared.enqueueSetStatus(bookId: 3, statusId: 5)
+
+        library.upsertServerBook(libraryBook(id: 3, userBookId: 555, status: 1))
+        XCTAssertEqual(library.book(withID: 3)?.statusId, 5)
+    }
+
+    func testServerDetailsAreTakenWhenNothingIsQueued() async throws {
+        _ = try configured(TestHardcoverService())
+        let library = LibraryManager.shared
+        library.upsertBook(libraryBook(id: 3, userBookId: 555, status: 1))
+        library.upsertServerBook(libraryBook(id: 3, userBookId: 555, status: 3))
+        XCTAssertEqual(library.book(withID: 3)?.statusId, 3)
+    }
+
     // MARK: - Notes and privacy
 
     func testNotesAndVisibilityAreQueuedMergedAndSentAfterTheAdd() async throws {

@@ -1029,7 +1029,7 @@ struct BookDetailView: View {
             guard !Task.isCancelled else { return }
 
             fallbackBook = fallbackBook.merged(with: hydratedBook)
-            libraryManager.upsertBook(fallbackBook)
+            libraryManager.upsertServerBook(hydratedBook)
         } catch {
             // Non-fatal: the screen still renders partial book data.
         }

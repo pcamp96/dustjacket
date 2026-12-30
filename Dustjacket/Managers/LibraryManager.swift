@@ -713,7 +713,7 @@ final class LibraryManager: ObservableObject {
         }
         let synced = Book(from: userBook)
         if let index = books.firstIndex(where: { $0.id == bookId }) {
-            books[index] = books[index].merged(with: synced)
+            books[index] = keepingNewerEdits(books[index], over: synced)
         } else {
             books.insert(synced, at: 0)
         }
@@ -835,6 +835,46 @@ final class LibraryManager: ObservableObject {
         if let current = self.book(withID: book.id) {
             upsertCachedBooks([current])
         }
+    }
+
+    /// Like `upsertBook`, for a copy read from Hardcover, which may be older than a change made here.
+    func upsertServerBook(_ server: Book) {
+        guard let index = books.firstIndex(where: { $0.id == server.id }) else { return upsertBook(server) }
+        books[index] = keepingNewerEdits(books[index], over: server)
+        upsertCachedBooks([books[index]])
+    }
+
+    /// The server's copy over the local one, except where the user's own change is queued or synced moments ago.
+    private func keepingNewerEdits(_ local: Book, over server: Book) -> Book {
+        var merged = local.merged(with: server)
+        let queue = MutationQueue.shared
+        let settling = recentlySynced[local.id].map { Date.now.timeIntervalSince($0) < Self.settleWindow } ?? false
+        let edits = queue.pendingPayloads(type: "update_user_book", bookId: local.id)
+        if settling || !edits.isEmpty || queue.pendingUserBookIds().contains(local.id) {
+            merged = merged.with(statusId: .some(local.statusId ?? merged.statusId))
+        }
+        if edits.contains(where: { $0.rating != nil }) {
+            merged = merged.with(rating: .some(local.rating))
+        } else if settling {
+            merged = merged.with(rating: .some(local.rating ?? merged.rating))
+        }
+        if edits.contains(where: { $0.editionId != nil }) {
+            merged = merged.with(
+                coverURL: .some(local.coverURL),
+                editionId: .some(local.editionId),
+                editionPageCount: .some(local.editionPageCount),
+                editionFormat: .some(local.editionFormat),
+                editionAudioSeconds: .some(local.editionAudioSeconds)
+            )
+        }
+        if settling || !queue.pendingBookIds(ofTypes: MutationQueue.readTypes).isDisjoint(with: [local.id]) {
+            merged = merged.with(
+                currentProgress: .some(local.currentProgress ?? merged.currentProgress),
+                progressPercent: .some(local.progressPercent ?? merged.progressPercent),
+                progressSeconds: .some(local.progressSeconds ?? merged.progressSeconds)
+            )
+        }
+        return merged
     }
 
     func addBookOptimistically(_ book: Book) {
