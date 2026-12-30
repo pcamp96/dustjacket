@@ -162,6 +162,14 @@ struct ShelfMatchingTests {
         #expect(order.last?.title == guesses[0].title)
     }
 
+    /// Letters are counted, not bytes: a Japanese letter is three bytes.
+    @Test func aShortWordInAnotherScriptMustMatchExactly() {
+        #expect(!TitleMatching.isSameWord("東京", "東北"))
+        #expect(TitleMatching.isSameWord("東京", "東京"))
+        #expect(TitleMatching.isSameWord("wonder", "wonden"))
+        #expect(!TitleMatching.isSameWord("cat", "car"))
+    }
+
     // MARK: - Another book with a similar title
 
     private static func isAccepted(_ title: String, by author: String?, as catalogue: String, by authors: [String]) -> Bool {

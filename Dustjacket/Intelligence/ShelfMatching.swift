@@ -171,9 +171,9 @@ enum TitleMatching {
     /// One word, allowing for a few misread letters in longer ones.
     static func isSameWord(_ lhs: String, _ rhs: String) -> Bool {
         if lhs == rhs { return true }
-        let length = rhs.utf8.count
+        let length = rhs.utf16.count
         let allowed = length <= 3 ? 0 : length <= 6 ? 1 : length <= 9 ? 2 : 3
-        guard allowed > 0, abs(lhs.utf8.count - length) <= allowed else { return false }
+        guard allowed > 0, abs(lhs.utf16.count - length) <= allowed else { return false }
         return levenshtein(Array(lhs.utf16), Array(rhs.utf16), limit: allowed) <= allowed
     }
 
