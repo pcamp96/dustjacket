@@ -67,19 +67,35 @@ struct ShelfTilingTests {
 
     /// Books lean, so the middles of their titles drift up and down the shelf. The gap between shelves stays empty.
     @Test func leaningBooksDontJoinTwoShelves() {
+        // Books are as thick as they are, so those on one shelf don't line up with those on the next.
         func shelf(top: CGFloat) -> [RecognizedTextBox] {
             (0..<12).map { index in
                 let shift = CGFloat(index % 4) * 0.03
-                return RecognizedTextBox(text: "SPINE", box: CGRect(x: 0.05 + CGFloat(index) * 0.07, y: top + shift, width: 0.02, height: 0.11))
+                return RecognizedTextBox(text: "SPINE", box: CGRect(x: 0.05 + CGFloat(index) * (0.06 + top * 0.03), y: top + shift, width: 0.02, height: 0.11))
             }
         }
         let boxes = shelf(top: 0.08) + shelf(top: 0.33) + shelf(top: 0.62)
         let bands = ShelfTiling.shelfBands(from: boxes)
         #expect(bands?.count == 3)
         #expect(ShelfTiling.centralShelf(of: bands ?? [], boxes: boxes) == 2)
-        // One shelf, with titles in the middle and authors at the top, isn't two.
-        let one = shelf(top: 0.3)
+        #expect(ShelfTiling.shelfBands(from: shelf(top: 0.3))?.count == 1)
+    }
+
+    /// Every title at one height and every author at another, with an empty strip between them.
+    @Test func aMatchingSeriesIsOneShelf() {
+        func series(top: CGFloat, spacing: CGFloat) -> [RecognizedTextBox] {
+            (0..<12).flatMap { index in
+                let x = 0.05 + CGFloat(index) * spacing
+                return [RecognizedTextBox(text: "TITLE", box: CGRect(x: x, y: top, width: 0.02, height: 0.1)),
+                        RecognizedTextBox(text: "AUTHOR", box: CGRect(x: x + 0.002, y: top + 0.14, width: 0.016, height: 0.05))]
+            }
+        }
+        let one = series(top: 0.3, spacing: 0.05)
         #expect(ShelfTiling.shelfBands(from: one)?.count == 1)
+        // A few authors weren't read.
+        #expect(ShelfTiling.shelfBands(from: one.enumerated().filter { $0.offset % 6 != 1 }.map(\.element))?.count == 1)
+        // Two shelves of them are still two.
+        #expect(ShelfTiling.shelfBands(from: series(top: 0.1, spacing: 0.05) + series(top: 0.6, spacing: 0.043))?.count == 2)
     }
 
     /// 5712×4284 is on offer, but only arrives at that size with deferred delivery.
@@ -171,7 +187,8 @@ struct ShelfTilingTests {
         var boxes: [RecognizedTextBox] = []
         for (index, shelfTop) in [0.08, 0.40, 0.70].enumerated() {
             for spine in 0..<6 {
-                let x = 0.1 + CGFloat(spine) * 0.12
+                // Books on one shelf don't line up with those on the next.
+                let x = 0.1 + CGFloat(spine) * (0.12 + CGFloat(index) * 0.01) + CGFloat(index) * 0.03
                 boxes.append(RecognizedTextBox(text: "Book \(index)-\(spine)",
                                                box: CGRect(x: x, y: shelfTop + CGFloat(spine % 2) * 0.02, width: 0.02, height: 0.18)))
             }

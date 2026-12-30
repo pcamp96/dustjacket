@@ -122,7 +122,20 @@ enum ShelfTiling {
             split((cut + 1)..<range.upperBound)
         }
         split(0..<steps)
-        return spines.map { spine in 1 + cuts.filter { CGFloat($0) / CGFloat(steps) < spine.midY }.count }
+        cuts.sort()
+        func row(_ spine: CGRect, _ cuts: [Int]) -> Int { 1 + cuts.filter { CGFloat($0) / CGFloat(steps) < spine.midY }.count }
+        let groups = Dictionary(grouping: spines) { row($0, cuts) }
+        let real = cuts.enumerated().filter { index, _ in !areSameBooks(groups[index + 1] ?? [], groups[index + 2] ?? []) }.map(\.element)
+        return spines.map { row($0, real) }
+    }
+
+    /// Whether the text above and below a gap is on the same spines: in a matching series, every title is at one height
+    /// and every author at another. Then nearly all of it lines up; books on two shelves line up only by chance.
+    private static func areSameBooks(_ above: [CGRect], _ below: [CGRect]) -> Bool {
+        let (few, many) = above.count < below.count ? (above, below) : (below, above)
+        guard few.count >= 6 else { return false }
+        let inLine = few.filter { text in many.contains { abs($0.midX - text.midX) < min($0.width, text.width) * 0.35 } }
+        return inLine.count * 5 >= few.count * 4
     }
 
     /// The shelf to read first when the photo shows several: the one nearest the middle, leaving out shelves that

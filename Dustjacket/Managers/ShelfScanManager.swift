@@ -718,7 +718,8 @@ final class ShelfScanManager {
     private func notePlan(_ boxes: [RecognizedTextBox], pixels: CGSize) {
         guard var record else { return }
         record.boxes = boxes
-        let bands = ShelfTiling.shelfBands(from: boxes)
+        // Inside the guide there's one shelf, whatever the text looks like.
+        let bands = record.isOneShelf == true ? [0...1] : ShelfTiling.shelfBands(from: boxes)
         record.bands = bands
         record.textSpines = SpineText.spines(from: boxes, bands: bands)
         if record.readsSections {

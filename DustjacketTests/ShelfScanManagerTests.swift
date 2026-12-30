@@ -791,6 +791,30 @@ final class ShelfScanManagerTests: XCTestCase {
         XCTAssertEqual(photo.size.height / photo.size.width, ShelfGuide.heightPerWidth, accuracy: 0.03)
         let taken = try XCTUnwrap(Self.image.cgImage)
         XCTAssertEqual(manager.photoMegapixels, Double(taken.width * taken.height) / 1_000_000, "The whole photo's size, not the cut one's")
+        XCTAssertEqual(manager.shelfCount, 1)
+        manager.leave()
+    }
+
+    /// Titles at one height and authors at another don't make two shelves inside the guide.
+    func testTheGuideIsNeverSplitIntoShelves() async throws {
+        let store = Store()
+        var reader = store.reader
+        // Too few books to tell from their places alone.
+        let boxes = [("DUNE", "HERBERT"), ("EMMA", "AUSTEN"), ("ULYSSES", "JOYCE"), ("BELOVED", "MORRISON")].enumerated().flatMap { index, book in
+            [(book.0 + " TALES", 0.1), (book.1, 0.7)].map { text, y in
+                let x = 0.2 + CGFloat(index) * 0.2, y = CGFloat(y)
+                return RecognizedTextBox(text: text, box: CGRect(x: x, y: y, width: 0.02, height: 0.2),
+                                         line: TextLine(start: CGPoint(x: x, y: y * 0.4), end: CGPoint(x: x, y: (y + 0.2) * 0.4), thickness: 0.02))
+            }
+        }
+        XCTAssertEqual(ShelfTiling.shelfBands(from: boxes)?.count, 2)
+        reader.findText = { _ in boxes }
+        let manager = ShelfScanManager(purpose: .discover, dataSource: Catalogue(), loadEditions: { _ in [] }, reader: reader,
+                                       store: ShelfScanStore(root: root), lookups: ShelfLookupCache(file: root.appending(path: "lookups.json")), setKeepAwake: { _ in })
+        manager.start(Self.image, isOneShelf: true)
+        try await wait("the end") { manager.phase == .finished }
+        XCTAssertEqual(manager.items.count, 4, "One row a book, with its author")
+        XCTAssertEqual(Set(manager.items.map(\.guess.shelfRow)), [1])
         manager.leave()
     }
 
