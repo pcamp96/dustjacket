@@ -292,8 +292,12 @@ private struct ReadEditSheet: View {
 
     private var datesAreValid: Bool {
         if isNew && !hasFinish { return false }
-        if hasStart && hasFinish && startDate > finishDate { return false }
-        return true
+        return !startsAfterFinish
+    }
+
+    /// Compares days only: the picker keeps a time of day that isn't shown.
+    private var startsAfterFinish: Bool {
+        hasStart && hasFinish && Calendar.current.compare(startDate, to: finishDate, toGranularity: .day) == .orderedDescending
     }
 
     var body: some View {
@@ -313,7 +317,7 @@ private struct ReadEditSheet: View {
                 } header: {
                     Text("Dates")
                 } footer: {
-                    if hasStart && hasFinish && startDate > finishDate {
+                    if startsAfterFinish {
                         Text("The start date must be on or before the finish date.")
                     } else if isNew {
                         Text("Records a read you finished before. Saved to Hardcover when you are online.")
