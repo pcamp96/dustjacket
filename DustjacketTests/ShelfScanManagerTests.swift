@@ -34,6 +34,7 @@ final class ShelfScanManagerTests: XCTestCase {
         var canRead = true
         /// A photo with no text and no books.
         var isBlank = false
+        var engine = AIEngine.cloud
 
         nonisolated static let boxes: [RecognizedTextBox] = [0.1, 0.6].enumerated().flatMap { row, y in
             (0..<3).map { index in
@@ -70,7 +71,7 @@ final class ShelfScanManagerTests: XCTestCase {
             return ShelfReader.Reading(
                 guesses: isBlank ? [] : Self.shelves[section].enumerated().map { SpineGuess(title: $1, shelfRow: 1, position: $0 + 1, confidence: .high) },
                 sectionLabels: [],
-                engine: .cloud
+                engine: engine
             )
         }
     }
@@ -84,6 +85,27 @@ final class ShelfScanManagerTests: XCTestCase {
             if failing { throw URLError(.notConnectedToInternet) }
             searches.append(query)
             return [HardcoverSearchResult(id: abs(query.hashValue % 100_000) + 1, title: query, slug: nil, imageURL: nil, authorNames: [])]
+        }
+    }
+
+    /// Holds each lookup until it is let go, and finds only exact titles.
+    @MainActor
+    private final class HeldCatalogue: TasteDataSource {
+        var asked: [String] = []
+        var held: [CheckedContinuation<Void, Never>] = []
+        nonisolated func fetchTasteLibrary() async throws -> [TasteBook] { [] }
+        nonisolated func fetchTasteBooks(ids: [Int]) async throws -> [TasteBook] { [] }
+        nonisolated func searchBooks(query: String, page: Int, perPage: Int) async throws -> [HardcoverSearchResult] {
+            await wait(query)
+            return query == "Middlemarch" ? [HardcoverSearchResult(id: 5, title: query, slug: nil, imageURL: nil, authorNames: [])] : []
+        }
+        private func wait(_ query: String) async {
+            asked.append(query)
+            await withCheckedContinuation { held.append($0) }
+        }
+        func letGo() {
+            held.forEach { $0.resume() }
+            held = []
         }
     }
 
@@ -446,6 +468,153 @@ final class ShelfScanManagerTests: XCTestCase {
             XCTAssertEqual(manager.chosenEdition(for: bookId)?.id, 77, loadFails ? "after a failed load" : "after a load")
             manager.leave()
         }
+    }
+
+    func testTwoBooksCorrectedInARowBothGetAnEdition() async throws {
+        var held: [CheckedContinuation<Void, Never>] = []
+        let manager = makeManager(Shelf(), Catalogue()) { bookId in
+            if bookId >= 900_000 { await withCheckedContinuation { held.append($0) } }
+            return [Edition(from: makeEdition(id: 1000 + bookId, bookId: bookId))]
+        }
+        manager.start(Self.image)
+        try await wait("the scan") { manager.phase == .finished }
+
+        let first = manager.items[0].id, second = manager.items[1].id
+        manager.rematch(itemID: first, to: HardcoverSearchResult(id: 900_001, title: "One", slug: nil, imageURL: nil, authorNames: []))
+        try await wait("the first edition request") { !held.isEmpty }
+        manager.rematch(itemID: second, to: HardcoverSearchResult(id: 900_002, title: "Two", slug: nil, imageURL: nil, authorNames: []))
+        while manager.phase != .finished {
+            held.forEach { $0.resume() }
+            held = []
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertNotNil(manager.chosenEdition(for: 900_001))
+        XCTAssertNotNil(manager.chosenEdition(for: 900_002))
+    }
+
+    func testALookupThatFailsWhileLockedIsTriedAgain() async throws {
+        let catalogue = Catalogue()
+        catalogue.failing = true
+        let shelf = Shelf()
+        shelf.closed = [1]
+        let manager = makeManager(shelf, catalogue)
+        manager.start(Self.image)
+        try await wait("the top shelf") { manager.items.count == 3 }
+        for _ in 0..<3 {
+            manager.appDidEnterBackground()
+            try await Task.sleep(for: .milliseconds(700))
+            manager.appDidBecomeActive()
+        }
+        catalogue.failing = false
+        shelf.closed = []
+        try await wait("the end") { manager.phase == .finished }
+        XCTAssertEqual(titles(manager).count, 6, "Errors while locked don't use up a book's tries")
+    }
+
+    func testASpineReadBetterDuringItsLookupIsLookedUpAgain() async throws {
+        let catalogue = HeldCatalogue(), shelf = Shelf()
+        shelf.closed = [0]
+        let place = CGRect(x: 0.3, y: 0.1, width: 0.02, height: 0.2)
+        let line = TextLine(start: CGPoint(x: 0.3, y: 0.1), end: CGPoint(x: 0.3, y: 0.3), thickness: 0.02)
+        let reader = ShelfScanReader(
+            findText: { _ in [RecognizedTextBox(text: "MIDDLEMRCH ELIOT", box: place, line: line)] },
+            canReadImages: { true },
+            read: { _, _, _, _ in
+                while await shelf.closed.contains(0) { try await Task.sleep(for: .milliseconds(5)) }
+                return ShelfReader.Reading(guesses: [SpineGuess(title: "Middlemarch", shelfRow: 1, position: 1, confidence: .high)], sectionLabels: [], engine: .cloud)
+            }
+        )
+        let manager = ShelfScanManager(purpose: .addToLibrary, dataSource: catalogue, loadEditions: { _ in [] }, reader: reader,
+                                       store: ShelfScanStore(root: root), lookups: ShelfLookupCache(file: root.appending(path: "lookups.json")), setKeepAwake: { _ in })
+        manager.start(Self.image)
+        try await wait("the rough lookup") { catalogue.asked == ["MIDDLEMRCH ELIOT"] }
+        shelf.closed = []
+        try await wait("the better reading") { manager.items.first?.guess.title == "Middlemarch" }
+        XCTAssertEqual(manager.items.count, 1)
+        catalogue.letGo()
+        try await wait("the better lookup") { catalogue.asked.count == 2 }
+        catalogue.letGo()
+        try await wait("the end") { manager.phase == .finished }
+        XCTAssertEqual(catalogue.asked.last, "Middlemarch")
+        XCTAssertEqual(titles(manager), ["Middlemarch"])
+    }
+
+    func testASectionTheSmallerModelReadCanBeReadAgain() async throws {
+        let shelf = Shelf()
+        shelf.engine = .onDevice
+        let manager = makeManager(shelf, Catalogue())
+        manager.start(Self.image)
+        try await wait("the end") { manager.phase == .finished }
+        XCTAssertEqual(manager.unreadSectionCount, 2, "Both are worth another try")
+
+        shelf.engine = .cloud
+        shelf.sectionsRead = []
+        manager.keepScanning()
+        try await wait("the second reading") { manager.phase == .finished }
+        XCTAssertEqual(manager.unreadSectionCount, 0)
+        XCTAssertEqual(shelf.sectionsRead.sorted(), [0, 1])
+        XCTAssertEqual(manager.items.count, 6, "Read again, not listed twice")
+    }
+
+    func testASectionGivenUpCanBeReadAgain() async throws {
+        let shelf = Shelf()
+        shelf.failures = [1: [AIError.contextTooLarge]]
+        let manager = makeManager(shelf, Catalogue())
+        manager.start(Self.image)
+        try await wait("the end") { manager.phase == .finished }
+        XCTAssertEqual(manager.unreadSectionCount, 1)
+        manager.keepScanning()
+        try await wait("the rest") { manager.phase == .finished && manager.unreadSectionCount == 0 }
+        XCTAssertEqual(titles(manager).count, 6)
+    }
+
+    func testASavedScanWithoutItsPhotoStillOpensWithItsBooks() async throws {
+        let manager = makeManager(Shelf(), Catalogue())
+        manager.start(Self.image)
+        try await wait("the end") { manager.phase == .finished }
+        manager.leave()
+        let store = ShelfScanStore(root: root)
+        try await Task.sleep(for: .milliseconds(200))
+        try breakPhotos()
+
+        let next = makeManager(Shelf(), Catalogue())
+        await next.loadSavedScan()
+        XCTAssertNotNil(next.savedScan)
+        await next.openSavedScan()
+        XCTAssertEqual(next.phase, .finished)
+        XCTAssertTrue(next.isShowingScan)
+        XCTAssertEqual(titles(next).count, 6)
+        let kept = await store.record(purpose: .addToLibrary, account: 7)
+        XCTAssertNotNil(kept)
+    }
+
+    func testASavedScanWithNeitherPhotoNorBooksSaysSoAndIsForgotten() async throws {
+        let shelf = Shelf(), catalogue = Catalogue()
+        shelf.closed = [0, 1]
+        let manager = makeManager(shelf, catalogue)
+        manager.start(Self.image)
+        try await wait("the reading") { if case .readingSections = manager.phase { true } else { false } }
+        manager.leave()
+        try await Task.sleep(for: .milliseconds(200))
+        try breakPhotos()
+
+        let next = makeManager(shelf, catalogue)
+        await next.loadSavedScan()
+        await next.openSavedScan()
+        guard case .failed = next.phase else { return XCTFail("Expected a message, got \(next.phase)") }
+        XCTAssertTrue(next.isShowingScan, "The message is on screen")
+        next.leave()
+        XCTAssertNil(next.savedScan)
+        XCTAssertFalse(next.isShowingScan)
+        let kept = await ShelfScanStore(root: root).record(purpose: .addToLibrary, account: 7)
+        XCTAssertNil(kept)
+    }
+
+    private func breakPhotos() throws {
+        let files = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)?.compactMap { $0 as? URL } ?? []
+        let photos = files.filter { $0.pathExtension == "jpg" }
+        XCTAssertFalse(photos.isEmpty)
+        for photo in photos { try Data("not a photo".utf8).write(to: photo) }
     }
 
     func testAStoreScanNeedsNoEditions() async throws {

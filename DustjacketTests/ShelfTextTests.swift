@@ -106,7 +106,10 @@ struct ShelfTextTests {
         let whole = ShelfTiling.plan(pixelSize: size, bands: bands)
         let trimmed = ShelfTiling.plan(pixelSize: size, bands: bands, content: ShelfTiling.content(of: bands, boxes: boxes))
         #expect(trimmed.bandsAreShelves)
-        #expect(trimmed.tiles.count < whole.tiles.count)
+        // Less of the photo is sent.
+        func area(_ plan: ShelfTilePlan) -> CGFloat { plan.tiles.reduce(0) { $0 + $1.rect.width * $1.rect.height } }
+        #expect(area(trimmed) < area(whole) * 0.8)
+        #expect(trimmed.tiles.count <= whole.tiles.count)
         for box in boxes {
             #expect(trimmed.tiles.contains { $0.rect.contains(CGPoint(x: box.box.midX, y: box.box.minY)) })
         }

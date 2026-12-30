@@ -342,7 +342,8 @@ struct SpineWords: Sendable {
         let fits = book.forms.contains { form in
             let spineOnly = title.words.filter { word in
                 !Self.fillers.contains(word) && !otherWords.contains(word) && !book.authorWords.contains(word)
-                    && !form.words.contains { TitleMatching.isSameWord(word, $0) }
+                    // Swapped letters ("Brian" for "Brain") are a misreading too.
+                    && !form.words.contains { TitleMatching.isSameWord(word, $0) || (word.count >= 4 && word.sorted() == $0.sorted()) }
             }
             guard !spineOnly.isEmpty else { return true }
             // Words run together or split ("Water Shed"). A number that differs is another volume.
