@@ -98,7 +98,9 @@ final class TestHardcoverService: HardcoverServiceProtocol, @unchecked Sendable 
         return editionByISBNResult
     }
 
+    var userListsError: Error?
     func getUserLists() async throws -> [HardcoverList] {
+        if let userListsError { throw userListsError }
         if !userListsResults.isEmpty {
             return userListsResults.removeFirst()
         }
@@ -199,8 +201,10 @@ final class TestHardcoverService: HardcoverServiceProtocol, @unchecked Sendable 
 
     var deleteListCalls: [Int] = []
     var deleteListError: Error?
+    var onDeleteList: (@MainActor () -> Void)?
     func deleteList(id: Int) async throws {
         deleteListCalls.append(id)
+        await onDeleteList?()
         if let deleteListError { throw deleteListError }
     }
 
