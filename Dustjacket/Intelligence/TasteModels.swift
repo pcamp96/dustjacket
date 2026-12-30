@@ -80,7 +80,7 @@ struct ReviewTraitsRecord: Codable, Hashable, Sendable {
 /// The user's taste, built from their library. Pure data: built by `TasteProfileBuilder`, cached on disk
 /// by `TasteManager`, read by `TasteScorer`.
 struct TasteProfile: Codable, Sendable {
-    /// 2: books carry their authors. Version 1 was built without them.
+    /// 2: books carry their authors. Version 1 was built without them.
     static let currentVersion = 2
 
     var version = TasteProfile.currentVersion
