@@ -430,13 +430,14 @@ func makeRead(id: Int, finished: String?) -> HardcoverUserBookRead {
     )
 }
 
-func makeList(id: Int, name: String, listBooks: [HardcoverListBook]? = nil) -> HardcoverList {
+/// `booksCount` is the list's own count. Without it, the count matches `listBooks`.
+func makeList(id: Int, name: String, listBooks: [HardcoverListBook]? = nil, booksCount: Int?? = nil) -> HardcoverList {
     HardcoverList(
         id: id,
         name: name,
         slug: name.lowercased().replacingOccurrences(of: " ", with: "-"),
         description: nil,
-        books_count: listBooks?.count,
+        books_count: booksCount ?? listBooks?.count,
         list_books: listBooks
     )
 }

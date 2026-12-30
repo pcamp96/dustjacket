@@ -24,6 +24,8 @@ struct LegacyDJSource: Equatable, Sendable {
     let ownership: OwnershipType
     let format: BookFormat
     let bookIds: [Int]
+    /// Nil when Hardcover gave no count for the list, so nothing shows that every row was read.
+    var allRowsRead: Bool? = true
 }
 
 /// What the library knows about a book before migration.

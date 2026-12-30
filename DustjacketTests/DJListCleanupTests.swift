@@ -123,6 +123,35 @@ final class DJListCleanupTests: XCTestCase {
         XCTAssertNotNil(migration.detectionError)
     }
 
+    func testAPartlyReadListIsNotMigrated() async throws {
+        let service = try service([[
+            makeList(id: 50, name: "[DJ] Want · Hardback", listBooks: [makeListBook(id: 3, bookId: 3)], booksCount: 4)
+        ]])
+        await migration.prepareMigration()
+        guard case .failed = migration.phase else { return XCTFail("Expected failed, got \(migration.phase)") }
+        await migration.runMigration()
+        XCTAssertTrue(service.addEditionToListCalls.isEmpty)
+    }
+
+    func testAPartlyReadListIsNotDeleted() async throws {
+        let short = makeList(id: 50, name: "[DJ] Want · Hardback", listBooks: [makeListBook(id: 3, bookId: 3)], booksCount: 4)
+        let service = try service([[wantList()], [short], [short]])
+        await migrate()
+        await migration.deleteLegacyLists(confirmed: true)
+        XCTAssertTrue(service.deleteListCalls.isEmpty, "Three books in it were never read")
+        XCTAssertNotNil(migration.cleanupNotice)
+    }
+
+    func testAListWithoutACountIsNotDeleted() async throws {
+        let uncounted = makeList(id: 50, name: "[DJ] Want · Hardback", listBooks: [makeListBook(id: 3, bookId: 3)], booksCount: .some(nil))
+        let service = try service([[uncounted], [uncounted], [uncounted]])
+        await migrate()
+        XCTAssertEqual(migration.phase, .finished, "It can still be migrated")
+        await migration.deleteLegacyLists(confirmed: true)
+        XCTAssertTrue(service.deleteListCalls.isEmpty)
+        XCTAssertNotNil(migration.cleanupNotice)
+    }
+
     func testAFailedDeleteIsReported() async throws {
         let service = try service([[wantList()], [wantList()], [wantList()]])
         await migrate()

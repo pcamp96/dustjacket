@@ -121,7 +121,8 @@ final class DJListMigrationManager: ObservableObject {
                     name: list.name,
                     ownership: parsed.ownership,
                     format: parsed.format,
-                    bookIds: bookIds
+                    bookIds: bookIds,
+                    allRowsRead: list.books_count.map { (list.list_books ?? []).count >= $0 }
                 )
             }
             legacyLists = sources
@@ -164,6 +165,12 @@ final class DJListMigrationManager: ObservableObject {
         }
         guard !sources.isEmpty else {
             phase = .finished
+            return
+        }
+        // Migrating part of a list would leave the rest behind, and the list would then look finished with.
+        let partial = sources.filter { $0.allRowsRead == false }
+        guard partial.isEmpty else {
+            phase = .failed("Hardcover returned only part of \(partial.map(\.name).joined(separator: ", ")), so nothing was changed. Try again later.")
             return
         }
 
@@ -408,11 +415,16 @@ final class DJListMigrationManager: ObservableObject {
         let current = await detectLegacyLists()
         if detectionError != nil { return }
         var changed: [String] = []
+        var unsure: [String] = []
         statusText = "Deleting old lists"
         stepTotal = current.count
         for source in current {
             guard deleteGeneration == generation else { return }
             defer { stepCompleted += 1 }
+            guard source.allRowsRead == true else {
+                unsure.append(source.name)
+                continue
+            }
             guard let planned = plannedSources[source.listId], Set(source.bookIds).isSubset(of: planned) else {
                 changed.append(source.name)
                 continue
@@ -428,6 +440,10 @@ final class DJListMigrationManager: ObservableObject {
             // Something was added after the preview. It has not been migrated, so preview again first.
             verified = false
             cleanupNotice = "Not deleted because they changed after the preview: \(changed.joined(separator: ", ")). Preview the migration again."
+        }
+        if !unsure.isEmpty {
+            let kept = "Not deleted because Dustjacket couldn't check that it read every book in \(unsure.joined(separator: ", ")). Try again later."
+            cleanupNotice = [cleanupNotice, kept].compactMap { $0 }.joined(separator: "\n")
         }
         await detectLegacyLists()
     }
