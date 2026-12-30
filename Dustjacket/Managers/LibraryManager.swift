@@ -231,9 +231,7 @@ final class LibraryManager: ObservableObject {
             guard !isCancelled else { return false }
             Logger.library.error("Library load failed: \(String(describing: error), privacy: .private)")
             errorMessage = error.localizedDescription
-            if books.isEmpty && ownedEditionsByBook.isEmpty {
-                loadFromCache()
-            }
+            loadCachedLibraryIfNeeded()
             return false
         }
     }
@@ -561,6 +559,7 @@ final class LibraryManager: ObservableObject {
         if present {
             if let book, anyBook(withID: bookId) == nil {
                 listOnlyBooks[bookId] = book
+                upsertCachedBooks([book])
             }
             if let existing, existing.pendingRemoval {
                 // A removal is queued. If it has not started, cancel it. Otherwise queue the add behind it.
@@ -623,7 +622,8 @@ final class LibraryManager: ObservableObject {
     }
 
     private func setEntries(kind: EditionListKind, bookId: Int, _ change: (inout [EditionListEntry]) -> Void) {
-        var rows = (kind == .owned ? ownedEditionsByBook[bookId] : wishedEditionsByBook[bookId]) ?? []
+        let before = (kind == .owned ? ownedEditionsByBook[bookId] : wishedEditionsByBook[bookId]) ?? []
+        var rows = before
         change(&rows)
         if kind == .owned {
             ownedEditionsByBook[bookId] = rows.isEmpty ? nil : rows
@@ -631,7 +631,7 @@ final class LibraryManager: ObservableObject {
             wishedEditionsByBook[bookId] = rows.isEmpty ? nil : rows
         }
         // Persisted at once, so an edition added or removed offline still shows after a relaunch offline.
-        cacheEditionLists()
+        cacheEditions(kind: kind, from: before, to: rows)
     }
 
     // MARK: - Write-back from the queue
@@ -1030,14 +1030,51 @@ final class LibraryManager: ObservableObject {
     private func cacheAll() {
         guard let context = modelContext else { return }
 
-        // Library books: upsert, then remove rows that are gone from the library.
-        upsertCachedBooks(books)
-        let libraryIds = Set(books.map(\.id))
+        // Library books, and books that are only in an edition list: upsert, then remove rows that are gone.
+        upsertCachedBooks(books + listOnlyBooks.values)
+        let libraryIds = Set(books.map(\.id)).union(listOnlyBooks.keys)
         for cached in (try? context.fetch(FetchDescriptor<CachedBook>())) ?? [] where !libraryIds.contains(cached.hardcoverID) {
             context.delete(cached)
         }
         try? context.save()
         cacheEditionLists()
+    }
+
+    /// Saves one change to an edition list. Only the rows that changed are touched, so a change made before the
+    /// library has loaded can't remove the other saved copies.
+    private func cacheEditions(kind: EditionListKind, from before: [EditionListEntry], to after: [EditionListEntry]) {
+        guard let context = modelContext else { return }
+        let kindName = kind == .owned ? "owned" : "wish"
+        func savedRow(_ entry: EditionListEntry) -> CachedListEdition? {
+            let key = CachedListEdition.key(kind: kindName, bookId: entry.bookId, editionId: entry.editionId)
+            return try? context.fetch(FetchDescriptor<CachedListEdition>(predicate: #Predicate { $0.key == key })).first
+        }
+        for entry in after where !before.contains(entry) {
+            if let row = savedRow(entry) {
+                Self.copy(entry, into: row)
+            } else {
+                context.insert(CachedListEdition(kind: kindName, entry: entry))
+            }
+        }
+        for entry in before where !after.contains(where: { $0.editionId == entry.editionId }) {
+            if let row = savedRow(entry) { context.delete(row) }
+        }
+        try? context.save()
+    }
+
+    private static func copy(_ entry: EditionListEntry, into row: CachedListEdition) {
+        row.listBookId = entry.listBookId
+        row.format = entry.format?.rawValue
+        row.editionFormat = entry.editionFormat
+        row.pageCount = entry.pageCount
+        row.audioSeconds = entry.audioSeconds
+        row.publisher = entry.publisher
+        row.releaseYear = entry.releaseYear
+        row.coverURL = entry.coverURL
+        row.dateAdded = entry.dateAdded
+        row.languageName = entry.languageName
+        row.isbn13 = entry.isbn13
+        row.lastSynced = .now
     }
 
     /// Writes both edition lists, as held in memory (server rows plus queued changes), to the cache.
@@ -1058,18 +1095,7 @@ final class LibraryManager: ObservableObject {
             for entry in entries {
                 let key = CachedListEdition.key(kind: kind, bookId: entry.bookId, editionId: entry.editionId)
                 if let row = existing[key] {
-                    row.listBookId = entry.listBookId
-                    row.format = entry.format?.rawValue
-                    row.editionFormat = entry.editionFormat
-                    row.pageCount = entry.pageCount
-                    row.audioSeconds = entry.audioSeconds
-                    row.publisher = entry.publisher
-                    row.releaseYear = entry.releaseYear
-                    row.coverURL = entry.coverURL
-                    row.dateAdded = entry.dateAdded
-                    row.languageName = entry.languageName
-                    row.isbn13 = entry.isbn13
-                    row.lastSynced = .now
+                    Self.copy(entry, into: row)
                 } else {
                     let row = CachedListEdition(kind: kind, entry: entry)
                     context.insert(row)
@@ -1083,23 +1109,28 @@ final class LibraryManager: ObservableObject {
         try? context.save()
     }
 
-    /// Loads the cached library when nothing is in memory yet. App Intents use this, so they work offline.
+    /// Shows the library saved on this device when nothing is in memory yet: at launch, before Hardcover answers,
+    /// and in App Intents. It isn't a load, so `lastSuccessfulLoad` stays as it was and the real one still runs.
     func loadCachedLibraryIfNeeded() {
-        guard books.isEmpty else { return }
+        guard books.isEmpty, listOnlyBooks.isEmpty, ownedEditionsByBook.isEmpty, wishedEditionsByBook.isEmpty else { return }
         loadFromCache()
     }
 
     private func loadFromCache() {
         guard let context = modelContext else { return }
-        let bookDescriptor = FetchDescriptor<CachedBook>(
-            sortBy: [SortDescriptor(\.lastSynced, order: .reverse)]
-        )
+        let bookDescriptor = FetchDescriptor<CachedBook>()
+        var listed: [Int: Book] = [:]
         // The cache can be older than the queue (the app quit before a reload). Queued writes win:
         // a book whose removal is queued stays hidden, and list rows follow queued adds and removals.
         let queue = MutationQueue.shared
         let pendingDeletes = queue.bookIdsPendingRemoval()
         if let cached = try? context.fetch(bookDescriptor) {
-            books = cached.map { Book(from: $0) }.filter { !pendingDeletes.contains($0.id) }
+            let saved = cached.map { Book(from: $0) }
+            // Newest first, the order Hardcover returns, so nothing moves when the load finishes.
+            books = saved
+                .filter { ($0.userBookId != nil || $0.statusId != nil) && !pendingDeletes.contains($0.id) }
+                .sorted { ($0.addedAt ?? "", $0.id) > ($1.addedAt ?? "", $1.id) }
+            for book in saved where book.userBookId == nil && book.statusId == nil { listed[book.id] = book }
         }
         if let rows = try? context.fetch(FetchDescriptor<CachedListEdition>()) {
             var owned: [Int: [EditionListEntry]] = [:]
@@ -1125,6 +1156,7 @@ final class LibraryManager: ObservableObject {
             }
             ownedEditionsByBook = owned
             wishedEditionsByBook = wished
+            listOnlyBooks = listed.filter { owned[$0.key] != nil || wished[$0.key] != nil }
         }
     }
 

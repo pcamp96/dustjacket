@@ -79,6 +79,8 @@ final class AppEnvironment {
         ActivityManager.shared.configure(service: hardcoverService)
         EditionImportManager.shared.configure(service: hardcoverService, context: context)
         TasteManager.shared.configure(dataSource: hardcoverService)
+        // After the queue is ready, because queued changes are laid over the saved library.
+        LibraryManager.shared.loadCachedLibraryIfNeeded()
     }
 
     /// Called at sign-out. The managers have dropped their service and context, so the next sign-in in

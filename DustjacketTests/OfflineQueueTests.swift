@@ -397,6 +397,78 @@ final class OfflineQueueTests: XCTestCase {
         XCTAssertEqual(LibraryManager.shared.openReadId(for: 3), 808)
     }
 
+    // MARK: - The saved library
+
+    /// Saves a library with two owned copies and a book on the wishlist only, then forgets it, as a relaunch does.
+    private func relaunch(after service: TestHardcoverService) async throws -> ModelContext {
+        service.allUserBooksResult = [makeUserBook(id: 11, bookId: 1, title: "Mine")]
+        service.ownedListEntriesResult = [makeListRow(id: 1000, bookId: 1, editionId: 10), makeListRow(id: 1001, bookId: 1, editionId: 11)]
+        service.wishlistEntriesResult = [makeListRow(id: 1002, bookId: 2, editionId: 20, title: "Wanted")]
+        let context = try configured(service)
+        let loaded = await LibraryManager.shared.refreshAll()
+        XCTAssertTrue(loaded)
+        LibraryManager.shared.resetState()
+        return context
+    }
+
+    func testTheSavedLibraryShowsBeforeHardcoverAnswers() async throws {
+        _ = try await relaunch(after: TestHardcoverService())
+        let library = LibraryManager.shared
+        library.loadCachedLibraryIfNeeded()
+
+        XCTAssertEqual(library.book(withID: 1)?.title, "Mine")
+        XCTAssertEqual(library.anyBook(withID: 2)?.title, "Wanted", "A book only on the wishlist keeps its title")
+        XCTAssertNil(library.book(withID: 2), "It is still not a library entry")
+        XCTAssertNil(library.lastSuccessfulLoad, "Not counted as a load, so the real one still runs")
+    }
+
+    func testAChangeBeforeTheFirstLoadKeepsTheOtherSavedCopies() async throws {
+        let service = TestHardcoverService()
+        let context = try await relaunch(after: service)
+        MutationQueue.shared.connectivityCheck = { false }
+        let library = LibraryManager.shared
+        // Nothing loaded yet, not even the saved copy.
+        library.setEditionOwned(EditionListEntry(bookId: 3, editionId: 30), owned: true)
+        XCTAssertEqual(try context.fetch(FetchDescriptor<CachedListEdition>()).count, 4)
+
+        // The load fails, and the app is closed and opened again.
+        library.resetState()
+        library.loadCachedLibraryIfNeeded()
+        XCTAssertTrue(library.isEditionOwned(bookId: 1, editionId: 10))
+        XCTAssertTrue(library.isEditionOwned(bookId: 1, editionId: 11))
+        XCTAssertTrue(library.isEditionWanted(bookId: 2, editionId: 20))
+        XCTAssertTrue(library.isEditionOwned(bookId: 3, editionId: 30), "The new copy is still queued")
+    }
+
+    func testQueuedChangesStayOnTopOfTheSavedLibraryAndServerValuesReplaceTheRest() async throws {
+        let service = TestHardcoverService()
+        _ = try await relaunch(after: service)
+        MutationQueue.shared.connectivityCheck = { false }
+        let library = LibraryManager.shared
+        library.loadCachedLibraryIfNeeded()
+        let first = try XCTUnwrap(library.ownedEditionsByBook[1]?.first { $0.editionId == 10 })
+        library.setEditionOwned(first, owned: false)
+
+        // Meanwhile the title and the other copy changed on Hardcover.
+        service.allUserBooksResult = [makeUserBook(id: 11, bookId: 1, title: "Mine, Renamed")]
+        service.ownedListEntriesResult = [makeListRow(id: 1000, bookId: 1, editionId: 10)]
+        let loaded = await library.refreshAll()
+        XCTAssertTrue(loaded)
+        XCTAssertFalse(library.isEditionOwned(bookId: 1, editionId: 10), "The queued removal still counts")
+        XCTAssertFalse(library.isEditionOwned(bookId: 1, editionId: 11), "Removed on Hardcover")
+        XCTAssertEqual(library.book(withID: 1)?.title, "Mine, Renamed")
+    }
+
+    func testSigningOutLeavesNoSavedLibrary() async throws {
+        let context = try await relaunch(after: TestHardcoverService())
+        SessionCleanup.signOut(context: context)
+        LibraryManager.shared.configure(service: TestHardcoverService(), context: context)
+        LibraryManager.shared.loadCachedLibraryIfNeeded()
+        XCTAssertTrue(LibraryManager.shared.books.isEmpty)
+        XCTAssertTrue(LibraryManager.shared.ownedEditionsByBook.isEmpty)
+        XCTAssertNil(LibraryManager.shared.anyBook(withID: 2))
+    }
+
     // MARK: - Newer local edits
 
     func testAStatusChosenAfterAddingABookSurvivesTheSync() async throws {
