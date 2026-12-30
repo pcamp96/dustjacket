@@ -273,3 +273,13 @@ Measured in the simulator on two real shelves (24 MP originals), against titles 
 | Sections to read, 48 MP | 20, now 17 | 20, now 16 |
 
 Wishlist books show as soon as the text is found, before any section is read. Enlarging the same photos to 48 MP didn't help text recognition, which reads every photo at 4096 px. Private Cloud Compute doesn't work in the simulator, so its speed, its accuracy, and whether real 48 MP detail helps it still need an iPhone.
+
+## The fast store scan (2026-12-29)
+
+This replaces the store-shelf parts of "Feature 2" and of the sections above. A scan has to finish in seconds.
+
+- The photo is read on the phone with text recognition only, then matched against the user's books, wishlist, Want to Read and watch list. No network request is made.
+- One shelf is read at a time. The camera has a guide for one shelf and cuts the photo to it. In other photos the shelf nearest the middle is read first, and the rest are offered.
+- Every other spine is listed as it was read. Tapping one looks up that one on Hardcover.
+- Reading with Apple's models is off (`ShelfScanReader.readsWithModels`). No part of a photo leaves the phone. `testNoScanSendsThePhotoAnywhere` guards this.
+- Add a Shelf reads the same way, then looks every spine up on Hardcover, about one a second.
