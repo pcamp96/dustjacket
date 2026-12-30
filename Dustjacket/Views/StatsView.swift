@@ -14,10 +14,10 @@ struct StatsView: View {
 
     var body: some View {
         Group {
-            if isLoading && finishedReads.isEmpty && !loadFailed && libraryManager.books.isEmpty {
+            if isLoading && finishedReads.isEmpty && !loadFailed && libraryManager.isEmpty {
                 ProgressView("Loading stats…")
                     .transition(.opacity)
-            } else if libraryManager.books.isEmpty && !libraryManager.isLoading {
+            } else if libraryManager.isEmpty && !libraryManager.isLoading {
                 ContentUnavailableView(
                     "No Stats Yet",
                     systemImage: "chart.bar",

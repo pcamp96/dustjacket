@@ -62,10 +62,10 @@ struct HomeView: View {
 
     @ViewBuilder
     private var content: some View {
-        if libraryManager.isLoading && libraryManager.books.isEmpty {
+        if libraryManager.isLoading && libraryManager.isEmpty {
             loadingState
                 .transition(.opacity)
-        } else if libraryManager.books.isEmpty {
+        } else if libraryManager.isEmpty {
             emptyState
                 .transition(.opacity)
         } else {

@@ -1115,6 +1115,9 @@ final class LibraryManager: ObservableObject {
         try? context.save()
     }
 
+    /// No books at all: neither in the library, nor only as a copy or on the wishlist.
+    var isEmpty: Bool { books.isEmpty && listOnlyBooks.isEmpty }
+
     /// Shows the library saved on this device when nothing is in memory yet: at launch, before Hardcover answers,
     /// and in App Intents. It isn't a load, so `lastSuccessfulLoad` stays as it was and the real one still runs.
     func loadCachedLibraryIfNeeded() {

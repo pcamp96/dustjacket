@@ -112,7 +112,7 @@ struct LibraryView: View {
 
     @ViewBuilder
     private var content: some View {
-        if libraryManager.isLoading && libraryManager.books.isEmpty {
+        if libraryManager.isLoading && libraryManager.isEmpty {
             LoadingPlaceholder(title: "Loading your library…") {
                 SkeletonBookGrid()
                     .padding(.horizontal)
