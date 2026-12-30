@@ -579,6 +579,26 @@ final class OfflineQueueTests: XCTestCase {
         XCTAssertNil(LibraryManager.shared.anyBook(withID: 2))
     }
 
+    /// Adding a shelf to a large collection. The limit is generous: it's there to catch work done once per copy again.
+    func testAddingManyCopiesToALargeCollectionIsQuick() async throws {
+        let service = TestHardcoverService()
+        service.ownedListEntriesResult = (1...1_000).map { makeListRow(id: 10_000 + $0, bookId: $0, editionId: $0) }
+        let context = try configured(service)
+        MutationQueue.shared.connectivityCheck = { false }
+        let library = LibraryManager.shared
+        let loaded = await library.refreshAll()
+        XCTAssertTrue(loaded)
+
+        let started = ContinuousClock.now
+        for id in 2_001...2_080 {
+            library.setEditionOwned(EditionListEntry(bookId: id, editionId: id), owned: true, book: Book(from: makeBookModel(id: id)))
+        }
+        let took = ContinuousClock.now - started
+        print("Added 80 books to 1,000 copies in \(took)")
+        XCTAssertLessThan(took, .seconds(5))
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<CachedListEdition>()), 1_080)
+    }
+
     // MARK: - Newer local edits
 
     func testAStatusChosenAfterAddingABookSurvivesTheSync() async throws {

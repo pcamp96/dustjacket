@@ -1009,7 +1009,13 @@ final class LibraryManager: ObservableObject {
 
     private func upsertCachedBooks(_ booksToCache: [Book]) {
         guard let context = modelContext else { return }
-        let existing = (try? context.fetch(FetchDescriptor<CachedBook>())) ?? []
+        // One book is added at a time when adding a shelf, so don't read the whole library for it.
+        var saved = FetchDescriptor<CachedBook>()
+        if booksToCache.count <= 20 {
+            let ids = booksToCache.map(\.id)
+            saved.predicate = #Predicate { ids.contains($0.hardcoverID) }
+        }
+        let existing = (try? context.fetch(saved)) ?? []
         var byId: [Int: CachedBook] = [:]
         for cached in existing where byId[cached.hardcoverID] == nil {
             byId[cached.hardcoverID] = cached
