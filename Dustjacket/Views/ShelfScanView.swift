@@ -225,7 +225,7 @@ struct ShelfScanView: View {
         Section {
             Label("Fit two to four shelves in the photo. Each shelf is read at full resolution.", systemImage: "arrow.up.left.and.arrow.down.right")
             Label("Hold the phone level and avoid glare on shiny spines.", systemImage: "sun.max")
-            Label("Spines read best in good light. Turn on the flash if it's dim.", systemImage: "bolt")
+            Label("Spines read best in good light.", systemImage: "lightbulb")
         } header: {
             Text("For Best Results")
         } footer: {
