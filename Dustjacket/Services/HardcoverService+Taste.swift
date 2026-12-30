@@ -115,6 +115,21 @@ struct TasteBookRow: Codable, Sendable {
     let book_series: [HardcoverBookSeries]?
 }
 
+extension TasteBookRow {
+    init(from decoder: Decoder) throws {
+        let row = try decoder.container(keyedBy: CodingKeys.self)
+        id = try row.decode(Int.self, forKey: .id)
+        title = try row.decodeIfPresent(String.self, forKey: .title) ?? HardcoverBook.untitled
+        pages = try row.decodeIfPresent(Int.self, forKey: .pages)
+        image = try row.decodeIfPresent(HardcoverImage.self, forKey: .image)
+        cached_contributors = try row.decodeIfPresent(HardcoverCachedContributors.self, forKey: .cached_contributors)
+        cached_tags = try row.decodeIfPresent(HardcoverJSONValue.self, forKey: .cached_tags)
+        description = try row.decodeIfPresent(String.self, forKey: .description)
+        rating = try row.decodeIfPresent(Double.self, forKey: .rating)
+        book_series = try row.decodeIfPresent([Filled<HardcoverBookSeries>].self, forKey: .book_series)?.compactMap(\.value)
+    }
+}
+
 extension TasteBook {
     init(row: TasteBookRow) {
         let description = row.description?.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -57,6 +57,36 @@ struct HardcoverBook: Codable, Sendable {
     var ratings_count: Int? = nil
 }
 
+/// Hardcover's schema allows a book with no title, and an author or series entry with nothing in it. One such row must
+/// not stop the whole library from loading.
+extension HardcoverBook {
+    static let untitled = "Untitled"
+
+    init(from decoder: Decoder) throws {
+        let row = try decoder.container(keyedBy: CodingKeys.self)
+        id = try row.decode(Int.self, forKey: .id)
+        title = try row.decodeIfPresent(String.self, forKey: .title) ?? Self.untitled
+        slug = try row.decodeIfPresent(String.self, forKey: .slug)
+        pages = try row.decodeIfPresent(Int.self, forKey: .pages)
+        image = try row.decodeIfPresent(HardcoverImage.self, forKey: .image)
+        cached_contributors = try row.decodeIfPresent(HardcoverCachedContributors.self, forKey: .cached_contributors)
+        contributions = try row.decodeIfPresent([Filled<HardcoverContribution>].self, forKey: .contributions)?.compactMap(\.value)
+        book_series = try row.decodeIfPresent([Filled<HardcoverBookSeries>].self, forKey: .book_series)?.compactMap(\.value)
+        description = try row.decodeIfPresent(String.self, forKey: .description)
+        rating = try row.decodeIfPresent(Double.self, forKey: .rating)
+        ratings_count = try row.decodeIfPresent(Int.self, forKey: .ratings_count)
+    }
+}
+
+/// An array element that is nil when Hardcover left out something it needs.
+struct Filled<Value: Decodable & Sendable>: Decodable, Sendable {
+    let value: Value?
+
+    init(from decoder: Decoder) throws {
+        value = try? Value(from: decoder)
+    }
+}
+
 struct HardcoverCachedContributors: Codable, Sendable {
     // This can be various JSON shapes — we extract author names
     let author: [HardcoverCachedAuthor]?

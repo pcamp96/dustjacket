@@ -2,6 +2,22 @@ import XCTest
 @testable import Dustjacket
 
 final class HardcoverServiceTests: XCTestCase {
+    func testAnIncompleteBookDoesNotStopTheLibraryFromLoading() throws {
+        let json = """
+        [{"id":1,"status_id":1,"book":{"id":10,"title":null,"contributions":[{"author":null},{"author":{"id":5,"name":"Ann"}}],
+          "book_series":[{"series":null,"position":1},{"series":{"id":7,"name":"Seven"},"position":2}]}},
+         {"id":2,"status_id":3,"book":{"id":11,"title":"Whole"}}]
+        """
+        let rows = try JSONDecoder().decode([HardcoverUserBook].self, from: Data(json.utf8))
+        let books = rows.map { Book(from: $0) }
+        XCTAssertEqual(books.map(\.title), ["Untitled", "Whole"])
+        XCTAssertEqual(books.first?.authorNames, ["Ann"])
+        XCTAssertEqual(books.first?.seriesName, "Seven")
+
+        let taste = try JSONDecoder().decode(TasteBookRow.self, from: Data(#"{"id":10,"title":null,"book_series":[{"series":null}]}"#.utf8))
+        XCTAssertEqual(TasteBook(row: taste).title, "Untitled")
+    }
+
     // MARK: - Request building (variables, not string-escaped GraphQL)
 
     func testSearchBooksSendsQueryAsVariable() async throws {
