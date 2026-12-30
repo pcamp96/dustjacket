@@ -93,7 +93,7 @@ final class OfflineQueueTests: XCTestCase {
 
     func testACountedFailureWaitsForBackoffUnlessTheUserRetries() async throws {
         let service = TestHardcoverService()
-        service.insertJournalError = GraphQLClientError.rateLimited
+        service.insertJournalError = GraphQLClientError.rateLimited(retryAfter: nil)
         _ = try configured(service)
 
         SyncManager.shared.enqueueInsertReadingJournal(bookId: 1, event: "note", entry: nil)

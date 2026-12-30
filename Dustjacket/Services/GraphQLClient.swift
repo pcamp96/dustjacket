@@ -53,7 +53,8 @@ enum GraphQLClientError: LocalizedError {
     case noData
     case decodingFailed(Error)
     /// HTTP 429: the request was rejected before it ran, so sending it again later is safe.
-    case rateLimited
+    /// `retryAfter` is the wait Hardcover asked for, if it named one (hours, at the daily limit).
+    case rateLimited(retryAfter: TimeInterval?)
     /// The request has more top-level fields than the plan's burst capacity, so Hardcover rejects it
     /// (HTTP 403 `request_exceeds_capacity`) no matter how long the app waits. It must be split.
     case requestExceedsCapacity(cost: Int, capacity: Int)
@@ -430,7 +431,7 @@ final class GraphQLClient: GraphQLClientProtocol, @unchecked Sendable {
                         // A 429 was rejected before it ran. Reads retry here; writes go back to the caller
                         // (the offline queue treats them as transient and replays them).
                         guard !isMutation, attempt < retryPolicy.maxAttempts else {
-                            throw GraphQLClientError.rateLimited
+                            throw GraphQLClientError.rateLimited(retryAfter: retryAfter)
                         }
                         continue // `acquire` waits out the penalty.
                     case 403 where Self.isCapacityRejection(data):

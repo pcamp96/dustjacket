@@ -14,9 +14,14 @@ import SwiftData
 final class MutationQueue: ObservableObject {
     static let shared = MutationQueue()
 
-    /// Counted failures (rate limits, 5xx on writes that are safe to repeat) are retried this many times in total.
-    /// Offline attempts are not counted: the request never left the device.
+    /// After this many counted failures (5xx or a timeout, on writes that are safe to repeat), a write for another
+    /// book is tried. If that one works, the fault is this row's and it fails. If not, Hardcover is down and
+    /// both stay queued. Offline attempts and rate limits are not counted.
     static let maxTransientAttempts = 5
+    /// A row fails after this many even when no other write could show whose fault it is.
+    static let maxOutageAttempts = 20
+    /// The longest wait after a rate limit before trying again, even when Hardcover asks for more.
+    nonisolated static let maxRateLimitWait: TimeInterval = 3600
 
     @Published private(set) var isProcessing = false
     /// Set when Hardcover rejected the token. The queue stops and keeps its rows until a valid token is saved.
@@ -44,6 +49,8 @@ final class MutationQueue: ObservableObject {
     /// Hardcover's reads lag its writes by several seconds (docs/LIVE_RESULTS.md), so the replay waits until
     /// its check can see the earlier attempt. Unlike `nextAttemptAt`, user actions do not skip it.
     private var replayHoldUntil: Date?
+    /// Rate limits in a row, for the wait when Hardcover doesn't name one.
+    private var rateLimitStreak = 0
 
     /// The least wait before replaying a write whose check reads Hardcover. Replaced in tests.
     var readLagRetryDelay: TimeInterval = 15
@@ -77,6 +84,7 @@ final class MutationQueue: ObservableObject {
         isSuspended = false
         nextAttemptAt = nil
         replayHoldUntil = nil
+        rateLimitStreak = 0
         retryTask?.cancel()
         retryTask = nil
 
@@ -395,10 +403,13 @@ final class MutationQueue: ObservableObject {
     /// Mutations that failed permanently or ran out of retries. They stay until retried or discarded.
     func failedMutations() -> [FailedMutation] {
         failedRows().map { row in
-            FailedMutation(
+            let payload = decode(row)
+            return FailedMutation(
                 id: row.id,
                 type: row.mutationType,
                 summary: Self.summary(for: row.mutationType),
+                bookTitle: payload?.bookId.flatMap { LibraryManager.shared.anyBook(withID: $0)?.title },
+                detail: payload.flatMap { Self.detail(for: row.mutationType, payload: $0) },
                 lastError: row.lastError,
                 attempts: row.retryCount,
                 createdAt: row.createdAt
@@ -497,6 +508,10 @@ final class MutationQueue: ObservableObject {
         var didProcessAny = false
         var skipped = Set<UUID>()
         var outcome = DrainOutcome.finished
+        // Rows that used up `maxTransientAttempts` in this run and wait for another write to show whether
+        // Hardcover is down. Still pending, and later writes for the same books wait behind them.
+        var suspects: [PendingMutation] = []
+        var suspectBookIds = Set<Int>()
 
         queue: while true {
             guard currentGeneration == generation else { return .stopped }
@@ -513,6 +528,10 @@ final class MutationQueue: ObservableObject {
                 skipped.insert(mutation.id)
                 continue
             }
+            if let bookId = payload?.bookId, suspectBookIds.contains(bookId) {
+                skipped.insert(mutation.id)
+                continue
+            }
 
             mutation.status = "processing"
             try? context.save()
@@ -525,6 +544,16 @@ final class MutationQueue: ObservableObject {
                 context.delete(mutation)
                 try? context.save()
                 didProcessAny = true
+                rateLimitStreak = 0
+                if !suspects.isEmpty {
+                    // Hardcover is answering, so the fault is in those rows. The user decides about them.
+                    for row in suspects { row.status = "failed" }
+                    try? context.save()
+                    suspects = []
+                    suspectBookIds = []
+                    // Writes that waited behind them can run now.
+                    skipped = []
+                }
                 // Hardcover's reads can lag behind a write, so the reload below keeps the local result for a while.
                 if let bookId = payload?.bookId,
                    mutationType == "insert_user_book" || Self.userBookChainTypes.subtracting(["delete_user_book"]).contains(mutationType) {
@@ -571,18 +600,36 @@ final class MutationQueue: ObservableObject {
                     try? context.save()
                     try? await Task.sleep(for: minimumDelay)
 
+                case .transient where Self.isRateLimit(error):
+                    // Hardcover is holding back every write, which says nothing about this one. Not counted.
+                    mutation.status = "pending"
+                    mutation.lastError = nil
+                    try? context.save()
+                    rateLimitStreak += 1
+                    let delay = Self.rateLimitWait(after: error, streak: rateLimitStreak)
+                    Logger.sync.notice("Sync is waiting \(delay, privacy: .public)s for Hardcover's rate limit.")
+                    scheduleRetry(afterSeconds: delay, backoff: true)
+                    outcome = .stopped
+                    break queue
+
                 case .transient:
                     mutation.retryCount += 1
-                    let exhausted = mutation.retryCount >= Self.maxTransientAttempts
-                    mutation.status = exhausted ? "failed" : "pending"
+                    mutation.status = "pending"
                     try? context.save()
                     Logger.sync.error(
                         "Mutation \(mutation.mutationType, privacy: .public) hit a transient error (attempt \(mutation.retryCount)): \(error.localizedDescription, privacy: .public)"
                     )
-                    if exhausted {
-                        // Later rows for other books may run. Dependents of this row wait behind it.
+                    if suspects.isEmpty, mutation.retryCount >= Self.maxTransientAttempts {
+                        suspects.append(mutation)
+                        skipped.insert(mutation.id)
+                        if let bookId = payload?.bookId { suspectBookIds.insert(bookId) }
+                        if Self.checksServerBeforeWriting(mutation.mutationType, payload: payload), Self.mayHaveApplied(error) {
+                            replayHoldUntil = Date.now.addingTimeInterval(readLagRetryDelay)
+                        }
                         continue queue
                     }
+                    // A second write failed too, so Hardcover is down. That is not this row's fault.
+                    if !suspects.isEmpty { mutation.retryCount -= 1 }
                     var delay = min(120.0, pow(2.0, Double(mutation.retryCount)))
                     if Self.checksServerBeforeWriting(mutation.mutationType, payload: payload),
                        Self.mayHaveApplied(error) {
@@ -610,6 +657,15 @@ final class MutationQueue: ObservableObject {
         }
 
         guard currentGeneration == generation else { return .stopped }
+        if !suspects.isEmpty {
+            // Nothing got through, so Hardcover looks down: keep the rows and try again later.
+            for row in suspects where row.retryCount >= Self.maxOutageAttempts { row.status = "failed" }
+            try? context.save()
+            if outcome == .finished {
+                scheduleRetry(afterSeconds: 120, backoff: true)
+                outcome = .stopped
+            }
+        }
         if didProcessAny {
             await LibraryManager.shared.refreshAll()
             await GoalManager.shared.refreshAfterQueueDrain()
@@ -645,6 +701,20 @@ final class MutationQueue: ObservableObject {
             return payload?.isPastRead != true
         }
         return false
+    }
+
+    nonisolated static func isRateLimit(_ error: Error) -> Bool {
+        switch error as? GraphQLClientError {
+        case .rateLimited, .httpError(statusCode: 429): return true
+        default: return false
+        }
+    }
+
+    /// The wait Hardcover asked for, or 15, 30, 60 ... seconds when it didn't say.
+    nonisolated static func rateLimitWait(after error: Error, streak: Int) -> TimeInterval {
+        let fallback = min(900, 15 * pow(2, Double(max(streak, 1) - 1)))
+        guard case .rateLimited(let retryAfter?) = error as? GraphQLClientError else { return fallback }
+        return min(max(retryAfter, fallback), maxRateLimitWait)
     }
 
     /// False for failures that prove the write was not applied (rate limits).
@@ -1293,6 +1363,23 @@ final class MutationQueue: ObservableObject {
         try? context.save()
     }
 
+    /// The value a write carries, as the user would recognise it.
+    nonisolated static func detail(for type: String, payload: MutationPayload) -> String? {
+        let text: String?
+        switch type {
+        case "insert_user_book", "update_user_book":
+            let status = payload.statusId.flatMap { ReadingStatus(rawValue: $0)?.label }
+            let rating = payload.rating.map { $0 == 0 ? "No rating" : "\($0.formatted()) out of 5" }
+            text = [status, rating].compactMap { $0 }.joined(separator: ", ")
+        case "update_user_book_review": text = payload.reviewText
+        case "update_user_book_privacy": text = payload.privateNotes
+        case "insert_reading_journal": text = payload.journalEntry
+        case "insert_goal": text = payload.goalDescription
+        default: text = nil
+        }
+        return text.flatMap { $0.isEmpty ? nil : $0 }
+    }
+
     private static func summary(for type: String) -> String {
         switch type {
         case "insert_user_book", "update_user_book": return "Library status"
@@ -1318,9 +1405,24 @@ struct FailedMutation: Identifiable, Equatable {
     let id: UUID
     let type: String
     let summary: String
+    /// Nil when the write isn't about a book, or the book isn't on this device.
+    let bookTitle: String?
+    /// What the user chose or wrote, so nothing is discarded unseen.
+    let detail: String?
     let lastError: String?
     let attempts: Int
     let createdAt: Date
+
+    /// Shown under the title: "Library status: Read", or only the value when the summary is the title.
+    var changeLine: String? {
+        guard bookTitle != nil else { return detail }
+        return detail.map { "\(summary): \($0)" } ?? summary
+    }
+
+    /// For the Retry and Discard buttons in VoiceOver.
+    var spokenName: String {
+        bookTitle.map { "\(summary), \($0)" } ?? summary
+    }
 }
 
 // MARK: - Mutation Payload

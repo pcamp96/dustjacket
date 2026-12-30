@@ -44,8 +44,13 @@ struct SyncStatusSection: View {
                 VStack(alignment: .leading, spacing: 6) {
                     // Only the text is combined. The buttons below stay separate elements for VoiceOver.
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(failed.summary)
+                        Text(failed.bookTitle ?? failed.summary)
                             .font(.subheadline.bold())
+                        if let line = failed.changeLine {
+                            Text(line)
+                                .font(.caption)
+                                .textSelection(.enabled)
+                        }
                         if let message = failed.lastError {
                             Text(message)
                                 .font(.caption)
@@ -58,12 +63,12 @@ struct SyncStatusSection: View {
                             await syncManager.retryFailed(id: failed.id)
                         }
                         .buttonStyle(.bordered)
-                        .accessibilityLabel("Retry \(failed.summary)")
+                        .accessibilityLabel("Retry \(failed.spokenName)")
                         Button("Discard", role: .destructive) {
                             Motion.withMotion { syncManager.discardFailed(id: failed.id) }
                         }
                         .buttonStyle(.bordered)
-                        .accessibilityLabel("Discard \(failed.summary)")
+                        .accessibilityLabel("Discard \(failed.spokenName)")
                     }
                     .font(.caption)
                 }

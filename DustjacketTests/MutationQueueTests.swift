@@ -56,28 +56,101 @@ final class MutationQueueTests: XCTestCase {
         XCTAssertEqual(service.insertJournalCalls.count, 1)
     }
 
-    func testTransientFailureStaysPendingUntilRetriesRunOut() async throws {
-        let service = TestHardcoverService()
-        service.addBookToListError = GraphQLClientError.rateLimited
-        let context = try configured(service)
+    // MARK: - Outages and rate limits
 
-        let payload = try JSONEncoder().encode(MutationPayload(bookId: 1, listId: 2))
-        context.insert(PendingMutation(mutationType: "insert_list_book", payload: payload))
+    private func insert(_ type: String, _ payload: MutationPayload, into context: ModelContext) throws {
+        context.insert(PendingMutation(mutationType: type, payload: try JSONEncoder().encode(payload)))
         try context.save()
+    }
 
-        await MutationQueue.shared.processQueue()
+    private func drain(times: Int) async {
+        // User-initiated runs skip the wait between attempts.
+        for _ in 0..<times { await MutationQueue.shared.processQueue(userInitiated: true) }
+    }
+
+    func testAnOutageFailsNothing() async throws {
+        let service = TestHardcoverService()
+        service.updateUserBookError = GraphQLClientError.httpError(statusCode: 503)
+        service.updateReviewError = GraphQLClientError.httpError(statusCode: 503)
+        let context = try configured(service)
+        try insert("update_user_book", MutationPayload(bookId: 1, statusId: 1, userBookId: 11), into: context)
+        try insert("update_user_book_review", MutationPayload(bookId: 2, userBookId: 12, reviewText: "Good", hasSpoilers: false), into: context)
+
+        await drain(times: 12)
+        XCTAssertEqual(try persisted(context).map(\.status), ["pending", "pending"], "Hardcover is down, so neither change is at fault")
+
+        service.updateUserBookError = nil
+        service.updateReviewError = nil
+        await drain(times: 1)
+        XCTAssertTrue(try persisted(context).isEmpty, "Both are sent once Hardcover is back")
+    }
+
+    func testAWriteThatAloneKeepsFailingIsReportedAndDoesNotBlockTheRest() async throws {
+        let service = TestHardcoverService()
+        service.updateUserBookError = GraphQLClientError.httpError(statusCode: 500)
+        let context = try configured(service)
+        try insert("update_user_book", MutationPayload(bookId: 1, statusId: 1, userBookId: 11), into: context)
+        try insert("update_user_book_review", MutationPayload(bookId: 1, userBookId: 11, reviewText: "Same book", hasSpoilers: false), into: context)
+        try insert("update_user_book_review", MutationPayload(bookId: 2, userBookId: 12, reviewText: "Other book", hasSpoilers: false), into: context)
+
+        await drain(times: MutationQueue.maxTransientAttempts - 1)
+        XCTAssertTrue(service.updateReviewCalls.isEmpty, "Order is kept while the first write is retried")
+        await drain(times: 1)
+
+        let rows = try persisted(context)
+        XCTAssertEqual(rows.map(\.mutationType), ["update_user_book"])
+        XCTAssertEqual(rows.first?.status, "failed")
+        XCTAssertEqual(service.updateReviewCalls.map(\.reviewText), ["Other book", "Same book"], "The other book goes first, to show Hardcover is up")
+    }
+
+    func testAWriteWithNothingToCompareItWithFailsInTheEnd() async throws {
+        let service = TestHardcoverService()
+        service.updateUserBookError = GraphQLClientError.httpError(statusCode: 500)
+        let context = try configured(service)
+        try insert("update_user_book", MutationPayload(bookId: 1, statusId: 1, userBookId: 11), into: context)
+
+        await drain(times: MutationQueue.maxOutageAttempts - 1)
         XCTAssertEqual(try persisted(context).first?.status, "pending")
-        XCTAssertEqual(try persisted(context).first?.retryCount, 1)
+        await drain(times: 1)
+        XCTAssertEqual(try persisted(context).first?.status, "failed")
+    }
 
-        for _ in 1..<MutationQueue.maxTransientAttempts {
-            // User-initiated runs skip the backoff wait between counted attempts.
-            await MutationQueue.shared.processQueue(userInitiated: true)
+    func testARateLimitNeverUsesUpAttempts() async throws {
+        let service = TestHardcoverService()
+        service.addBookToListError = GraphQLClientError.rateLimited(retryAfter: 7200)
+        let context = try configured(service)
+        try insert("insert_list_book", MutationPayload(bookId: 1, listId: 2), into: context)
+
+        await drain(times: MutationQueue.maxOutageAttempts + 5)
+        XCTAssertEqual(try persisted(context).first?.status, "pending")
+        XCTAssertEqual(try persisted(context).first?.retryCount, 0)
+    }
+
+    func testRateLimitWaits() {
+        func wait(_ retryAfter: TimeInterval?, _ streak: Int) -> TimeInterval {
+            MutationQueue.rateLimitWait(after: GraphQLClientError.rateLimited(retryAfter: retryAfter), streak: streak)
         }
+        XCTAssertEqual(wait(nil, 1), 15)
+        XCTAssertEqual(wait(nil, 3), 60)
+        XCTAssertEqual(wait(nil, 40), 900)
+        XCTAssertEqual(wait(300, 1), 300, "Hardcover's own wait is used")
+        XCTAssertEqual(wait(86_400, 1), MutationQueue.maxRateLimitWait)
+    }
 
-        let row = try persisted(context).first
-        XCTAssertEqual(row?.status, "failed")
-        XCTAssertEqual(row?.retryCount, MutationQueue.maxTransientAttempts)
-        XCTAssertEqual(service.addBookToListCalls.count, MutationQueue.maxTransientAttempts)
+    func testAFailedChangeSaysWhatItIs() async throws {
+        let service = TestHardcoverService()
+        service.updateReviewError = GraphQLClientError.graphQLErrors(["no"])
+        let context = try configured(service)
+        LibraryManager.shared.configure(service: service, context: context)
+        LibraryManager.shared.addBookOptimistically(Book(from: makeBookModel(id: 2, title: "Furia")))
+        try insert("update_user_book_review", MutationPayload(bookId: 2, userBookId: 12, reviewText: "Loved it", hasSpoilers: false), into: context)
+        await drain(times: 1)
+
+        let failed = try XCTUnwrap(MutationQueue.shared.failedMutations().first)
+        XCTAssertEqual(failed.bookTitle, "Furia")
+        XCTAssertEqual(failed.changeLine, "Review: Loved it")
+        XCTAssertEqual(MutationQueue.detail(for: "update_user_book", payload: MutationPayload(statusId: 3, rating: 4.5)), "Read, 4.5 out of 5")
+        XCTAssertNil(MutationQueue.detail(for: "mark_edition_owned", payload: MutationPayload(bookId: 1)))
     }
 
     func testTransientFailureStopsTheQueueToKeepOrder() async throws {
@@ -101,7 +174,7 @@ final class MutationQueueTests: XCTestCase {
 
     func testClassificationSeparatesRetryableErrors() {
         let add = "insert_list_book"
-        XCTAssertEqual(MutationQueue.classify(GraphQLClientError.rateLimited, mutationType: add), .transient)
+        XCTAssertEqual(MutationQueue.classify(GraphQLClientError.rateLimited(retryAfter: nil), mutationType: add), .transient)
         XCTAssertEqual(MutationQueue.classify(GraphQLClientError.httpError(statusCode: 429), mutationType: add), .transient)
         // Offline: the request never left the device, so it is not an attempt.
         XCTAssertEqual(MutationQueue.classify(URLError(.notConnectedToInternet), mutationType: add), .notSent)

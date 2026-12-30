@@ -206,7 +206,8 @@ final class RateLimitTests: XCTestCase {
                 variables: ["id": 1], responseKeyPath: "delete_list_book", responseType: IDOnly?.self
             )
             XCTFail("Expected rateLimited")
-        } catch GraphQLClientError.rateLimited {
+        } catch GraphQLClientError.rateLimited(let retryAfter) {
+            XCTAssertEqual(retryAfter, 1, "The queue needs to know how long to wait")
             XCTAssertEqual(transport.requestCount, 1, "The queue replays writes; the client sends a write once")
         }
     }
@@ -258,11 +259,11 @@ final class RateLimitTests: XCTestCase {
 
     func testQueueTreats429AsNotAppliedAndCapacityAsPermanent() {
         for type in ["insert_user_book_read", "mark_edition_owned", "insert_reading_journal", "update_user_book"] {
-            XCTAssertEqual(MutationQueue.classify(GraphQLClientError.rateLimited, mutationType: type), .transient, type)
+            XCTAssertEqual(MutationQueue.classify(GraphQLClientError.rateLimited(retryAfter: nil), mutationType: type), .transient, type)
             XCTAssertEqual(MutationQueue.classify(GraphQLClientError.httpError(statusCode: 429), mutationType: type), .transient, type)
             XCTAssertEqual(MutationQueue.classify(GraphQLClientError.requestExceedsCapacity(cost: 11, capacity: 10), mutationType: type), .permanent, type)
         }
-        XCTAssertFalse(MutationQueue.mayHaveApplied(GraphQLClientError.rateLimited))
+        XCTAssertFalse(MutationQueue.mayHaveApplied(GraphQLClientError.rateLimited(retryAfter: nil)))
         XCTAssertFalse(MutationQueue.mayHaveApplied(GraphQLClientError.requestExceedsCapacity(cost: 11, capacity: 10)))
     }
 }
