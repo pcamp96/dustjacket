@@ -1,11 +1,11 @@
 # Live Hardcover API results
 
-These are observations from manual live calls on 2026-10-10, using Patrick's main account and a personal access token (user 89437).
+These are observations from manual live calls on 2026-10-10, using a real account and a personal access token.
 
 ## `edition_owned(id:)` is idempotent, not a toggle
-- **First call** on edition 30402188 ("Four: The Transfer", ebook) returned `list_book` 9982400 on the Owned list (385501).
+- **First call** on an edition returned a `list_book` row on the Owned list.
 - **Second call** on the same edition returned the **same** `list_book` id, and the edition stayed owned (Owned list `books_count` 1).
-- **Un-owning** with `delete_list_book(id: 9982400)` worked, and the Owned list returned to 0. State is restored.
+- **Un-owning** with `delete_list_book` worked, and the Owned list returned to 0. State is restored.
 - **Implication:** calling it again is safe, so duplicate or retried calls cannot un-own anything. Guards against duplicate calls are still good hygiene but are not safety-critical.
 
 ## Reads lag briefly after writes
@@ -23,22 +23,6 @@ These are observations from manual live calls on 2026-10-10, using Patrick's mai
 ## `_like`, `_ilike` and similar filters are rejected
 - They return `403 "ilike and related operations are not permitted on this server."`
 - Match by `_eq` (for example a list `slug`) and filter in code. The app currently uses no `_like` filters.
-
-## Account snapshot (for the migration)
-- **Owned list:** id 385501, 0 entries.
-- **Library:** 14 user_books.
-- **`[DJ]` lists** (all public, `privacy_setting_id` 1):
-
-  | List | Entries |
-  | --- | --- |
-  | Owned · eBook | 7 |
-  | Owned · Audiobook | 7 |
-  | Owned · Hardback | 10 |
-  | Owned · Paperback | 7 |
-  | Want · Hardback | 4 |
-  | Want · Paperback | 0 |
-  | Want · eBook | 1 |
-  | Want · Audiobook | 1 |
 
 ## Rate limits (checked live 2026-10-10)
 - Every response carries `RateLimit: "Free";r=<left>;t=<seconds to next token>, "daily";r=<left>;t=<seconds to reset>`, `RateLimit-Policy: "Free";q=60;w=60;burst=10, "daily";q=5000;w=86400`, `X-RateLimit-Remaining` and `X-RateLimit-Daily-Remaining`.
