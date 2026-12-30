@@ -77,7 +77,12 @@ final class BookDetailModel {
     }
 
     var privacySettingId: Int {
-        localPrivacy ?? base?.privacy ?? 1
+        knownPrivacySettingId ?? 1
+    }
+
+    /// Nil until the book's details have loaded, here or on this device before.
+    var knownPrivacySettingId: Int? {
+        localPrivacy ?? base?.privacy
     }
 
     /// Reads, newest first, as Hardcover returns them, with queued edits, deletes and added past reads applied.

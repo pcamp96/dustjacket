@@ -118,7 +118,7 @@ final class FinalCheckTests: XCTestCase {
         XCTAssertEqual(service.updatePrivacyCalls.map(\.privateNotes), ["B"])
 
         // Another change rebuilds the overlays after the rows are gone.
-        SyncManager.shared.enqueueInsertReadingJournal(bookId: 3, event: "note", entry: "Hi")
+        SyncManager.shared.enqueueInsertReadingJournal(bookId: 3, event: "note", entry: "Hi", privacySettingId: 3)
         model.refreshQueuedOverlays(bookId: 3)
         XCTAssertEqual(model.privateNotes, "B", "Synced notes must not fall back to the copy loaded before the save")
         XCTAssertEqual(model.reads.first { $0.id == 1 }?.finished_at, "2026-10-05")

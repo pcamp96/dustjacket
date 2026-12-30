@@ -141,7 +141,7 @@ final class SyncReviewTests: XCTestCase {
         _ = try configured(service)
         MutationQueue.shared.connectivityCheck = { false }
 
-        SyncManager.shared.enqueueInsertReadingJournal(bookId: 3, event: "note", entry: "Loved chapter two")
+        SyncManager.shared.enqueueInsertReadingJournal(bookId: 3, event: "note", entry: "Loved chapter two", privacySettingId: 3)
 
         // The detail screen is opened again (a new model) while still offline.
         let reopened = BookDetailModel()

@@ -144,14 +144,15 @@ final class SyncManager: ObservableObject {
 
     // MARK: - Goals
 
-    func enqueueInsertGoal(localId: Int, metric: String, target: Int, startDate: String, endDate: String, description: String) {
+    func enqueueInsertGoal(localId: Int, metric: String, target: Int, startDate: String, endDate: String, description: String, privacySettingId: Int) {
         enqueue("insert_goal", MutationPayload(
             localGoalId: localId,
             goalMetric: metric,
             goalTarget: target,
             goalStartDate: startDate,
             goalEndDate: endDate,
-            goalDescription: description
+            goalDescription: description,
+            goalPrivacySettingId: privacySettingId
         ))
     }
 
@@ -195,7 +196,7 @@ final class SyncManager: ObservableObject {
         ))
     }
 
-    func enqueueInsertReadingJournal(bookId: Int, event: String, entry: String?, privacySettingId: Int = 1) {
+    func enqueueInsertReadingJournal(bookId: Int, event: String, entry: String?, privacySettingId: Int) {
         enqueue("insert_reading_journal", MutationPayload(
             bookId: bookId,
             journalEvent: event,

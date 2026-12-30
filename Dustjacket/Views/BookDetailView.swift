@@ -179,8 +179,8 @@ struct BookDetailView: View {
             )
         }
         .sheet(isPresented: $showJournalEditor) {
-            JournalEditorSheet(bookTitle: book.title) { event, text in
-                addJournalEntry(event: event, text: text)
+            JournalEditorSheet(bookTitle: book.title, bookPrivacy: model.knownPrivacySettingId) { event, text, privacy in
+                addJournalEntry(event: event, text: text, privacy: privacy)
             }
         }
         .sheet(isPresented: $showNotesEditor) {
@@ -979,10 +979,10 @@ struct BookDetailView: View {
         ToastCenter.shared.confirm("Review saved", systemImage: "square.and.pencil")
     }
 
-    private func addJournalEntry(event: String, text: String) {
+    private func addJournalEntry(event: String, text: String, privacy: Int) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let entry = trimmed.isEmpty ? nil : trimmed
-        SyncManager.shared.enqueueInsertReadingJournal(bookId: book.id, event: event, entry: entry, privacySettingId: PrivacyDefaults.journalPrivacyId)
+        SyncManager.shared.enqueueInsertReadingJournal(bookId: book.id, event: event, entry: entry, privacySettingId: privacy)
         Motion.withMotion { model.refreshQueuedOverlays(bookId: book.id) }
         savedTick += 1
         ToastCenter.shared.confirm("Journal entry added", systemImage: "text.book.closed.fill")

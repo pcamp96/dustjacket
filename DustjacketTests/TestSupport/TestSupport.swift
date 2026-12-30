@@ -283,8 +283,10 @@ final class TestHardcoverService: HardcoverServiceProtocol, @unchecked Sendable 
     }
 
     var insertGoalCalls: [String] = []
-    func insertGoal(metric: String, goal: Int, startDate: String, endDate: String, description: String) async throws -> Int {
+    var insertGoalPrivacy: [Int] = []
+    func insertGoal(metric: String, goal: Int, startDate: String, endDate: String, description: String, privacySettingId: Int) async throws -> Int {
         insertGoalCalls.append(metric)
+        insertGoalPrivacy.append(privacySettingId)
         return insertGoalResult
     }
 

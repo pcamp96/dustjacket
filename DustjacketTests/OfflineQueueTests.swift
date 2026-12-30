@@ -47,7 +47,7 @@ final class OfflineQueueTests: XCTestCase {
 
         SyncManager.shared.enqueueSetStatus(bookId: 3, statusId: 2)
         for page in 1...6 {
-            SyncManager.shared.enqueueInsertReadingJournal(bookId: 3, event: "progress", entry: "\(page)")
+            SyncManager.shared.enqueueInsertReadingJournal(bookId: 3, event: "progress", entry: "\(page)", privacySettingId: 3)
             await MutationQueue.shared.processQueue()
         }
 
@@ -68,7 +68,7 @@ final class OfflineQueueTests: XCTestCase {
         service.insertJournalError = URLError(.notConnectedToInternet)
         let context = try configured(service)
 
-        SyncManager.shared.enqueueInsertReadingJournal(bookId: 1, event: "note", entry: nil)
+        SyncManager.shared.enqueueInsertReadingJournal(bookId: 1, event: "note", entry: nil, privacySettingId: 3)
         for _ in 0..<(MutationQueue.maxTransientAttempts + 2) {
             await MutationQueue.shared.processQueue(userInitiated: true)
         }
@@ -83,7 +83,7 @@ final class OfflineQueueTests: XCTestCase {
         service.insertJournalError = CancellationError()
         let context = try configured(service)
 
-        SyncManager.shared.enqueueInsertReadingJournal(bookId: 1, event: "note", entry: nil)
+        SyncManager.shared.enqueueInsertReadingJournal(bookId: 1, event: "note", entry: nil, privacySettingId: 3)
         await MutationQueue.shared.processQueue()
 
         let row = try XCTUnwrap(try persisted(context).first)
@@ -96,7 +96,7 @@ final class OfflineQueueTests: XCTestCase {
         service.insertJournalError = GraphQLClientError.rateLimited(retryAfter: nil)
         _ = try configured(service)
 
-        SyncManager.shared.enqueueInsertReadingJournal(bookId: 1, event: "note", entry: nil)
+        SyncManager.shared.enqueueInsertReadingJournal(bookId: 1, event: "note", entry: nil, privacySettingId: 3)
         await MutationQueue.shared.processQueue()
         await MutationQueue.shared.processQueue()
         XCTAssertEqual(service.insertJournalCalls.count, 1, "An automatic trigger waits for the backoff")
@@ -351,7 +351,7 @@ final class OfflineQueueTests: XCTestCase {
         service.insertJournalDelay = .milliseconds(150)
         let context = try configured(service)
 
-        SyncManager.shared.enqueueInsertReadingJournal(bookId: 1, event: "a", entry: nil)
+        SyncManager.shared.enqueueInsertReadingJournal(bookId: 1, event: "a", entry: nil, privacySettingId: 3)
         let first = Task { await MutationQueue.shared.processQueue() }
         await waitUntil { service.insertJournalCalls.count == 1 }
 
@@ -391,7 +391,7 @@ final class OfflineQueueTests: XCTestCase {
         // Sign-out clears the configuration. The next sign-in configures it again.
         MutationQueue.shared.resetState(clearConfiguration: true)
         MutationQueue.shared.configure(service: service, context: context)
-        SyncManager.shared.enqueueInsertReadingJournal(bookId: 1, event: "note", entry: nil)
+        SyncManager.shared.enqueueInsertReadingJournal(bookId: 1, event: "note", entry: nil, privacySettingId: 3)
 
         XCTAssertEqual(try persisted(context).count, 1)
     }
@@ -751,10 +751,10 @@ final class OfflineQueueTests: XCTestCase {
         let model = BookDetailModel()
         await model.load(bookId: 3, service: service)
 
-        SyncManager.shared.enqueueInsertReadingJournal(bookId: 3, event: "note", entry: "First")
+        SyncManager.shared.enqueueInsertReadingJournal(bookId: 3, event: "note", entry: "First", privacySettingId: 3)
         await MutationQueue.shared.processQueue()
         MutationQueue.shared.connectivityCheck = { false }
-        SyncManager.shared.enqueueInsertReadingJournal(bookId: 3, event: "note", entry: "Second")
+        SyncManager.shared.enqueueInsertReadingJournal(bookId: 3, event: "note", entry: "Second", privacySettingId: 3)
         model.refreshQueuedOverlays(bookId: 3)
         XCTAssertEqual(model.journal.map(\.entry), ["Second", "First"])
 
@@ -780,6 +780,21 @@ final class OfflineQueueTests: XCTestCase {
 
     // MARK: - Goals
 
+    /// Rows queued by a version that didn't record who can see them.
+    func testAQueuedGoalOrEntryWithNoPrivacyIsSentAsPrivate() async throws {
+        let service = TestHardcoverService()
+        let context = try configured(service)
+        let goal = MutationPayload(localGoalId: -1, goalMetric: "books", goalTarget: 3, goalStartDate: "2026-01-01", goalEndDate: "2026-12-31")
+        let entry = MutationPayload(bookId: 1, journalEvent: "note")
+        for (type, payload) in [("insert_goal", goal), ("insert_reading_journal", entry)] {
+            context.insert(PendingMutation(mutationType: type, payload: try JSONEncoder().encode(payload)))
+        }
+        try context.save()
+        await MutationQueue.shared.processQueue()
+        XCTAssertEqual(service.insertGoalPrivacy, [3])
+        XCTAssertEqual(service.insertJournalCalls.map(\.privacySettingId), [3])
+    }
+
     func testAGoalCreatedOfflineSyncsAndDeletingItBeforeSyncSendsNothing() async throws {
         let service = TestHardcoverService()
         service.insertGoalResult = 42
@@ -787,17 +802,18 @@ final class OfflineQueueTests: XCTestCase {
         MutationQueue.shared.connectivityCheck = { false }
         let goals = GoalManager.shared
 
-        await goals.createGoal(metric: "books", target: 12, startDate: "2026-01-01", endDate: "2026-12-31", description: "Year")
+        await goals.createGoal(metric: "books", target: 12, startDate: "2026-01-01", endDate: "2026-12-31", description: "Year", privacySettingId: 3)
         let localId = try XCTUnwrap(goals.goals.first?.id)
         XCTAssertLessThan(localId, 0)
         await goals.deleteGoal(id: localId)
         XCTAssertTrue(try persisted(context).isEmpty, "Deleting an unsynced goal cancels its create")
 
-        await goals.createGoal(metric: "books", target: 10, startDate: "2026-01-01", endDate: "2026-12-31", description: "Again")
+        await goals.createGoal(metric: "books", target: 10, startDate: "2026-01-01", endDate: "2026-12-31", description: "Again", privacySettingId: 2)
         MutationQueue.shared.connectivityCheck = { true }
         await MutationQueue.shared.processQueue()
 
         XCTAssertEqual(service.insertGoalCalls.count, 1)
+        XCTAssertEqual(service.insertGoalPrivacy, [2])
         XCTAssertTrue(service.deleteGoalCalls.isEmpty)
     }
 
@@ -852,7 +868,7 @@ private final class FailingDetailService: HardcoverServiceProtocol, @unchecked S
     func deleteList(id: Int) async throws {}
     func getSeriesVolumes(seriesId: Int, limit: Int) async throws -> [HardcoverSeriesVolume] { [] }
     func getUserGoals() async throws -> [HardcoverGoal] { [] }
-    func insertGoal(metric: String, goal: Int, startDate: String, endDate: String, description: String) async throws -> Int { 0 }
+    func insertGoal(metric: String, goal: Int, startDate: String, endDate: String, description: String, privacySettingId: Int) async throws -> Int { 0 }
     func deleteGoal(id: Int) async throws {}
     func resetSessionCaches() {}
 }

@@ -1,20 +1,10 @@
 import SwiftData
 import SwiftUI
 
-/// Default privacy for new reading journal entries (Hardcover privacy ids: 1 Public, 2 Followers, 3 Private).
-enum PrivacyDefaults {
-    static let journalPrivacyKey = "defaultJournalPrivacyId"
-
-    static var journalPrivacyId: Int {
-        let stored = UserDefaults.standard.integer(forKey: journalPrivacyKey)
-        return stored == 0 ? 1 : stored
-    }
-}
-
 struct SettingsView: View {
     @Environment(\.modelContext) private var modelContext
     @ObservedObject private var migration = DJListMigrationManager.shared
-    @AppStorage(PrivacyDefaults.journalPrivacyKey) private var journalPrivacy = 1
+    @AppStorage(PrivacyDefaults.journalPrivacyKey) private var journalPrivacy = PrivacyDefaults.privateId
     @ObservedObject private var syncManager = SyncManager.shared
     @State private var showSignOutConfirmation = false
     @State private var isSigningOut = false
@@ -73,7 +63,7 @@ struct SettingsView: View {
             } header: {
                 Text("Privacy")
             } footer: {
-                Text("Used for reading journal entries you add. Change a book's privacy on its detail page.")
+                Text("Used for new journal entries. You can change it for each one. Entries on a private book are always private.")
             }
 
             Section("About") {

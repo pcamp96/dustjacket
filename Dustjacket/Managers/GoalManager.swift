@@ -107,7 +107,7 @@ final class GoalManager: ObservableObject {
     }
 
     /// Creates a goal. It shows at once and is queued, so it works offline.
-    func createGoal(metric: String, target: Int, startDate: String, endDate: String, description: String) async {
+    func createGoal(metric: String, target: Int, startDate: String, endDate: String, description: String, privacySettingId: Int) async {
         let localId = nextLocalId()
         goals.insert(Goal(
             id: localId, target: target, metric: metric,
@@ -117,7 +117,8 @@ final class GoalManager: ObservableObject {
         ), at: 0)
         SyncManager.shared.enqueueInsertGoal(
             localId: localId, metric: metric, target: target,
-            startDate: startDate, endDate: endDate, description: description
+            startDate: startDate, endDate: endDate, description: description,
+            privacySettingId: privacySettingId
         )
     }
 

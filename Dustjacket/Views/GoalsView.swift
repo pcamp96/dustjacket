@@ -81,12 +81,12 @@ struct GoalsView: View {
         .sheet(isPresented: $showCreateSheet) {
             // The editor's title and Cancel/Create buttons live in a navigation bar, so it needs its own stack.
             NavigationStack {
-                GoalEditorSheet { metric, target, startDate, endDate, description in
+                GoalEditorSheet { metric, target, startDate, endDate, description, privacy in
                     Task {
                         await goalManager.createGoal(
                             metric: metric, target: target,
                             startDate: startDate, endDate: endDate,
-                            description: description
+                            description: description, privacySettingId: privacy
                         )
                         ToastCenter.shared.confirm("Goal created", systemImage: "target")
                     }
@@ -142,12 +142,13 @@ struct GoalsView: View {
 // MARK: - Goal Editor Sheet
 
 struct GoalEditorSheet: View {
-    var onCreate: (String, Int, String, String, String) -> Void
+    var onCreate: (String, Int, String, String, String, Int) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var metric = "books"
     @State private var target = 12
     @State private var description = ""
+    @State private var privacy = PrivacyDefaults.privateId
     @State private var startDate = Date()
     @State private var endDate = Calendar.current.date(byAdding: .year, value: 1, to: Date()) ?? Date()
 
@@ -174,6 +175,14 @@ struct GoalEditorSheet: View {
                 DatePicker("Start", selection: $startDate, displayedComponents: .date)
                 DatePicker("End", selection: $endDate, displayedComponents: .date)
             }
+
+            Section {
+                VisibilityPicker(selection: $privacy)
+            } footer: {
+                if privacy == PrivacyDefaults.publicId {
+                    Text("Anyone on Hardcover can see this goal.")
+                }
+            }
         }
         .navigationTitle("New Goal")
         .navigationBarTitleDisplayMode(.inline)
@@ -188,7 +197,8 @@ struct GoalEditorSheet: View {
                         metric, target,
                         dateFormatter.string(from: startDate),
                         dateFormatter.string(from: endDate),
-                        desc
+                        desc,
+                        privacy
                     )
                     dismiss()
                 }

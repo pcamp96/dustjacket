@@ -61,7 +61,7 @@ protocol HardcoverServiceProtocol: Sendable {
 
     // Goals
     func getUserGoals() async throws -> [HardcoverGoal]
-    func insertGoal(metric: String, goal: Int, startDate: String, endDate: String, description: String) async throws -> Int
+    func insertGoal(metric: String, goal: Int, startDate: String, endDate: String, description: String, privacySettingId: Int) async throws -> Int
     func deleteGoal(id: Int) async throws
 
     // Session
@@ -474,7 +474,7 @@ final class HardcoverService: HardcoverServiceProtocol, @unchecked Sendable {
         return meArray.first?.goals ?? []
     }
 
-    func insertGoal(metric: String, goal: Int, startDate: String, endDate: String, description: String) async throws -> Int {
+    func insertGoal(metric: String, goal: Int, startDate: String, endDate: String, description: String, privacySettingId: Int) async throws -> Int {
         // GoalInput requires `conditions` (all of its fields are optional, so an empty object is valid).
         let query = """
         mutation InsertGoal($object: GoalInput!) {
@@ -490,7 +490,7 @@ final class HardcoverService: HardcoverServiceProtocol, @unchecked Sendable {
             "start_date": startDate,
             "end_date": endDate,
             "description": description,
-            "privacy_setting_id": 1,
+            "privacy_setting_id": privacySettingId,
             "conditions": [String: Any]()
         ]
         let response: HardcoverMutationResponse = try await client.execute(
@@ -531,7 +531,7 @@ final class HardcoverService: HardcoverServiceProtocol, @unchecked Sendable {
 
     // MARK: - Reading journal
 
-    func insertReadingJournal(bookId: Int, event: String, entry: String?, privacySettingId: Int = 1) async throws -> Int {
+    func insertReadingJournal(bookId: Int, event: String, entry: String?, privacySettingId: Int) async throws -> Int {
         let query = """
         mutation InsertReadingJournal($object: ReadingJournalCreateType!) {
             insert_reading_journal(object: $object) {

@@ -1179,7 +1179,7 @@ final class MutationQueue: ObservableObject {
                 bookId: bookId,
                 event: event,
                 entry: payload.journalEntry,
-                privacySettingId: payload.privacySettingId ?? 1
+                privacySettingId: payload.privacySettingId ?? PrivacyDefaults.privateId
             )
             try ensureCurrent()
             var synced = payload
@@ -1267,7 +1267,9 @@ final class MutationQueue: ObservableObject {
                 goal: target,
                 startDate: startDate,
                 endDate: endDate,
-                description: payload.goalDescription ?? ""
+                description: payload.goalDescription ?? "",
+                // Missing on a goal queued by an older version, which never said it would be public.
+                privacySettingId: payload.goalPrivacySettingId ?? PrivacyDefaults.privateId
             )
             try ensureCurrent()
             if let localId = payload.localGoalId {
@@ -1595,6 +1597,7 @@ struct MutationPayload: Codable, Sendable, Equatable {
     var goalStartDate: String?
     var goalEndDate: String?
     var goalDescription: String?
+    var goalPrivacySettingId: Int?
 }
 
 // MARK: - Errors

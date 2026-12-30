@@ -203,11 +203,13 @@ final class HardcoverServiceTests: XCTestCase {
             goal: 12,
             startDate: "2026-01-01",
             endDate: "2026-12-31",
-            description: "Read \"more\""
+            description: "Read \"more\"",
+            privacySettingId: 3
         )
 
         let object = client.lastVariables?["object"] as? [String: Any]
         XCTAssertNotNil(object?["conditions"] as? [String: Any])
+        XCTAssertEqual(object?["privacy_setting_id"] as? Int, 3)
         XCTAssertEqual(object?["description"] as? String, "Read \"more\"")
     }
 

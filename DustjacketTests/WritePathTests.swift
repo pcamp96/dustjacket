@@ -52,7 +52,7 @@ final class WritePathTests: XCTestCase {
     func testInsertGoalWithoutAnIdThrows() async {
         let client = RecordingGraphQLClient(nextResult: HardcoverMutationResponse(id: nil, errors: nil))
         do {
-            _ = try await HardcoverService(client: client).insertGoal(metric: "books", goal: 1, startDate: "2026-01-01", endDate: "2026-12-31", description: "")
+            _ = try await HardcoverService(client: client).insertGoal(metric: "books", goal: 1, startDate: "2026-01-01", endDate: "2026-12-31", description: "", privacySettingId: 3)
             XCTFail("Expected noData")
         } catch {}
     }

@@ -344,7 +344,7 @@ private final class FailingLibraryService: HardcoverServiceProtocol, @unchecked 
     func deleteList(id: Int) async throws {}
     func getSeriesVolumes(seriesId: Int, limit: Int) async throws -> [HardcoverSeriesVolume] { [] }
     func getUserGoals() async throws -> [HardcoverGoal] { [] }
-    func insertGoal(metric: String, goal: Int, startDate: String, endDate: String, description: String) async throws -> Int { 0 }
+    func insertGoal(metric: String, goal: Int, startDate: String, endDate: String, description: String, privacySettingId: Int) async throws -> Int { 0 }
     func deleteGoal(id: Int) async throws {}
     func resetSessionCaches() {}
 }
