@@ -920,19 +920,24 @@ final class ShelfScanManager {
     /// Picks an edition for every book to add that doesn't have one yet. One request per book, in shelf order,
     /// so the rows fill in from the top. Books whose spine read clearly are ticked as their edition arrives.
     private func pickEditions() async {
-        let pending = addCandidates.filter { item in
-            guard let bookId = item.match?.bookId else { return false }
-            return editionPicks[bookId] == nil || editionPicks[bookId] == .failed || editionPicks[bookId] == .loading
+        var tried = Set<Int>()
+        /// Asked again after every book, because the user can correct one while this runs.
+        func pending() -> [ShelfItem] {
+            addCandidates.filter { item in
+                guard let bookId = item.match?.bookId, !tried.contains(bookId) else { return false }
+                return editionPicks[bookId] == nil || editionPicks[bookId] == .failed || editionPicks[bookId] == .loading
+            }
         }
-        guard !pending.isEmpty else { return }
-        for item in pending {
-            if let bookId = item.match?.bookId { editionPicks[bookId] = .loading }
-        }
-        var done = 0
-        phase = .pickingEditions(done: 0, total: pending.count)
-        for item in pending {
+        var waiting = pending()
+        guard !waiting.isEmpty else { return }
+        phase = .pickingEditions(done: 0, total: waiting.count)
+        while let item = waiting.first {
             if Task.isCancelled { return }
-            guard let bookId = item.match?.bookId else { continue }
+            for item in waiting {
+                if let bookId = item.match?.bookId { editionPicks[bookId] = .loading }
+            }
+            guard let bookId = item.match?.bookId else { return }
+            tried.insert(bookId)
             do {
                 let editions = isPickedByUser(bookId) ? [] : try await loadEditions(bookId)
                 // Stopped or left meanwhile: the results are on screen, so don't touch them.
@@ -956,8 +961,8 @@ final class ShelfScanManager {
                 if !isPickedByUser(bookId) { editionPicks[bookId] = .failed }
                 Logger.sync.notice("Shelf add could not load editions: \(String(describing: error), privacy: .public)")
             }
-            done += 1
-            phase = .pickingEditions(done: done, total: pending.count)
+            waiting = pending()
+            phase = .pickingEditions(done: tried.count, total: tried.count + waiting.count)
             save()
         }
     }
