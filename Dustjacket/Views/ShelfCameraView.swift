@@ -11,6 +11,7 @@ struct ShelfCameraView: View {
     @State private var camera = ShelfCamera()
     @State private var state: CameraState = .starting
     @State private var isCapturing = false
+    @State private var captureTask: Task<Void, Never>?
     @State private var shutterTick = 0
 
     private enum CameraState: Equatable {
@@ -52,7 +53,10 @@ struct ShelfCameraView: View {
                 .ignoresSafeArea()
             VStack {
                 HStack {
-                    Button("Cancel") { onFinish(nil) }
+                    Button("Cancel") {
+                        captureTask?.cancel()
+                        onFinish(nil)
+                    }
                         .buttonStyle(.glass)
                     Spacer()
                     if let label = camera.resolutionLabel {
@@ -93,9 +97,11 @@ struct ShelfCameraView: View {
     private func capture() {
         isCapturing = true
         shutterTick += 1
-        Task {
+        captureTask = Task {
             let image = await camera.capture()
             isCapturing = false
+            // Cancelled while the photo was being processed.
+            if Task.isCancelled { return }
             // A failed capture leaves the camera open to try again.
             if let image { onFinish(image) }
         }

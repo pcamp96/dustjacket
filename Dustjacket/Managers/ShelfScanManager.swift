@@ -90,6 +90,8 @@ final class ShelfScanManager {
     private(set) var phase: Phase = .idle {
         didSet { updateKeepAwake() }
     }
+    /// A scan is on screen, or a message about one. Otherwise the start screen shows.
+    var isShowingScan: Bool { photo != nil || record != nil || phase != .idle }
     /// The upright photo every box is relative to.
     private(set) var photo: UIImage?
     private(set) var items: [ShelfItem] = []
@@ -369,13 +371,41 @@ final class ShelfScanManager {
     }
 
     private func open(_ saved: ShelfScanRecord) async {
-        guard let image = await store.photo(of: saved, purpose: purpose), record == nil else { return }
+        let image = await store.photo(of: saved, purpose: purpose)
+        guard record == nil else { return }
+        var saved = saved
+        guard let image else {
+            // The books are worth keeping without the photo. With none, there's nothing to open.
+            guard saved.bookCount > 0 else {
+                savedScan = nil
+                await store.remove(saved.id, purpose: purpose, account: saved.accountId)
+                phase = .failed("The photo from this scan can't be opened. Try taking a new one.")
+                return
+            }
+            saved.status = .finished
+            saved.plan = nil
+            show(saved, photo: nil)
+            phase = .finished
+            return
+        }
+        show(saved, photo: image)
+        photo = await Self.resized(image, to: ShelfImagePreparation.displayMaxDimension)
+        ShelfLog.note("Opened a saved scan: \(saved.readings.count) sections read, \(saved.bookCount) books, \(saved.status.rawValue)")
+        if saved.status == .working {
+            run()
+        } else {
+            phase = .finished
+            save()
+        }
+    }
+
+    /// Puts a saved scan on screen.
+    private func show(_ saved: ShelfScanRecord, photo image: UIImage?) {
         savedScan = nil
         var saved = saved
         saved.isOnScreen = true
         record = saved
         fullPhoto = image
-        photo = await Self.resized(image, to: ShelfImagePreparation.displayMaxDimension)
         items = saved.items
         engine = saved.engine.flatMap(AIEngine.init(rawValue:))
         sectionLabels = saved.sectionLabels
@@ -387,13 +417,6 @@ final class ShelfScanManager {
         selectedBookIds = saved.selectedBookIds
         addedBookIds = saved.addedBookIds
         noteReadingProgress()
-        ShelfLog.note("Opened a saved scan: \(saved.readings.count) sections read, \(saved.bookCount) books, \(saved.status.rawValue)")
-        if saved.status == .working {
-            run()
-        } else {
-            phase = .finished
-            save()
-        }
     }
 
     private func summary(_ record: ShelfScanRecord) -> SavedScan {
@@ -529,6 +552,10 @@ final class ShelfScanManager {
         }
 
         let readsImages = readingSections && reader.canReadImages()
+        if readsImages, fullPhoto == nil, record?.unreadTiles.isEmpty == false, let record {
+            fullPhoto = await store.photo(of: record, purpose: purpose)
+            if Task.isCancelled { return }
+        }
         isReadingDone = !readsImages || record?.unreadTiles.isEmpty != false
         let search = Task { await searchHardcover() }
         await withTaskCancellationHandler {
@@ -595,6 +622,8 @@ final class ShelfScanManager {
         phase = .finished
         endBackgroundTask()
         save()
+        // A 48 MP photo takes about 200 MB. Nothing is left to read from it, and it's on disk.
+        if unreadSectionCount == 0 { fullPhoto = nil }
     }
 
     /// Shelves, sections to read and the spines visible in the text alone.

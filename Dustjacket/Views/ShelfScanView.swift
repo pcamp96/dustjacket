@@ -9,6 +9,7 @@ import SwiftUI
 struct ShelfScanView: View {
     @State private var manager: ShelfScanManager
     @State private var pickerItem: PhotosPickerItem?
+    @State private var photoLoad = PhotoLoad.none
     @State private var showCamera = false
     @State private var selectedItemID: UUID?
     @State private var foundTick = 0
@@ -18,6 +19,8 @@ struct ShelfScanView: View {
     @AppStorage(ShelfScanManager.Detail.storageKey) private var detail: ShelfScanManager.Detail = .maximum
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
+
+    private enum PhotoLoad { case none, loading, failed }
 
     private let status = IntelligenceStatus.shared
     private let watchList = WatchListStore.shared
@@ -31,7 +34,7 @@ struct ShelfScanView: View {
     var body: some View {
         ScrollViewReader { proxy in
             List {
-                if manager.photo == nil {
+                if !manager.isShowingScan {
                     startSections
                 } else {
                     photoSection
@@ -97,7 +100,7 @@ struct ShelfScanView: View {
                     dismiss()
                 }
             }
-            if manager.photo != nil && !manager.phase.isWorking {
+            if manager.isShowingScan && !manager.phase.isWorking {
                 ToolbarItem(placement: .primaryAction) {
                     Button("New Photo", systemImage: "camera") {
                         manager.leave()
@@ -112,14 +115,19 @@ struct ShelfScanView: View {
                 if let image { manager.start(image) }
             }
         }
-        .onChange(of: pickerItem) { _, item in
-            guard let item else { return }
-            Task {
-                if let data = try? await item.loadTransferable(type: Data.self), let image = UIImage(data: data) {
-                    manager.start(image)
-                }
-                pickerItem = nil
+        // Ends when the screen closes, so a photo still downloading from iCloud can't start a scan nobody sees.
+        .task(id: pickerItem) {
+            guard let item = pickerItem else { return }
+            photoLoad = .loading
+            let data = try? await item.loadTransferable(type: Data.self)
+            if Task.isCancelled { return }
+            if let image = data.flatMap(UIImage.init(data:)) {
+                photoLoad = .none
+                manager.start(image)
+            } else {
+                photoLoad = .failed
             }
+            pickerItem = nil
         }
         .onChange(of: manager.phase) { _, phase in
             if phase == .finished, !manager.lookingForItems.isEmpty { foundTick += 1 }
@@ -146,6 +154,17 @@ struct ShelfScanView: View {
 
     @ViewBuilder
     private var startSections: some View {
+        switch photoLoad {
+        case .none:
+            EmptyView()
+        case .loading:
+            Section { WorkingRow(title: "Getting the photo…") }
+        case .failed:
+            Section {
+                Label("That photo couldn't be opened. Check your connection if it's in iCloud, or choose another.", systemImage: "exclamationmark.triangle")
+                    .font(.subheadline)
+            }
+        }
         if let saved = manager.savedScan {
             Section {
                 Button {
