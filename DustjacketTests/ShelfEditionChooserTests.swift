@@ -57,6 +57,9 @@ struct ShelfEditionChooserTests {
         #expect(EditionLikelihood.publishersMatch("Ace Books", "Tor Books") == false)
         #expect(EditionLikelihood.publishersMatch("DAW", "DAW Books, Inc.") == true)
         #expect(EditionLikelihood.publishersMatch("Press", "Penguin Press") == false)
+        #expect(EditionLikelihood.publishersMatch("Oxford University Press", "Cambridge University Press") == false)
+        #expect(EditionLikelihood.publishersMatch("Oxford", "Oxford University Press") == true)
+        #expect(EditionLikelihood.publishersMatch("Random House", "Random House Books for Young Readers") == true)
     }
 
     @Test func noEditionsMeansNoChoice() {

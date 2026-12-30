@@ -162,6 +162,66 @@ struct ShelfMatchingTests {
         #expect(order.last?.title == guesses[0].title)
     }
 
+    // MARK: - Another book with a similar title
+
+    private static func isAccepted(_ title: String, by author: String?, as catalogue: String, by authors: [String]) -> Bool {
+        let spine = SpineGuess(title: title, author: author, shelfRow: 1, position: 1, confidence: .high)
+        let result = HardcoverSearchResult(id: 1, title: catalogue, slug: nil, imageURL: nil, authorNames: authors)
+        return ShelfPipeline.bestSearchMatch(for: spine, in: [result]) != nil
+    }
+
+    @Test(arguments: [
+        ("Countdown", "Deborah Wiles", "Countdown", ["Ben Bova"]),
+        ("If It Bleeds", "Stephen King", "It", ["Stephen King"]),
+        ("The One and Only Bob", "Katherine Applegate", "The One and Only Ivan", ["Katherine Applegate"]),
+        ("City of Ashes", "Cassandra Clare", "City of Bones", ["Cassandra Clare"]),
+        ("Too Far to Go", "John Updike", "Too Far", []),
+        ("Maximum Ride: The Manga, Vol. 6", "James Patterson", "Maximum Ride: The Manga, Vol. 9", ["James Patterson"]),
+        ("Explorer Academy The Falcon's Feather", "Trudi Trueit", "Explorer Academy: The Star Dunes", ["Trudi Trueit"]),
+    ])
+    func aSimilarBookIsNotAccepted(title: String, author: String, catalogue: String, authors: [String]) {
+        #expect(!Self.isAccepted(title, by: author, as: catalogue, by: authors))
+    }
+
+    @Test(arguments: [
+        ("Countdown", "Deborah Wiles", "Countdown", ["Deborah Wiles"]),
+        ("Countdown", nil, "Countdown", ["Deborah Wiles"]),
+        ("Flora & Ulysses", "Kate DiCamilo", "Flora and Ulysses", ["Kate DiCamillo"]),
+        // Two letters misread in the name: not taken as another author.
+        ("Countdown", "Deborah Wilsen", "Countdown", ["Deborah Wilson"]),
+        // A long title is one book, whoever the spine names.
+        ("The Adventures of Tom Sawyer", "Retold by Ann Smith", "The Adventures of Tom Sawyer", ["Mark Twain"]),
+        // Hardcover often keeps the subtitle apart.
+        ("Sapiens A Brief History of Humankind", "Yuval Noah Harari", "Sapiens", ["Yuval Noah Harari"]),
+        ("Who Moved My Cheese?", "Spencer Johnson", "Who Moved My Cheese?: An Amazing Way to Deal with Change", ["Spencer Johnson"]),
+        ("Water Shed", "Ann Smith", "Watershed", ["Ann Smith"]),
+    ] as [(String, String?, String, [String])])
+    func theRightBookIsStillAccepted(title: String, author: String?, catalogue: String, authors: [String]) {
+        #expect(Self.isAccepted(title, by: author, as: catalogue, by: authors))
+    }
+
+    /// Matching skips comparisons that can't reach the score it needs. That must never change a score it does use.
+    @Test func skippingHopelessComparisonsKeepsEveryScore() {
+        let titles = [
+            ("The One and Only Ivan", ["Katherine Applegate"]), ("Handbook to the Galar Region", []), ("It", ["Stephen King"]),
+            ("Diary of a Wimpy Kid: Hard Luck", ["Jeff Kinney"]), ("Diary of a Wimpy Kid", ["Jeff Kinney"]), ("Wonder", ["R.J. Palacio"]),
+            ("Sam Walton: Made in America", ["Sam Walton", "John Huey"]), ("The Story of O", []), ("", ["Nobody"]), ("東京", ["村上春樹"]),
+        ]
+        let read = [("One and Only Ivan", "Applegate"), ("Diary of a Wimpy Kid Hard Luck", "Kinney"), ("Made in America", "Sam Walton"), ("東京", nil), ("", nil), ("Wonder", "Palacio")]
+            .map { SpineGuess(title: $0.0, author: $0.1, shelfRow: 1, position: 1) }
+        let text = ["HANDROOH 15 TRE GALAR REGION", "Diary +F • Wimpy Kid\nLAST STREN • KINNEY", "WONDER\nPALACIO", "TNE ONE AND ONLY IVAN\nAPPLEGATE", "xx"]
+            .map { SpineGuess(title: $0, shelfRow: 1, position: 1, spineText: $0) }
+        for guess in read + text {
+            for (title, authors) in titles {
+                let full = TitleMatching.matchScore(guess: guess, title: title, authors: authors)
+                for floor in [0.5, 0.78, 0.82, 0.95] {
+                    let quick = SpineWords(guess).score(for: CatalogTitle(title, authors: authors), floor: floor)
+                    #expect(full >= floor ? abs(quick - full) < 0.000_001 : quick < floor, "\(guess.searchQuery) and \(title) at \(floor)")
+                }
+            }
+        }
+    }
+
     @Test func bestSearchMatchPicksTheRightHitAndRejectsWeakOnes() {
         let spine = SpineGuess(title: "The 5 Second Rule", author: "Mel Robbins", shelfRow: 2, position: 26)
         let results = [

@@ -56,6 +56,9 @@ final class ShelfScanManager {
     /// Adding a shelf looks up every spine (up to this many), since each one is a book to add.
     static let maxCatalogSearches = 200
 
+    /// Adding a shelf: a match this good is ticked by itself.
+    static let sureMatchScore = 0.9
+
     /// What the scan is for: books to buy on a store shelf, or the user's own shelf to add to their copies.
     enum Purpose: String, Codable, Sendable {
         case discover
@@ -628,7 +631,9 @@ final class ShelfScanManager {
         // Library and wishlist books cost no requests, so they show at once.
         let new = items.filter { $0.match == nil && (before[$0.id] == nil || before[$0.id]?.guess != $0.guess) }.map(\.guess)
         let targets = Self.libraryTargets()
+        let started = ContinuousClock.now
         let matches = await LocalShelfMatcher.matches(for: new, in: targets)
+        if !new.isEmpty { ShelfLog.note("Compared \(new.count) spines with \(targets.count) of the user's books: \(ShelfLog.seconds(since: started))") }
         for index in items.indices where items[index].match == nil {
             guard let found = matches[items[index].id] else { continue }
             items[index].match = ShelfItem.ShelfMatch(
@@ -902,7 +907,8 @@ final class ShelfScanManager {
                     // The user chose one while this was loading. Theirs stays.
                 } else if let choice = ShelfEditionChooser.choose(from: editions, for: item.guess) {
                     editionPicks[bookId] = .chosen(choice)
-                    if item.guess.confidence != .low { selectedBookIds.insert(bookId) }
+                    // Ticked only when the spine read well and clearly is this book. The rest wait for the user.
+                    if item.guess.confidence != .low, item.match.map({ $0.score >= Self.sureMatchScore }) == true { selectedBookIds.insert(bookId) }
                 } else {
                     editionPicks[bookId] = .noEditions
                 }
