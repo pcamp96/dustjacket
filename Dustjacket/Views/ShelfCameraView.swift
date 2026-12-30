@@ -33,7 +33,7 @@ struct ShelfCameraView: View {
             }
         }
         .task {
-            switch await ShelfCamera.requestAccess() {
+            switch await CameraAccess.request() {
             case false:
                 state = .denied
             case true:
@@ -84,16 +84,10 @@ struct ShelfCameraView: View {
     }
 
     private var deniedView: some View {
-        ContentUnavailableView {
-            Label("Camera Access Is Off", systemImage: "camera.fill")
-        } description: {
-            Text("Allow camera access for Dustjacket in Settings, or choose a photo from your library instead.")
-        } actions: {
-            Button("Open Settings") {
-                if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
-            }
-            Button("Cancel") { onFinish(nil) }
-        }
+        CameraAccessOffView(
+            description: "Allow camera access for Dustjacket in Settings, or choose a photo from your library instead.",
+            onCancel: { onFinish(nil) }
+        )
     }
 
     private func capture() {
@@ -124,14 +118,6 @@ final class ShelfCamera {
     @ObservationIgnored private var rotationCoordinator: AVCaptureDevice.RotationCoordinator?
     @ObservationIgnored private var device: AVCaptureDevice?
     @ObservationIgnored private weak var previewLayer: AVCaptureVideoPreviewLayer?
-
-    static func requestAccess() async -> Bool {
-        switch AVCaptureDevice.authorizationStatus(for: .video) {
-        case .authorized: return true
-        case .notDetermined: return await AVCaptureDevice.requestAccess(for: .video)
-        default: return false
-        }
-    }
 
     /// Sets up the back camera and photo output at the largest supported size. False when it can't.
     func configure() async -> Bool {

@@ -6,6 +6,8 @@ import VisionKit
 struct ScannerView: View {
     @StateObject private var manager: ScannerManager
     @State private var importSheetDraft: MissingEditionDraft?
+    /// Nil until the user has answered the camera request.
+    @State private var hasCameraAccess: Bool?
     @Environment(\.dismiss) private var dismiss
     let hardcoverService: HardcoverServiceProtocol
 
@@ -50,6 +52,7 @@ struct ScannerView: View {
                     .revealTransition(edge: .bottom)
             }
         }
+        .task { hasCameraAccess = await CameraAccess.request() }
         .navigationTitle("Scan")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -268,7 +271,11 @@ struct ScannerView: View {
 
     @ViewBuilder
     private var scannerSurface: some View {
-        if DataScannerViewController.isSupported && DataScannerViewController.isAvailable {
+        if hasCameraAccess == nil {
+            Color.black
+        } else if hasCameraAccess == false {
+            CameraAccessOffView(description: "Allow camera access for Dustjacket in Settings, or search by ISBN instead.")
+        } else if DataScannerViewController.isSupported && DataScannerViewController.isAvailable {
             DataScannerRepresentable(
                 mode: manager.recognitionMode,
                 onBarcodeDetected: { barcode in
@@ -294,7 +301,7 @@ struct ScannerView: View {
             ContentUnavailableView(
                 "Camera Not Available",
                 systemImage: "camera.fill",
-                description: Text("Barcode scanning requires camera access. Please enable it in Settings.")
+                description: Text("The camera can't scan barcodes right now. You can search by ISBN instead.")
             )
         }
     }
