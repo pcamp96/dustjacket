@@ -49,10 +49,9 @@ final class ShelfScanManager {
     }
 
     /// At most this many unmatched spines are searched on Hardcover. Each search is one request against the
-    /// rate limit (one per second after a burst of ten), so a full scan takes under a minute.
-    static let maxSearches = 45
-    /// While the photo is still being read, lookups add no time, so more spines can be checked.
-    static let maxSearchesWhileReading = 90
+    /// rate limit (one per second after a burst of ten). Books show as they're found and the user can stop, so
+    /// this favors finding more: on four real shelves, 90 lookups found nearly twice the books of 45.
+    static let maxSearches = 90
     /// Adding a shelf looks up every spine (up to this many), since each one is a book to add.
     static let maxCatalogSearches = 200
 
@@ -819,7 +818,7 @@ final class ShelfScanManager {
     private var searchAllowance: Int {
         guard !isReadingDone, let total = record?.plan?.tiles.count, total > 0 else { return searchLimit }
         let share = Double((record?.readings.count ?? 0) + 1) / Double(total + 1)
-        return Int(Double(max(searchLimit, Self.maxSearchesWhileReading)) * share)
+        return Int(Double(searchLimit) * share)
     }
 
     private func note(_ results: [HardcoverSearchResult], for guess: SpineGuess) {
