@@ -3,12 +3,13 @@ import SwiftUI
 /// Pending and failed writes, with Retry and Discard for failures. Used by Settings and the sync sheet.
 struct SyncStatusSection: View {
     @ObservedObject private var syncManager = SyncManager.shared
+    @ObservedObject private var network = NetworkMonitor.shared
 
     var body: some View {
         Section {
             LabeledContent("Pending Writes") {
                 HStack(spacing: 6) {
-                    if syncManager.pendingCount > 0 && !syncManager.isPausedForAuthorization {
+                    if syncManager.pendingCount > 0 && !syncManager.isPausedForAuthorization && network.isConnected {
                         ProgressView()
                             .controlSize(.mini)
                             .transition(.opacity)
@@ -119,6 +120,7 @@ struct SyncStatusSheet: View {
 /// Adds a small toolbar item while writes are pending or failed. Tapping it shows the sync sheet.
 struct SyncStatusToolbarModifier: ViewModifier {
     @ObservedObject private var syncManager = SyncManager.shared
+    @ObservedObject private var network = NetworkMonitor.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showSheet = false
 
@@ -154,11 +156,17 @@ struct SyncStatusToolbarModifier: ViewModifier {
                         Button {
                             showSheet = true
                         } label: {
-                            // Turns while changes are being sent, so the user can see they are on their way.
-                            Label("Syncing", systemImage: "arrow.triangle.2.circlepath")
-                                .symbolEffect(.rotate, options: .repeating, isActive: !reduceMotion)
+                            if network.isConnected {
+                                // Turns while changes are being sent, so the user can see they are on their way.
+                                Label("Syncing", systemImage: "arrow.triangle.2.circlepath")
+                                    .symbolEffect(.rotate, options: .repeating, isActive: !reduceMotion)
+                            } else {
+                                Label("Waiting for a connection", systemImage: "icloud.slash")
+                            }
                         }
-                        .accessibilityLabel("Syncing \(syncManager.pendingCount) pending changes")
+                        .accessibilityLabel(network.isConnected
+                            ? "Syncing \(syncManager.pendingCount) pending changes"
+                            : "\(syncManager.pendingCount) changes waiting for a connection")
                     }
                 }
             }
