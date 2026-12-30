@@ -128,10 +128,9 @@ enum ShelfTiling {
         overlapPixels: CGFloat
     ) -> ShelfTilePlan {
         let width = pixelSize.width, height = pixelSize.height
-        let bandsAreShelves = bands != nil
 
         // Bands in normalized y. Without shelves, a grid of equal bands with a little overlap.
-        var rowBands: [ClosedRange<CGFloat>]
+        let rowBands: [ClosedRange<CGFloat>]
         let areas = content.flatMap { $0.count == bands?.count ? $0 : nil }
         if let areas {
             rowBands = areas.map { $0.minY...$0.maxY }
@@ -142,21 +141,13 @@ enum ShelfTiling {
         } else {
             rowBands = spans(length: height, tile: tileEdge, overlap: overlapPixels).map { $0.lowerBound / height...$0.upperBound / height }
         }
-        // A shelf band taller than a tile is split again, so no tile is shrunk.
-        rowBands = rowBands.flatMap { band -> [ClosedRange<CGFloat>] in
-            let bandPixels = (band.upperBound - band.lowerBound) * height
-            guard bandPixels > tileEdge else { return [band] }
-            return spans(length: bandPixels, tile: tileEdge, overlap: overlapPixels).map { span in
-                (band.lowerBound + span.lowerBound / height)...(band.lowerBound + span.upperBound / height)
-            }
-        }
-
         var tiles: [ShelfTile] = []
-        // Splitting a tall band breaks the link between bands and areas; those tiles span the whole width.
-        let areaPerBand = areas.flatMap { $0.count == rowBands.count ? $0 : nil }
         for (bandIndex, band) in rowBands.enumerated() {
-            let left = (areaPerBand?[bandIndex].minX ?? 0) * width
-            let columns = spans(length: (areaPerBand?[bandIndex].width ?? 1) * width, tile: tileEdge, overlap: overlapPixels)
+            // A shelf taller than a tile stays in one piece and is shrunk when sent. Cutting it would cut every
+            // spine and lose count of the shelves, and its text is larger to begin with.
+            let scale = max(1, (band.upperBound - band.lowerBound) * height / tileEdge)
+            let left = (areas?[bandIndex].minX ?? 0) * width
+            let columns = spans(length: (areas?[bandIndex].width ?? 1) * width, tile: tileEdge * scale, overlap: overlapPixels * scale)
                 .map { ($0.lowerBound + left)...($0.upperBound + left) }
             for (columnIndex, column) in columns.enumerated() {
                 tiles.append(ShelfTile(
@@ -172,7 +163,7 @@ enum ShelfTiling {
                 ))
             }
         }
-        return ShelfTilePlan(tiles: tiles, bandsAreShelves: bandsAreShelves && rowBands.count == bands?.count)
+        return ShelfTilePlan(tiles: tiles, bandsAreShelves: bands != nil)
     }
 
     /// Evenly spaced spans of at most `tile` covering `length`, each overlapping the next by at least `overlap`.

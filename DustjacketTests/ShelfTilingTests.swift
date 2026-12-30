@@ -46,6 +46,19 @@ struct ShelfTilingTests {
         #expect(plan.tiles.allSatisfy { $0.rect.width == 1 })
     }
 
+    /// A 48 MP photo held upright: three shelves, each taller than a tile.
+    @Test func aTallShelfStaysInOnePieceSoShelvesAreCountedRight() throws {
+        let size = CGSize(width: 6048, height: 8064)
+        let plan = ShelfTiling.plan(pixelSize: size, bands: [0...0.33, 0.33...0.66, 0.66...1])
+        #expect(plan.bandsAreShelves)
+        #expect(Set(plan.tiles.map(\.band)) == [0, 1, 2])
+        for tile in plan.tiles { #expect(tile.rect.height > 0.32) }
+        let second = try #require(plan.tiles.first { $0.band == 1 })
+        let merged = ShelfTiling.merge([.init(tile: second, guesses: [SpineGuess(title: "Emma", shelfRow: 1, position: 1)])], bandsAreShelves: true)
+        #expect(merged.first?.shelfRow == 2)
+        #expect(ShelfPositionText.shelf(row: 2, rowCount: 3) == "2nd shelf from the top")
+    }
+
     @Test func withoutShelvesItIsAGrid() {
         let plan = ShelfTiling.plan(pixelSize: CGSize(width: 4032, height: 3024), bands: nil)
         #expect(!plan.bandsAreShelves)
