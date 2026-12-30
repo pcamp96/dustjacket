@@ -789,6 +789,8 @@ final class ShelfScanManagerTests: XCTestCase {
         XCTAssertTrue(manager.otherShelves.isEmpty)
         let photo = try XCTUnwrap(manager.photo)
         XCTAssertEqual(photo.size.height / photo.size.width, ShelfGuide.heightPerWidth, accuracy: 0.03)
+        let taken = try XCTUnwrap(Self.image.cgImage)
+        XCTAssertEqual(manager.photoMegapixels, Double(taken.width * taken.height) / 1_000_000, "The whole photo's size, not the cut one's")
         manager.leave()
     }
 

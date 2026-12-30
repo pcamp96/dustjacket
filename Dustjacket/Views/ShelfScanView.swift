@@ -267,7 +267,7 @@ struct ShelfScanView: View {
         if manager.usedOCRFallback {
             VStack(alignment: .leading, spacing: 4) {
                 if let first = manager.firstResultSeconds {
-                    Text("First books after \(seconds(first)), finished after \(seconds(manager.secondsWorked)).")
+                    Text("First books after \(seconds(first)), finished after \(seconds(manager.secondsWorked)).\(manager.photoMegapixels.map { " \(ShelfCamera.sizeLabel(megapixels: $0)) photo." } ?? "")")
                 }
                 Text("Read on your iPhone. Tap a highlighted book to jump to it.")
             }

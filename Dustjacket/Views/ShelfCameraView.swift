@@ -10,9 +10,9 @@ struct ShelfPhoto {
     let takenAt: ContinuousClock.Instant
 }
 
-/// The shelf-scan camera, with a guide to fit one shelf in. Shoots 24 MP stills where the iPhone can: spine text is
-/// small, the system picker stops at 12 MP, and 48 MP takes longer without being read any larger. Falls back to the
-/// system camera when the capture session can't be set up.
+/// The shelf-scan camera, with a guide to fit one shelf in. Shoots 48 MP stills where the iPhone can: spine text is
+/// small, and only the part inside the guide is kept. Falls back to the system camera when the capture session can't be
+/// set up.
 struct ShelfCameraView: View {
     let onFinish: (ShelfPhoto?) -> Void
 
@@ -125,7 +125,7 @@ struct ShelfCameraView: View {
 @MainActor
 @Observable
 final class ShelfCamera {
-    /// "48 MP", once the session knows its largest photo size.
+    /// "48 MP", the size asked for, once the session is set up. The results show the size that arrived.
     private(set) var resolutionLabel: String?
     /// The phone is held sideways, so the shelf runs up the screen.
     private(set) var isSideways = false
@@ -143,9 +143,18 @@ final class ShelfCamera {
         guard let result = await worker.configure() else { return false }
         device = result.device
         makeRotationCoordinatorIfReady()
-        let megapixels = Double(result.dimensions.width) * Double(result.dimensions.height) / 1_000_000
-        resolutionLabel = "\(Int(megapixels.rounded())) MP"
+        resolutionLabel = Self.sizeLabel(megapixels: Double(result.dimensions.width) * Double(result.dimensions.height) / 1_000_000)
         return true
+    }
+
+    /// "48 MP". Rounded down, as Apple does: 8064×6048 is 48.8 million pixels.
+    static func sizeLabel(megapixels: Double) -> String { "\(Int(megapixels)) MP" }
+
+    /// The still size to ask for: the largest, except 5712×4284. That one arrives as 24 MP only with deferred delivery
+    /// (AVCapturePhotoOutput.h), which hands over a stand-in first and the photo later.
+    nonisolated static func photoSize(from sizes: [CMVideoDimensions]) -> CMVideoDimensions? {
+        func pixels(_ size: CMVideoDimensions) -> Int { Int(size.width) * Int(size.height) }
+        return sizes.filter { max($0.width, $0.height) != 5_712 }.max { pixels($0) < pixels($1) }
     }
 
     /// Keeps photos level with the horizon whichever way the phone is held. Needs the preview layer.
@@ -212,12 +221,7 @@ private final class CaptureWorker: NSObject, AVCapturePhotoCaptureDelegate, @unc
         session.addOutput(output)
         // Commit first: the preset and input settle the device's active format, which sets the sizes on offer.
         session.commitConfiguration()
-        // The smallest still at least 4,000 pixels each way, which is what the text is read at: 24 MP on recent
-        // iPhones. Otherwise the largest.
-        let sizes = device.activeFormat.supportedMaxPhotoDimensions
-        func pixels(_ size: CMVideoDimensions) -> Int { Int(size.width) * Int(size.height) }
-        let enough = sizes.filter { min($0.width, $0.height) >= 4_000 }.min { pixels($0) < pixels($1) }
-        guard let size = enough ?? sizes.max(by: { pixels($0) < pixels($1) }) else { return nil }
+        guard let size = ShelfCamera.photoSize(from: device.activeFormat.supportedMaxPhotoDimensions) else { return nil }
         output.maxPhotoDimensions = size
         output.maxPhotoQualityPrioritization = .balanced
         maxDimensions = size

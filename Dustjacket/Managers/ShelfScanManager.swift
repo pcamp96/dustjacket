@@ -542,18 +542,21 @@ final class ShelfScanManager {
 
     private func prepare(_ image: UIImage, takenAt: ContinuousClock.Instant) async {
         let started = ContinuousClock.now
-        // The original pixels, upright. Tiles are cut from this, so nothing is shrunk before it's read.
-        var full = await Self.resized(image, to: ShelfImagePreparation.fullResolutionLimit)
-        if record?.isOneShelf == true, let shelf = await Task.detached(priority: .userInitiated, operation: { [full] in ShelfGuide.cut(full) }).value {
-            full = shelf
+        /// The size that arrived, before any cut: the camera doesn't always deliver the size it was asked for.
+        let megapixels = image.cgImage.map { Double($0.width * $0.height) / 1_000_000 }
+        var source = image
+        if record?.isOneShelf == true, let shelf = await Task.detached(priority: .userInitiated, operation: { ShelfGuide.cut(image) }).value {
+            source = shelf
         }
+        // The original pixels, upright. Tiles are cut from this, so nothing is shrunk before it's read.
+        let full = await Self.resized(source, to: ShelfImagePreparation.fullResolutionLimit)
         let shown = await Self.resized(full, to: ShelfImagePreparation.displayMaxDimension)
         guard !Task.isCancelled else { return }
         guard let pixels = full.cgImage, var record else {
             fail("This photo couldn't be read. Try another one.")
             return
         }
-        record.megapixels = Double(pixels.width * pixels.height) / 1_000_000
+        record.megapixels = megapixels
         self.record = record
         photoMegapixels = record.megapixels
         fullPhoto = full

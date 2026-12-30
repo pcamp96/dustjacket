@@ -19,10 +19,16 @@ enum ShelfGuide {
         return CGRect(x: turned.minY, y: turned.minX, width: turned.height, height: turned.width)
     }
 
-    /// The part of an upright photo inside the guide.
+    /// The part of a photo inside the guide. The photo is cut as the camera stored it, before it's turned upright, so
+    /// a 48 MP photo (about 200 MB) is never copied whole.
     static func cut(_ photo: UIImage) -> UIImage? {
         guard let pixels = photo.cgImage else { return nil }
-        let area = strip(in: CGSize(width: pixels.width, height: pixels.height)).integral
-        return pixels.cropping(to: area).map { UIImage(cgImage: $0) }
+        let isTurned = switch photo.imageOrientation {
+        case .left, .right, .leftMirrored, .rightMirrored: true
+        default: false
+        }
+        // The guide is in the middle, so it's in the same place whichever way round the photo is stored.
+        let area = strip(onScreen: CGSize(width: pixels.width, height: pixels.height), isSideways: isTurned).integral
+        return pixels.cropping(to: area).map { UIImage(cgImage: $0, scale: 1, orientation: photo.imageOrientation) }
     }
 }

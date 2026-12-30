@@ -1,8 +1,10 @@
 #if canImport(CoreGraphics)
 import CoreGraphics
 #endif
+import CoreMedia
 import Foundation
 import Testing
+import UIKit
 @testable import Dustjacket
 
 /// Full-resolution shelf reading: tile layout, shelf bands and merging tile readings.
@@ -78,6 +80,41 @@ struct ShelfTilingTests {
         // One shelf, with titles in the middle and authors at the top, isn't two.
         let one = shelf(top: 0.3)
         #expect(ShelfTiling.shelfBands(from: one)?.count == 1)
+    }
+
+    /// 5712×4284 is on offer, but only arrives at that size with deferred delivery.
+    @Test func theCameraIsAskedForASizeItDelivers() {
+        func size(_ width: Int32, _ height: Int32) -> CMVideoDimensions { CMVideoDimensions(width: width, height: height) }
+        #expect(ShelfCamera.photoSize(from: [size(4032, 3024), size(5712, 4284), size(8064, 6048)])?.width == 8064)
+        #expect(ShelfCamera.photoSize(from: [size(4032, 3024), size(5712, 4284)])?.width == 4032)
+        #expect(ShelfCamera.photoSize(from: []) == nil)
+    }
+
+    /// Camera photos are stored on their side when the phone is upright.
+    @MainActor @Test func theGuideCutsTheSameStripHoweverThePhotoIsStored() throws {
+        // Upright 30×40, with the strip inside the guide red and the rest white.
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let upright = UIGraphicsImageRenderer(size: CGSize(width: 30, height: 40), format: format).image { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 30, height: 40))
+            UIColor.red.setFill()
+            context.fill(CGRect(x: 0, y: 14, width: 30, height: 12))
+        }
+        let pixels = try #require(upright.cgImage)
+        let stored = try #require(ShelfImagePreparation.rotated(pixels, clockwise: false))
+        for photo in [upright, UIImage(cgImage: stored, scale: 1, orientation: .right)] {
+            let cut = try #require(ShelfGuide.cut(photo))
+            #expect(cut.size == CGSize(width: 30, height: 12))
+            let shown = ShelfImagePreparation.upright(cut, maxDimension: 100)
+            let pixels = try #require(shown.cgImage)
+            #expect(CGSize(width: pixels.width, height: pixels.height) == CGSize(width: 30, height: 12))
+            // Drawn at twice the size, which also settles the byte order: RGBA. White would show as green over 200.
+            let drawn = try #require(ShelfImagePreparation.scaled(pixels, longEdge: 60))
+            let bytes = try #require(drawn.dataProvider?.data as Data?)
+            let green = (0..<drawn.height).flatMap { y in (0..<drawn.width).map { x in bytes[y * drawn.bytesPerRow + x * 4 + 1] } }
+            #expect(green.allSatisfy { $0 < 90 })
+        }
     }
 
     @Test func aShelfCutOffByThePhotoIsNotReadFirst() {
