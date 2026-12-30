@@ -92,10 +92,11 @@ final class ShelfScanManagerTests: XCTestCase {
     private func makeManager(
         _ shelf: Shelf,
         _ catalogue: Catalogue,
+        purpose: ShelfScanManager.Purpose = .addToLibrary,
         loadEditions: @escaping @MainActor (Int) async throws -> [Edition] = { _ in [] }
     ) -> ShelfScanManager {
         ShelfScanManager(
-            purpose: .addToLibrary,
+            purpose: purpose,
             dataSource: catalogue,
             loadEditions: loadEditions,
             reader: shelf.reader,
@@ -422,6 +423,37 @@ final class ShelfScanManagerTests: XCTestCase {
         XCTAssertEqual(next.booksMissingEditions, 6)
         next.findEditions()
         try await wait("the editions") { next.phase == .finished && next.booksMissingEditions == 0 }
+    }
+
+    func testAStoreScanNeedsNoEditions() async throws {
+        let manager = makeManager(Shelf(), Catalogue(), purpose: .discover)
+        manager.start(Self.image)
+        try await wait("the end") { manager.phase == .finished }
+        XCTAssertEqual(titles(manager).count, 6)
+        XCTAssertEqual(manager.booksMissingEditions, 0)
+        manager.leave()
+    }
+
+    func testAScanWithoutAModelIsNotCalledUnfinished() async throws {
+        // Unread sections stay unread when no model can read them. The text's books are all there is.
+        let shelf = Shelf()
+        let manager = makeManager(shelf, Catalogue())
+        manager.start(Self.image)
+        try await wait("the end") { manager.phase == .finished }
+        try await Task.sleep(for: .milliseconds(200))
+        let store = ShelfScanStore(root: root)
+        let found = await store.record(purpose: .addToLibrary, account: 7)
+        var saved = try XCTUnwrap(found)
+        saved.readings = []
+        saved.isOnScreen = false
+        await store.save(saved, purpose: .addToLibrary)
+        let withModel = makeManager(shelf, Catalogue())
+        await withModel.loadSavedScan()
+        XCTAssertEqual(withModel.savedScan?.isUnfinished, true)
+        shelf.canRead = false
+        let without = makeManager(shelf, Catalogue())
+        await without.loadSavedScan()
+        XCTAssertEqual(without.savedScan?.isUnfinished, false)
     }
 
     func testAScanStoppedInTheBackgroundStaysStopped() async throws {

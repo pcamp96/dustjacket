@@ -216,7 +216,8 @@ final class ShelfScanManager {
 
     /// Adding a shelf: books whose edition hasn't been looked for, or couldn't be loaded.
     var booksMissingEditions: Int {
-        addCandidates.filter { item in
+        guard purpose == .addToLibrary else { return 0 }
+        return addCandidates.filter { item in
             guard let bookId = item.match?.bookId, !addedBookIds.contains(bookId) else { return false }
             return editionPicks[bookId] == nil || editionPicks[bookId] == .failed
         }.count
@@ -294,7 +295,7 @@ final class ShelfScanManager {
         }
         record?.isOnScreen = false
         save()
-        savedScan = record.map(Self.summary)
+        savedScan = record.map(summary)
         clear()
     }
 
@@ -349,7 +350,7 @@ final class ShelfScanManager {
             guard record == nil else { return }
             await open(saved)
         } else {
-            savedScan = Self.summary(saved)
+            savedScan = summary(saved)
         }
     }
 
@@ -389,8 +390,10 @@ final class ShelfScanManager {
         }
     }
 
-    private static func summary(_ record: ShelfScanRecord) -> SavedScan {
-        SavedScan(date: record.startedAt, bookCount: record.bookCount, isUnfinished: record.status == .working || !record.unreadTiles.isEmpty)
+    private func summary(_ record: ShelfScanRecord) -> SavedScan {
+        // Without a model to read them, unread sections aren't unfinished work.
+        let canReadMore = reader.canReadImages() && !record.unreadTiles.isEmpty
+        return SavedScan(date: record.startedAt, bookCount: record.bookCount, isUnfinished: record.status == .working || canReadMore)
     }
 
     /// Writes the current state to disk. Cheap enough to call after every step.
@@ -562,7 +565,7 @@ final class ShelfScanManager {
                 record.isOnScreen = false
                 self.record = record
                 save()
-                savedScan = Self.summary(record)
+                savedScan = summary(record)
             } else {
                 Task { [store, purpose, record] in await store.remove(record.id, purpose: purpose, account: record.accountId) }
             }
